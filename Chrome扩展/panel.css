@@ -30,3 +30,15 @@ article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{
 #diagnostics{border-top:1px solid var(--border);margin:10px 0}
 #report{font-family:inherit;font-size:12px;line-height:1.75;max-height:240px}
 #check{padding:9px 11px}
+#tasks article,#memos article{border-top:1px solid var(--border);padding:10px 0;overflow-wrap:anywhere}
+#tasks button,#memos button,#history button,#diff article button{margin:5px 5px 0 0}
+#library .line{margin:8px 0;flex-wrap:wrap}
+#operations pre{background:#f2f7f4;padding:10px;border-radius:8px}
+.line{flex-wrap:wrap}
+#params .media{background:#f2f7f4;padding:10px;border-radius:8px;overflow-wrap:anywhere}
+.media button{margin-right:4px}
+#params summary{overflow-wrap:anywhere}
+#allowed{max-height:180px;overflow:auto;margin-bottom:8px}
+#allowed label{display:block;padding:4px;overflow-wrap:anywhere;font-weight:500}
+#allowed input{width:auto;accent-color:var(--green);margin-right:6px}
+#auto{width:100%;background:#e4f3ee;border-color:#90bcae}

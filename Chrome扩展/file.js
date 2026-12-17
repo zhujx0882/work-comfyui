@@ -6,7 +6,20 @@ export function fileGraph(data,name) {
     SaveImage:['filename_prefix'],CheckpointLoaderSimple:['ckpt_name'], LoraLoader:['lora_name','strength_model','strength_clip'],
     BasicScheduler:['scheduler','steps','denoise'], KSamplerSelect:['sampler_name'],
     RandomNoise:['noise_seed','control_after_generate'], FluxGuidance:['guidance'],
-    CLIPTextEncodeFlux:['clip_l','t5xxl','guidance']
+    CLIPTextEncodeFlux:['clip_l','t5xxl','guidance'],JjkText:['text'],Note:['note'],
+    WanVideoTextEncode:['positive_prompt','negative_prompt','force_offload'],
+    ImageResizeAdvanced:['width','height',null,null,null,null],
+    WanVideoImageClipEncode:['generation_width','generation_height','num_frames','force_offload'],
+    WanVideoSampler:['steps','cfg','shift','seed','control_after_generate','force_offload','scheduler','riflex_freq_index','denoise_strength'],
+    SeedVR2:['model','seed','control_after_generate','new_resolution','batch_size'],
+    SeedVR2BlockSwap:['blocks_to_swap','use_non_blocking','offload_io_components'],
+    SeedVR2ExtraArgs:['tiled_vae','vae_tile_size','vae_tile_overlap','preserve_vram','cache_model','enable_debug'],
+    ImageScaleToTotalPixels:['upscale_method','megapixels','resolution_steps'],Int:['value'],
+    'ImageResize+':['width','height','interpolation','method','condition','multiple_of'],
+    LoadImage:['image',null],VAELoader:['vae_name'],UNETLoader:['unet_name','weight_dtype'],
+    DualCLIPLoader:['clip_name1','clip_name2','type','device'],SeedGenerator:['seed','control_after_generate'],
+    RH_Prompter:['prompt','seed','control_after_generate'],RH_Translator:['prompt','seed','control_after_generate','advanced_options'],
+    ImpactSwitch:['select','sel_mode'],TextCombinerTwo:['text1','text2']
   }
   const nodes=[], links=new Map()
   const widget=(obj,k,name)=>({name,get value(){return obj[k]},set value(v){obj[k]=v}})
@@ -22,7 +35,13 @@ export function fileGraph(data,name) {
       for (const n of g.nodes) {
         const vals=n.widgets_values ?? []
         const labels=Object.hasOwn(names,n.type) && names[n.type].length===vals.length ? names[n.type] : []
-        const widgets=Object.keys(vals).filter(k=>!Array.isArray(vals) || labels[k]).map(k=>widget(vals,k,Array.isArray(vals)?labels[k]:k))
+        const widgets=Object.keys(vals).filter(k=>Array.isArray(vals)?labels[k]:!['videopreview','choose video to upload'].includes(k)).map(k=>{
+          const w=widget(vals,k,Array.isArray(vals)?labels[k]:k)
+          const bounds={steps:[1,10000],generation_width:[64,2048],generation_height:[64,29048],num_frames:[5,10000],denoise_strength:[0,1],seed:[0,Number.MAX_SAFE_INTEGER]}
+          const range=Object.hasOwn(bounds,w.name)?bounds[w.name]:null
+          if(range)w.options={min:range[0],max:range[1],precision:w.name==='denoise_strength'?2:0}
+          return w
+        })
         const inputs=(n.inputs||[]).map(i=>{
           if(i.link==null)return i
           const key=prefix+i.link, l=links.get(key)
@@ -36,7 +55,7 @@ export function fileGraph(data,name) {
         })
         const sub=subs.get(n.type)
         const id=prefix+n.id
-        nodes.push({id,title:n.title || sub?.name,type:n.type,inputs,widgets})
+        nodes.push({id,title:sub?.name,type:n.type,inputs,widgets,layout:n})
         // Shared definitions may affect several instances. Do not edit their internals.
         if(sub && uses.get(n.type)===1 && !Object.keys(vals).length && prefix.split(':').length<10)
           visit(sub,id+':',n)
@@ -51,7 +70,7 @@ export function fileGraph(data,name) {
       for (const [k,v] of Object.entries(n.inputs)) {
         if (Array.isArray(v) && v.length===2) {
           const link=links.size
-          links.set(link,{origin_id:v[0]})
+          links.set(link,{origin_id:v[0],slot:v[1]})
           inputs.push({name:k,link})
         } else widgets.push(widget(n.inputs,k,k))
       }

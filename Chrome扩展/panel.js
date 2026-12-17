@@ -1,8 +1,11 @@
 import {canvas} from './canvas.js'
-import {localPlan,validate,payload,ask} from './plan.js'
+import {localPlan,validate,payload,ask,fieldsFor} from './plan.js'
 import {fileGraph} from './file.js'
+import {editGraph,parseOperation} from './structure.js'
+import {mediaTypes,collectMedia,mediaValue,parseMedia,validName} from './media.js'
 
 const $=id=>document.getElementById(id)
+$('version').textContent='v'+chrome.runtime.getManifest().version
 function el(tag,str,parent,cls=''){
   const a=document.createElement(tag)
   a.textContent=str
@@ -37,7 +40,11 @@ function cancel(){
 }
 function reset(){
   cancel()
+  $('allowed').replaceChildren()
+  $('drive').open=false
   $('diagnostics').hidden=true
+  $('execution').hidden=true
+  $('tasks').replaceChildren()
   targets=[]
   $('editor').hidden=$('export').hidden=true
   $('data').textContent=''
@@ -56,7 +63,8 @@ async function refresh(){
     box.checked=t.id===current?.id || tabs.length===1
     box.onchange=reset
     t.box=box
-    t.label='页 '+String(t.id).slice(-5)+' · '+(t.title || new URL(t.url).hostname)
+    const path=new URL(t.url).pathname
+    t.label=(path.startsWith('/workflow/')?'编辑器 ':path.startsWith('/post/')?'详情 ':'页 ')+String(t.id).slice(-5)+' · '+(t.title || new URL(t.url).hostname)
     el('span',t.label,row).title=t.label+' · '+new URL(t.url).pathname
     const show=button(row,'查看',async()=>{
       await chrome.windows.update(t.windowId,{focused:true})
@@ -79,6 +87,7 @@ async function probe(t,inspect=false){
   const good=results.filter(r=>r.result?.nodes?.length)
   if(!good.length){
     if(results.some(r=>r.result?.empty))throw Error('已发现 ComfyUI，但画布没有节点，请等待加载或打开工作流。')
+    if(results.some(r=>r.result?.rhEditor))throw Error('发现画布元素 graph-canvas，但当前版本未能连接节点接口。可先从工作台下载 JSON 导入。')
     if(new URL(t.url).pathname.startsWith('/post/'))throw Error('这是作品详情页，请先进入 ComfyUI 工作流编辑器。')
     if(results.some(r=>r.result?.surfaces))throw Error('发现画布元素，暂时未找到可访问的节点接口。')
     throw Error('没有找到 ComfyUI 画布，请确认网站权限和编辑器是否已加载。')
@@ -112,7 +121,10 @@ $('check').onclick=job(async()=>{
     const fields=snap.nodes.flatMap(n=>n.fields)
     const prompts=fields.filter(f=>/^(text|prompt|positive|negative|string|text_g|text_l)$/i.test(f.name)).length
     const steps=fields.filter(f=>f.name==='steps').length
-    lines.push(prefix+(embedded?'内嵌画布':'主画布')+' · '+snap.nodes.length+' 个节点 · '+fields.length+' 个参数 · '+prompts+' 个提示词候选 · '+steps+' 个步数字段')
+    lines.push(prefix+(embedded?'内嵌画布':'主画布')+(snap.rhEditor?' · graph-canvas':'')+' · '+snap.nodes.length+' 个节点 · '+fields.length+' 个参数 · '+prompts+' 个提示词候选 · '+steps+' 个步数字段')
+    const c=snap.capabilities
+    if(c)lines.push('可用接口 '+[c.export&&'导出',c.structure&&'重载',c.run&&'排队',c.events&&'执行反馈',c.stop&&'中断'].filter(Boolean).join('、'))
+    if(c)lines.push('素材字段 '+c.media+' 项 · 支持拖入的加载节点字段 '+c.drop+' 项')
     ready++
   })
   $('report').textContent=lines.join('\n')
@@ -121,8 +133,8 @@ $('check').onclick=job(async()=>{
   notice('检查完成，没有修改画布或调用模型。')
 })
 $('download').onclick=()=>download('RunningHub-check.txt',$('report').textContent,'text/plain;charset=utf-8')
-async function execute(t,changes){
-  const args={changes,token:t.snap.token}
+async function dispatch(t,request){
+  const args={...request,token:t.snap.token}
   let result
   if(t.file)result=await canvas(args,t.file)
   else {
@@ -130,27 +142,196 @@ async function execute(t,changes){
     result=r?.result
   }
   if(!result?.ok)throw Error(result?.error || '画布已关闭或网页已刷新，请重新读取。')
-  for(const c of changes)t.snap.nodes.find(n=>n.id===c.id).fields.find(f=>f.name===c.name).value=c.value
+  return result
+}
+async function execute(t,changes,undo=false){
+  await dispatch(t,{changes,undo})
+  for(const c of changes){
+    const n=t.snap.nodes.find(n=>n.id===c.id)
+    fieldsFor(n).find(f=>f.name===c.name).value=c.value
+    if(c.name==='@标题')n.title=c.value||n.type
+  }
 }
 function scoped(t){
   const range=$('scope').value
   return t.snap.nodes.filter(n=>range==='all' || (range==='selected'?t.snap.selected.includes(n.id):range==='id:'+n.id))
 }
+let memos=[]
+const pinned=new Set()
+const references=()=>memos.filter(m=>pinned.has(m.id)).map(({title,body})=>({title,body}))
 function updateData(){
-  $('data').textContent=ai?targets.map(t=>t.label+'\n'+payload(scoped(t),$('instruction').value)).join('\n\n'):''
+  $('data').textContent=ai?targets.map(t=>t.label+'\n'+payload(scoped(t),$('instruction').value,references())).join('\n\n'):''
+}
+function renderMemos(){
+  const root=$('memos')
+  root.replaceChildren()
+  const q=$('queryMemos').value.trim().toLowerCase()
+  for(const m of memos.filter(m=>(m.title+' '+m.body).toLowerCase().includes(q))){
+    const row=el('article','',root)
+    el('b',m.title,row)
+    el('p',m.body.slice(0,180),row)
+    button(row,'填入',()=>{cancel();mode(m.ai);$('instruction').value=m.body;updateData()})
+    button(row,pinned.has(m.id)?'取消参考':'作为参考',()=>{
+      pinned.has(m.id)?pinned.delete(m.id):pinned.add(m.id)
+      cancel();renderMemos();updateData()
+    })
+    button(row,'移除',async()=>{
+      if(!confirm('从经验库移除「'+m.title+'」？'))return
+      await chrome.storage.local.remove('memo:'+m.id)
+      pinned.delete(m.id)
+      await loadMemos()
+      cancel();updateData()
+    })
+  }
+}
+async function loadMemos(){
+  const all=await chrome.storage.local.get(null)
+  memos=Object.entries(all).filter(([k])=>k.startsWith('memo:')).map(([,m])=>m).sort((a,b)=>b.time-a.time)
+  renderMemos()
+}
+$('remember').onclick=job(async()=>{
+  const title=$('memoName').value.trim(),body=$('instruction').value.trim()
+  if(!title||!body)throw Error('请填写名称和要保存的指令。')
+  if(/sk-[a-z0-9_-]{14,}|bearer\s+\S+/i.test(title+' '+body))throw Error('请先移除密钥。')
+  const id=crypto.randomUUID()
+  await chrome.storage.local.set({['memo:'+id]:{id,title,body,ai,time:Date.now()}})
+  $('memoName').value=$('queryMemos').value=''
+  await loadMemos()
+  notice('已保存到本机经验库。')
+})
+$('queryMemos').oninput=renderMemos
+$('backupMemos').onclick=()=>download('RunningHub-memos.json',JSON.stringify(memos,null,2),'application/json')
+loadMemos().catch(e=>notice(e.message,true))
+async function reread(t){
+  const [r]=await chrome.scripting.executeScript({target:{tabId:t.tabId,documentIds:[t.doc]},world:'MAIN',func:canvas})
+  if(!r?.result?.nodes)throw Error('已操作，但刷新失败，请重新读取。')
+  return r.result
+}
+function mediaEditor(row,t,n,f){
+  row.className='media'
+  const list=f.media==='list'
+  const propose=value=>{
+    const changes=validate([n],{changes:[{id:n.id,name:f.name,value}]})
+    preview([{t,changes,summary:'更新素材引用。请核对素材是否仍存在于本工作流对应的输入库。'}])
+  }
+  if(list){
+    try{
+      const state=parseMedia(f.value)
+      el('p',Object.entries(mediaTypes).map(([kind,label])=>label+' '+state[kind+'s'].length).join(' · '),row)
+    }catch(e){el('p',e.message,row);return}
+  }else el('p','当前'+mediaTypes[f.media]+' · '+(f.value||'未设置'),row)
+  const type=el('select','',row)
+  type.hidden=!list
+  for(const [k,label] of Object.entries(mediaTypes))type.add(new Option(label,k))
+  const choices=el('select','',row)
+  choices.multiple=list
+  const populate=()=>{
+    const names=collectMedia(t.snap.nodes,list?type.value:f.media)
+    choices.replaceChildren()
+    for(const v of names)if(!f.choices||f.choices.includes(v))choices.add(new Option(v,v))
+    choices.hidden=!choices.options.length
+    if(!list)choices.value=f.value
+  }
+  type.onchange=()=>{cancel();populate()}
+  choices.onchange=cancel
+  if(list){
+    for(const [a,label] of [['append','追加'],['replace','替换'],['clear','清空此类']])button(row,'预览'+label,()=>{
+      const names=Array.from(choices.selectedOptions,o=>o.value)
+      propose(mediaValue(f.value,type.value,a,names,collectMedia(t.snap.nodes,type.value)))
+    })
+  }else{
+    if(t.file){
+      const name=el('input','',row)
+      name.placeholder='已有素材的相对文件名'
+      name.oninput=cancel
+      choices.onchange=()=>{cancel();name.value=''}
+      button(row,'预览替换',()=>{
+        const v=name.value.trim()||choices.value
+        if(!validName(v))throw Error('请输入素材库中的相对文件名。')
+        propose(v)
+      })
+    }else{
+      button(row,'预览替换',()=>{
+        if(!choices.value)throw Error('没有找到可用的素材引用。')
+        propose(choices.value)
+      })
+      if(f.drop){
+        const picker=el('input','',row)
+        picker.type='file';picker.hidden=true
+        picker.accept={image:'image/png,image/jpeg,image/webp,image/gif',video:'video/mp4,video/webm,video/quicktime',audio:'audio/mpeg,audio/wav,audio/x-wav,audio/ogg,audio/mp4,audio/flac'}[f.media]
+        picker.onchange=job(async()=>{
+          const file=picker.files[0]
+          picker.value=''
+          if(!file)return
+          if(!picker.accept.split(',').includes(file.type)||!file.size||file.size>18*1024*1024)throw Error('请选择支持的非空文件，最大 18 MB。')
+          if(!confirm('将 '+file.name+'（'+(file.size/1048576).toFixed(2)+' MB）交给「'+t.label+'」的 #'+n.id+' 加载节点上传并直接替换素材？网页可能自动保存，撤销引用不会删除云端文件。'))return
+          cancel()
+          const encoded=await new Promise((resolve,reject)=>{
+            const reader=new FileReader()
+            reader.onload=()=>resolve(reader.result.split(',')[1])
+            reader.onerror=()=>reject(Error('读取文件失败。'))
+            reader.readAsDataURL(file)
+          })
+          notice('正在等待加载节点处理素材…')
+          const {value}=await dispatch(t,{upload:{id:n.id,name:f.name,old:f.value,filename:file.name,mime:file.type,encoded}})
+          const snap=await reread(t)
+          const fresh=snap.nodes.find(v=>v.id===n.id)?.fields.find(v=>v.name===f.name)
+          if(snap.token!==t.snap.token||fresh?.value!==value)throw Error('无法复核节点新值，请检查页面。')
+          t.snap=snap
+          history.unshift({t,changes:[{id:n.id,name:f.name,old:f.value,value}]})
+          records();render(true)
+          notice('已读回 #'+n.id+' 的新引用，请在网页核对素材预览。')
+        })
+        button(row,'从 Mac 上传并替换',()=>{picker.click()})
+      }
+    }
+  }
+  populate()
+}
+function driveFields(){
+  const root=$('allowed')
+  root.replaceChildren()
+  for(const t of targets){
+    const options=scoped(t).flatMap(n=>n.fields.filter(f=>!f.media&&/^(?:steps|cfg|guidance|denoise(?:_strength)?|(?:noise_)?seed|(?:generation_)?(?:width|height)|num_frames|frame_rate|text|(?:positive_|negative_)?prompt|clip_l|t5xxl)$/i.test(f.name)).map(f=>[n,f]))
+    el('p',t.label+' · '+options.length+' 项可选',root)
+    for(const [n,f] of options){
+      const label=el('label','',root)
+      const box=el('input','',label)
+      box.type='checkbox'
+      box.field=f
+      el('span','#'+n.id+' '+n.title+' / '+f.name,label)
+    }
+  }
 }
 function params(){
+  driveFields()
   const p=$('params')
   p.replaceChildren()
   for(const t of targets){
     el('p',t.label,p)
-    for(const n of scoped(t)){
+    const nodes=scoped(t)
+    for(const n of nodes){
       const d=el('details','',p)
       el('summary','#'+n.id+' '+n.title+' · '+n.fields.length+' 项',d)
-      d.open=scoped(t).length===1
-      for(const f of n.fields){
-        const row=el('div','',d)
-        el('label',f.name,row)
+      d.open=nodes.length===1
+      if(!t.file)button(d,'定位到画布',async()=>{
+        await chrome.windows.update((await chrome.tabs.get(t.tabId)).windowId,{focused:true})
+        await chrome.tabs.update(t.tabId,{active:true})
+        await dispatch(t,{select:[n.id]})
+        notice('已定位到 #'+n.id+' · '+n.title)
+      })
+      if(n.inputs.length)el('p','输入来自 '+n.inputs.map(i=>'#'+i.from+' → '+i.name).join('，'),d)
+      for(const [key,label] of [['in','输入'],['out','输出']]){
+        const ports=n.ports?.[key]
+        if(ports?.length)el('p',label+'端口 '+ports.map(v=>v.i+' '+v.name+' ('+v.type+')').join(' · '),d)
+      }
+      const layout=el('details','',d)
+      layout.hidden=!n.meta?.length
+      el('summary','标题、位置、颜色与执行模式',layout)
+      for(const f of fieldsFor(n)){
+        const row=el('div','',f.meta?layout:d)
+        el('label',f.name.replace(/^@/,''),row)
+        if(f.media){mediaEditor(row,t,n,f);continue}
         const opts=f.choices || (typeof f.value==='boolean'?[true,false]:null)
         const input=el(opts?'select':typeof f.value==='string'?'textarea':'input','',row)
         if(opts)for(const opt of opts)input.add(new Option(String(opt),String(opt)))
@@ -161,8 +342,9 @@ function params(){
   }
   updateData()
 }
-function render(){
-  cancel()
+function render(preserve=false){
+  const previous=$('scope').value
+  if(!preserve)cancel()
   $('editor').hidden=!targets.length
   $('export').hidden=!targets[0]?.file
   if(!targets.length)return
@@ -170,9 +352,57 @@ function render(){
   s.replaceChildren(new Option('全部已读取节点 · '+targets.length+' 个工作流','all'))
   if(targets.every(t=>t.snap.selected.length))s.add(new Option('仅读取时选中的节点','selected'))
   if(targets.length===1)for(const n of targets[0].snap.nodes)s.add(new Option('#'+n.id+' · '+n.title,'id:'+n.id))
-  $('fields').open=false
+  if(preserve && Array.from(s.options).some(o=>o.value===previous))s.value=previous
+  if(!preserve)$('fields').open=false
   params()
-  mode(ai)
+  taskRows()
+  if(!preserve)mode(ai)
+}
+function taskRows(){
+  const root=$('tasks')
+  root.replaceChildren()
+  $('execution').hidden=!targets.some(t=>!t.file)
+  for(const t of targets.filter(t=>!t.file)){
+    const row=el('article','',root),c=t.snap.capabilities
+    el('b',t.label,row)
+    const feedback=el('p',c.events?'等待页面事件':'页面未开放执行反馈，运行请使用网页按钮。',row)
+    if(c.export)button(row,'下载画布',async()=>{
+      const {data}=await dispatch(t,{structure:'read'})
+      download('RunningHub-'+t.tabId+'.json',JSON.stringify(data,null,2),'application/json')
+    })
+    if(!c.events)continue
+    let active,stop,run
+    const show=s=>{
+      active=s
+      feedback.textContent=s.phase+(s.time?' · '+new Date(s.time).toLocaleTimeString():'')
+      if(stop)stop.hidden=!s.active||s.stopping
+      if(run)run.disabled=s.active||s.waiting
+    }
+    const update=async()=>show(await dispatch(t,{task:'status'}))
+    button(row,'刷新状态',update)
+    if(c.run)run=button(row,'运行一次',async()=>{
+      if(plans.some(p=>p.t===t&&p.changes.length))throw Error('当前预览尚未应用，先应用或关闭预览。')
+      if(!confirm('在「'+t.label+'」提交一次生成任务？将使用 RunningHub 算力，可能产生费用。'))return
+      const expected=JSON.stringify(t.snap.nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])]))
+      show(await dispatch(t,{task:'run',expected}))
+    })
+    if(c.stop){
+      stop=button(row,'中断当前任务',async()=>{
+        const id=active?.id
+        if(!id||!confirm('中断「'+t.label+'」当前任务 '+id.slice(-10)+'？'))return
+        show(await dispatch(t,{task:'stop',id}))
+      })
+      stop.hidden=true
+    }
+    const track=async()=>{
+      if(!row.isConnected)return
+      try{
+        if(!document.hidden)await update()
+      }catch{feedback.textContent='画布已切换或断开，请重新读取。';return}
+      if(row.isConnected)setTimeout(track,active?.active||active?.waiting?2300:8000)
+    }
+    track()
+  }
 }
 $('read').onclick=job(async()=>{
   const checked=tabs.filter(t=>t.box.checked)
@@ -226,13 +456,7 @@ $('file').onchange=job(async()=>{
   $('file').value=''
   if(!f)return
   const raw=await f.text()
-  const data=JSON.parse(raw,(k,v,ctx)=>{
-    if(typeof v==='number' && Number.isInteger(v) && !Number.isSafeInteger(v)){
-      if(ctx?.source && JSON.rawJSON)return JSON.rawJSON(ctx.source)
-      throw Error('文件含超长整数，请更新 Chrome 以保留原始精度。')
-    }
-    return v
-  })
+  const data=decode(raw)
   await loadFile(data,f.name)
 })
 $('export').onclick=()=>{
@@ -248,6 +472,7 @@ function mode(enabled){
   $('ai').setAttribute('aria-pressed',String(ai))
   $('privacy').hidden=!ai
   $('generate').textContent=ai?'发送给 DeepSeek · '+targets.length+' 个请求':'预览修改'
+  $('auto').textContent=ai?'发送给 DeepSeek 并自驾一次':'本地自驾一次'
   $('hint').textContent=ai?'每个工作流单独发送指令、节点信息、连线和可编辑值（含提示词），按 API 用量计费。':'无需密钥。每行一条指令，支持节点编号。'
   $('instruction').placeholder=ai?'例：保留主体，把正向提示词改成水彩风格':'把步数改为 28\n或输入 #3 cfg=6.5'
   $('chips').replaceChildren()
@@ -257,7 +482,39 @@ function mode(enabled){
   updateData()
 }
 function build(t,plan){
+  if(plan.changes?.some(c=>t.snap.nodes.find(n=>n.id===String(c.id))?.fields.some(f=>f.name===c.name&&f.media)))
+    throw Error('请在加载节点中单独选择素材。')
   return {t,summary:String(plan.summary || ''),changes:validate(scoped(t),plan)}
+}
+async function structurePlan(t,op){
+  const before=t.file?t.file.data:(await dispatch(t,{structure:'read'})).data
+  const {data,change}=editGraph(before,op,new Set(scoped(t).map(n=>n.id)))
+  return {t,op,before:JSON.stringify(before),after:JSON.stringify(data),changes:[change],
+    summary:'结构调整 · '+change.name+'。请先核对端口与影响范围。'}
+}
+function decode(json){
+  return JSON.parse(json,(k,v,ctx)=>{
+    if(typeof v==='number' && Number.isInteger(v) && !Number.isSafeInteger(v)){
+      if(ctx?.source && JSON.rawJSON)return JSON.rawJSON(ctx.source)
+      throw Error('文件含超长整数，请更新 Chrome 以保留原始精度。')
+    }
+    return v
+  })
+}
+async function applyStructure(p,undo=false){
+  const {t}=p,expected=undo?p.after:p.before,next=decode(undo?p.before:p.after)
+  if(t.file){
+    if(JSON.stringify(t.file.data)!==expected)throw Error('文件内容已经变化，请重新预览。')
+    const file=fileGraph(next,t.file.name)
+    const snap=await canvas({},file)
+    if(!snap?.nodes)throw Error(snap?.error||'结构修改后无法读取节点。')
+    t.file=file
+    t.snap=snap
+  }else{
+    const result=await dispatch(t,{structure:'replace',before:decode(expected),after:next})
+    if(!undo)p.after=JSON.stringify(result.data)
+    t.snap=await reread(t)
+  }
 }
 function preview(list){
   plans=list
@@ -266,7 +523,7 @@ function preview(list){
   $('preview').hidden=false
   const count=plans.filter(p=>p.changes.length).length
   $('summary').textContent='有 '+count+' 个工作流可修改'
-  $('apply').hidden=count<2
+  $('apply').hidden=count<2 || list.some(p=>p.op)
   for(const p of plans){
     const art=el('article','',root)
     el('b',p.t.label,art)
@@ -277,40 +534,107 @@ function preview(list){
       el('div','原值　'+c.old,row)
       el('div','新值　'+c.value,row)
     }
+    if(p.op)button(art,'下载原始备份',()=>download('before-'+p.op.action+'.json',p.before,'application/json'))
     if(p.changes.length)button(art,p.t.file?'应用到副本':'应用到此页',()=>commit([p])).className='primary'
   }
   $('preview').scrollIntoView({block:'nearest'})
   notice(count?'请核对每页的新旧值。':'没有待应用的修改，请查看说明。')
 }
-$('generate').onclick=job(async()=>{
+async function generate(drive=false){
   cancel()
   const instruction=$('instruction').value
   if(!instruction.trim())throw Error('请先输入指令。')
   const {key,model}=await chrome.storage.session.get(['key','model'])
   if(ai && !key){settings();throw Error('先设置密钥，再点击发送。')}
+  const boxes=[...$('allowed').querySelectorAll('input:checked')]
+  const allowed=new Set(boxes.map(b=>b.field))
+  if(drive){
+    if(!allowed.size)throw Error('请先勾选本次允许自驾的参数。')
+    if(!targets.every(t=>scoped(t).some(n=>n.fields.some(f=>allowed.has(f)))))throw Error('请为每个目标至少选择一项，或重新选择页面。')
+    const scope=targets.map(t=>t.label+'\n'+scoped(t).flatMap(n=>n.fields.filter(f=>allowed.has(f)).map(f=>'#'+n.id+' '+f.name)).join('、')).join('\n')
+    if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 发送 '+targets.length+' 个请求并产生 API 用量。':'')+(targets[0].file?'仅写入文件副本。':'网页可能自动保存。')+'不会提交生成。\n'+scope))return
+    for(const b of boxes)b.checked=false
+  }
   const list=[]
   for(const t of targets){
     notice('正在生成方案 '+(list.length+1)+' / '+targets.length)
     try {
       const nodes=scoped(t)
-      const plan=ai?await ask(key,model,payload(nodes,instruction)):localPlan(nodes,instruction)
-      list.push(build(t,plan))
+      const op=!ai && parseOperation(instruction)
+      const plan=op?{op}:ai?await ask(key,model,payload(nodes,instruction,references())):localPlan(nodes,instruction)
+      if(ai&&plan.op&&!['connect','disconnect','note','group'].includes(plan.op.action))throw Error('AI 不能执行此结构操作。')
+      if(plan.op && plan.changes?.length)throw Error('请将结构和参数操作分开发送。')
+      list.push(plan.op?await structurePlan(t,plan.op):build(t,plan))
     }catch(e){list.push({t,summary:'未生成方案 · '+e.message,changes:[]})}
   }
-  preview(list)
-})
+  if(!drive)return preview(list)
+  if(list.some(p=>p.op||!p.changes.length||p.changes.some(c=>!allowed.has(p.t.snap.nodes.find(n=>n.id===c.id)?.fields.find(f=>f.name===c.name))))){
+    preview(list)
+    notice('有页面无改动、规划失败或超出授权范围。全部停在预览，未写入。',true)
+    return
+  }
+  await autopilot(list)
+}
+$('generate').onclick=job(()=>generate())
+$('auto').onclick=job(()=>generate(true))
+async function autopilot(list){
+  const done=[]
+  try{
+    for(const p of list){
+      const {t,changes}=p
+      const before=t.file?await canvas({},t.file):await reread(t)
+      if(before.token!==t.snap.token||changes.some(c=>before.nodes.find(n=>n.id===c.id)?.fields.find(f=>f.name===c.name)?.value!==c.old))
+        throw Error('参数或工作流已变化，请重新读取。')
+    }
+    for(const p of list){
+      const {t,changes}=p
+      notice('正在自驾并核对第 '+(done.length+1)+' 页…')
+      if(t.file)p.before=JSON.stringify(t.file.data)
+      await execute(t,changes)
+      done.push(p)
+      if(t.file)p.after=JSON.stringify(t.file.data)
+      const fresh=t.file?await canvas({},t.file):await reread(t)
+      if(fresh.token!==t.snap.token||changes.some(c=>fresh.nodes.find(n=>n.id===c.id)?.fields.find(f=>f.name===c.name)?.value!==c.value))
+        throw Error('节点回读未通过。')
+      t.snap=fresh
+    }
+  }catch(e){
+    const failed=[]
+    for(const p of done.reverse()){
+      try{
+        if(p.t.file)await applyStructure(p,true)
+        else await execute(p.t,p.changes.map(c=>({...c,old:c.value,value:c.old})),true)
+      }catch{failed.push(p.t.label);history.unshift(p)}
+    }
+    records();render(true)
+    notice('自驾停止。'+e.message+(failed.length?' 需手动检查回滚结果 '+failed.join('、'):' 已回退此前成功写入的页面。'),true)
+    return
+  }
+  for(const p of done){
+    if(p.t.file)p.t.dirty=true
+    history.unshift(p)
+  }
+  records();render(true)
+  notice('自驾完成，已回读核对 '+done.length+' 个工作流、'+done.reduce((a,p)=>a+p.changes.length,0)+' 项参数。未提交生成。')
+}
 async function commit(batch){
+  if(batch.some(p=>p.op?.action==='remove')&&!confirm('确认删除预览中的节点及关联连线？'))return
   const errors=[]
   for(const p of batch){
     try {
-      await execute(p.t,p.changes)
+      if(p.op)await applyStructure(p)
+      else {
+        if(p.t.file)p.before=JSON.stringify(p.t.file.data)
+        await execute(p.t,p.changes)
+        if(p.t.file)p.after=JSON.stringify(p.t.file.data)
+      }
       if(p.t.file)p.t.dirty=true
       history.unshift(p)
       plans=plans.filter(x=>x!==p)
     }catch(e){errors.push(p.t.label+' · '+e.message)}
   }
   records()
-  params()
+  render(true)
   if(plans.length)preview(plans)
   else cancel()
   notice('已应用 '+(batch.length-errors.length)+' / '+batch.length+' 个工作流。'+(errors.join(' / ') || (targets[0].file?'请下载副本。':'请在网页核对并保存。')),!!errors.length)
@@ -321,19 +645,24 @@ function records(){
   $('history').hidden=!history.length
   const shown=new Set()
   for(const p of history){
-    const t=p.t, tag=t.doc || t.file
+    const t=p.t, tag=t.doc || t
     if(shown.has(tag))continue
     shown.add(tag)
     const art=el('article','',root)
     el('b',t.label+' · '+p.changes.length+' 项',art)
+    const details=el('details','',art)
+    el('summary','查看修改记录',details)
+    for(const c of p.changes)el('p','#'+c.id+' '+c.name+'\n'+c.old+' → '+c.value,details)
+    if(p.op)button(art,'下载操作前备份',()=>download('before-'+p.op.action+'.json',p.before,'application/json'))
     button(art,'撤销上次修改',async()=>{
       const reverse=p.changes.map(c=>({...c,value:c.old,old:c.value}))
-      await execute(t,reverse)
+      if(p.op||t.file)await applyStructure(p,true)
+      else await execute(t,reverse,true)
       if(t.file)t.dirty=true
       history=history.filter(h=>h!==p)
       cancel()
       records()
-      if(targets.includes(t))params()
+      if(targets.includes(t))render(true)
       else if(targets.some(x=>x.doc===t.doc))reset()
       notice('已撤销 '+t.label+' 的上一次修改。')
     })

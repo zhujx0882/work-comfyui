@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>工作流智驾</title>
 <link rel="stylesheet" href="panel.css">
-<header><img src="icon48.png" alt="" width="36" height="36"><div><h1>工作流智驾</h1><small>RUNNINGHUB  /  COMFYUI</small></div><button id="setup">连接设置</button></header>
+<header><img src="icon48.png" alt="" width="36" height="36"><div><h1>工作流智驾</h1><small>RUNNINGHUB  ·  <span id="version"></span></small></div><button id="setup">连接设置</button></header>
 <main>
 <section class="source">
 <div class="line"><strong id="title">工作流标签页</strong><button id="refresh">刷新列表</button></div>
@@ -25,20 +25,48 @@
 <div class="switch"><button id="local" aria-pressed="true">本地指令</button><button id="ai" aria-pressed="false">DeepSeek 智驾</button></div>
 <textarea id="instruction" rows="4" maxlength="8000" placeholder="把步数改为 28&#10;或输入 #3 cfg=6.5"></textarea>
 <div class="line" id="chips"></div>
+<details id="library"><summary>经验库与常用指令</summary>
+<p>保存在本机。选择「填入」后可修改。选作参考的内容会随每次 AI 指令发送，直到取消参考或关闭侧栏。</p>
+<input id="memoName" maxlength="64" placeholder="取个名字，如 WAN 参数">
+<div class="line"><button id="remember">保存输入框内容</button><button id="backupMemos">导出经验库</button></div>
+<input id="queryMemos" type="search" placeholder="查找名称或内容">
+<div id="memos"></div>
+</details>
+<details id="operations"><summary>节点与连线指令</summary>
+<p>使用实际节点编号。端口从 0 开始，展开节点可以查看。结构操作每次一条。</p>
+<pre>#27 标题=主采样器
+#27 配色=绿
+旁路 #27
+启用 #27
+#27 移动到 300,400
+注释 #27 调整采样参数
+分组 #16,#27 视频生成
+断开 #16.1
+连接 #40.0 → #16.1
+删除 #33</pre>
+</details>
 <details id="privacy" hidden><summary>查看将发给 DeepSeek 的内容</summary><pre id="data"></pre></details>
 <p id="hint"></p>
 <button class="primary" id="generate">预览修改</button>
+<details id="drive"><summary>参数自驾一次</summary>
+<p>选择允许直接改动的参数，确认后自动规划、写入并核对。只对本次指令有效。超出范围时只给预览。不会上传素材或提交生成。</p>
+<div id="allowed"></div>
+<button id="auto">本地自驾一次</button>
+</details>
 </section>
 <section id="preview" hidden>
 <h2>修改预览</h2><p id="summary"></p><div id="diff"></div>
 <div class="line"><button id="cancel">关闭预览</button><button class="primary" id="apply">应用全部</button></div>
 </section>
 <section id="history" hidden><h2>本次修改</h2><div id="records"></div></section>
+<section id="execution" hidden><h2>运行与反馈</h2>
+<p>显示编辑页收到的执行事件。提交将使用 RunningHub 算力，每次只发送一个任务。</p>
+<div id="tasks"></div></section>
 </main>
-<footer><div id="notice" role="status">仅编辑参数，不会提交生成任务。</div></footer>
+<footer><div id="notice" role="status">读取后可预览修改，不会自动提交生成任务。</div></footer>
 <dialog id="settings">
 <h2>连接 DeepSeek</h2>
-<p>密钥只保留到本次 Chrome 会话结束。仅点击发送时调用 DeepSeek，可能产生 API 费用。</p>
+<p>密钥只保留到本次 Chrome 会话结束。点击发送或确认 AI 自驾时调用 DeepSeek，可能产生 API 费用。</p>
 <label for="key">API Key</label><input type="password" autocomplete="off" id="key" placeholder="sk-…">
 <label for="model">模型</label><select id="model"><option>deepseek-flash</option><option>deepseek-v4-pro</option></select>
 <p id="keyState"></p><div class="line"><button id="clear">清除密钥</button><button id="close">取消</button><button id="save" class="primary">保存</button></div>
