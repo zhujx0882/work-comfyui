@@ -484,7 +484,11 @@ function readTaskCards(url){
       if(state){ids.set(id,state);break}
     }
   }
-  return [...ids].map(([id,phase])=>({id,phase}))
+  // Send fixed states only. An outer-page notice is never a task receipt.
+  const hint=text.includes('设置水印提醒')&&text.includes('无需设置')?'watermark':
+    text.includes('响应失败，请稍后重试')?'network':
+    text.includes('暂无数据')&&text.includes('Thinking')?'loading':''
+  return {items:[...ids].map(([id,phase])=>({id,phase})),hint}
 }
 async function readTaskList(t){
   if(!t.embedded||!new URL(t.url).pathname.startsWith('/workflow/'))return null
@@ -494,7 +498,7 @@ async function readTaskList(t){
       chrome.scripting.executeScript({target:{tabId:t.tabId,frameIds:[0]},func:readTaskCards,args:[t.url]}),
       new Promise(resolve=>{timer=setTimeout(()=>resolve([]),1600)})
     ])
-    return page?.documentId&&Array.isArray(page.result)?{doc:page.documentId,items:page.result}:null
+    return page?.documentId&&Array.isArray(page.result?.items)?{doc:page.documentId,items:page.result.items,hint:page.result.hint}:null
   }catch{return null}
   finally{clearTimeout(timer)}
 }
@@ -572,6 +576,12 @@ function taskRows(){
         el('p','暂时读不到原页面任务列表，请核对平台记录。',cards)
         return
       }
+      const hint={
+        watermark:'网页正在提示设置水印。请在网页处理后刷新状态，勿重复提交。',
+        network:'网页响应失败，任务仍可能已受理。请核对记录，勿重复提交。',
+        loading:'网页任务列表仍在载入，暂时没有记录不能证明提交失败。'
+      }[list.hint]
+      if(hint)el('p',hint,cards)
       // An empty pre-submit list may mean that history hasn't loaded yet.
       // Keep IDs actually seen in progress separate from late finished cards.
       const fresh=list.items.filter(item=>!prior.seen.has(item.id))

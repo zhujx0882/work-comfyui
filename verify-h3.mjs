@@ -1,0 +1,56 @@
+// Replay top-level H3 inputs from a RunningHub UI export. No site calls or execution.
+import {readFileSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+import {runInNewContext} from 'node:vm'
+import assert from 'node:assert/strict'
+import {canvas} from './Chrome扩展/canvas.js'
+
+const [file,image]=process.argv.slice(2)
+assert(file,'node verify-h3.mjs 工作流.json [参考图.png]')
+const graph=JSON.parse(readFileSync(file,'utf8'))
+const active=graph.nodes.filter(n=>!n.mode)
+const output=Object.create(null)
+for(const n of active){
+  assert(Number.isSafeInteger(n.id)&&!output[n.id],'节点编号缺失或重复')
+  output[n.id]={class_type:n.type,inputs:{...n.widgets_values_named}}
+}
+const links=new Map(graph.links.map(l=>Array.isArray(l)?[l[0],l]:[l.id,[l.id,l.origin_id,l.origin_slot,l.target_id,l.target_slot]]))
+assert.equal(links.size,graph.links.length,'连线重复')
+const generated=[]
+for(const n of active){
+  if(!['MiniMaxH3Easy','MiniMaxH3EasyMediaLoader','MiniMaxH3EasyLoader','LoadImage'].includes(n.type))continue
+  const {inputs}=output[n.id]
+  for(const [index,port] of (n.inputs||[]).entries()){
+    if(port.link==null)continue
+    const [,src,slot,dest,to]=links.get(port.link)||[]
+    assert(dest===n.id&&index===to&&output[src]&&Number.isSafeInteger(slot)&&slot>=0,'无法还原连线或跨越旁路 #'+n.id)
+    inputs[port.name]=[String(src),slot]
+  }
+  if(n.type==='MiniMaxH3Easy'){
+    assert(['参考生视频','reference','image','图生或首尾帧'].includes(inputs.mode),'不支持的模式或缺少具名字段')
+    generated.push(n)
+  }
+}
+assert(generated.length,'未发现可核对的顶层 H3 生成节点')
+const app={graph:{_nodes:generated.map(({id,type})=>({id,type,inputs:[],widgets:[]}))},
+  api:new EventTarget(),graphToPrompt:async()=>({output})}
+const invoke=runInNewContext('('+canvas.toString()+')',{window:{app},crypto,location:{
+  protocol:'https:',hostname:'www.runninghub.cn',pathname:'/comfyui/'},document:{querySelectorAll:()=>[]}})
+const {nodes,token}=await invoke()
+const expected=JSON.stringify(nodes.map(n=>[n.id,n.type,[],n.meta.map(f=>[f.name,f.value]),[]]))
+const review=await invoke({task:'review',token,expected})
+assert(review.ok,'无法模拟核对提交图')
+if(image){
+  assert(generated.length===1,'仅为单个 H3 节点比对参考图')
+  const source=(link,type)=>{
+    const node=Array.isArray(link)&&link[1]===0&&output[link[0]]
+    assert(node&&node.class_type===type,'需直连 '+type)
+    return node.inputs
+  }
+  const media=source(output[generated[0].id].inputs.media,'MiniMaxH3EasyMediaLoader')
+  const loader=source(media.images,'LoadImage')
+  const hash=createHash('sha256').update(readFileSync(image)).digest('hex')
+  assert(typeof loader.image==='string'&&loader.image.split('.')[0]===hash,'云端图片名与本地文件 SHA-256 不匹配')
+}
+console.log(JSON.stringify({offline:true,generators:generated.length,matchedImage:Boolean(image),blockers:review.blockers}))
+if(review.blockers.length)process.exitCode=1

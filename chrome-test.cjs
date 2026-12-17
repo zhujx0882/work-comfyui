@@ -241,6 +241,24 @@ async function run(){
   await b.frames()[1].evaluate(()=>{window.app.queuePrompt=async()=>{window.submits++;return true}})
   p.once('dialog',d=>d.accept())
   await pressOuter('运行一次')
+  for(const [message,expected] of [
+    ['设置水印提醒 无需设置',/网页正在提示设置水印/],
+    ['响应失败，请稍后重试',/任务仍可能已受理/],
+    ['暂无数据 Thinking',/任务列表仍在载入/]
+  ]){
+    await b.evaluate(msg=>{
+      const box=document.createElement('div')
+      box.id='transient'
+      box.innerText=msg+' private-title'
+      document.body.append(box)
+    },message)
+    await pressOuter('刷新状态')
+    assert.match(await outer.innerText(),expected)
+    assert.doesNotMatch(await outer.innerText(),/private-title/)
+    assert(await outer.getByRole('button',{name:'运行一次'}).isDisabled())
+    await b.evaluate(()=>document.getElementById('transient').remove())
+  }
+  console.log('PASS • watermark, network and loading hints keep pending receipts locked')
   await b.evaluate(()=>document.querySelector('aside').insertAdjacentHTML('afterbegin',
     '<div id="running">Standard private-title 生成中 00:02 <span>taskid: 9000000000000000002</span></div>'))
   await pressOuter('刷新状态')

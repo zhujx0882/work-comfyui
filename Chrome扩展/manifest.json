@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "工作流智驾 · RunningHub",
   "description": "在侧栏管理多个 RunningHub 画布，支持中文指令、参数自驾、素材替换、结构编辑、撤销与任务反馈。",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "minimum_chrome_version": "116",
   "permissions": ["scripting", "sidePanel", "storage"],
   "host_permissions": ["https://*.runninghub.cn/*","https://*.runninghub.ai/*","https://api.deepseek.com/*"],

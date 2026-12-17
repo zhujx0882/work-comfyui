@@ -278,12 +278,38 @@ export async function canvas(request = {}, offline = null) {
           const source=v=>Array.isArray(v)&&v.length===2&&Number.isInteger(v[1])&&v[1]>=0&&
             Object.hasOwn(output,v[0])?output[v[0]]:null
           const loader=source(inputs.media)
-          const missing=v=>v==null||(typeof v==='string'&&/^(?:none|null|undefined)?$/i.test(v.trim()))
+          const missing=v=>v==null||(typeof v==='string'&&/^(?:无|未选择|none|null|undefined)?$/i.test(v.trim()))
           const model=source(inputs.h3_bundle)
           const ref=['reference','参考生视频'].includes(inputs.mode)
           const field=ref?'ref2va_model':'fl2va_model'
-          if(!model||model.class_type==='MiniMaxH3EasyLoader'&&missing(model.inputs?.[field]))
+          const chosen=v=>source(v)||(typeof v==='string'&&!missing(v))
+          if(!model||model.class_type==='MiniMaxH3EasyLoader'&&!chosen(model.inputs?.[field]))
             blockers.push(label+' 未连接或未选择对应模式的 H3 模型')
+          if(model?.class_type==='MiniMaxH3EasyLoader'){
+            const settings=model.inputs||{}
+            const modelId='#'+text(inputs.h3_bundle[0])
+            for(const key of ['text_encoder','video_vae','audio_vae']){
+              if(!Object.hasOwn(settings,key))continue
+              const value=settings[key]
+              if(!chosen(value)||typeof value==='string'&&
+                /(?:^|[\\/])(?:Anima-3\.8B-expanded_adapter|ace_1\.5_vae)\.safetensors$/i.test(value.trim()))
+                blockers.push(modelId+' 请检查 H3 的 '+key+'，当前为空或不兼容的默认值')
+            }
+          }
+          // A graph may have valid IMAGE wiring while LoadImage still
+          // carries ComfyUI's default example. Never expose the media path.
+          if(loader?.class_type==='MiniMaxH3EasyMediaLoader'){
+            for(const [key,link] of Object.entries(loader.inputs||{})){
+              if(!/^images(?:_[2-9])?$/.test(key))continue
+              const origin=source(link)
+              if(origin?.class_type!=='LoadImage')continue
+              const file=origin.inputs?.image
+              const imageId='#'+text(link[0])
+              if(link[1]!==0||(!source(file)&&(typeof file!=='string'||missing(file)||
+                /^example\.png(?: \[input\])?$/i.test(file.trim()))))
+                blockers.push(imageId+' 请先上传或选择实际参考图')
+            }
+          }
           if(!loader)blockers.push(label+' 未连接参考素材')
           else if(loader.class_type==='MiniMaxH3EasyMediaLoader'){
             const media=loader.inputs||{}

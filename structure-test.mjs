@@ -150,14 +150,14 @@ assert.equal((await checkEnum('Writer','text','UNKNOWN','UNKNOWN')).blockers.len
 console.log('PASS • missing checkpoints and UNKNOWN widget names block queueing without disclosing values')
 
 // A local H3 mock with an unrelated media loader to catch graph-wide guesses.
-async function videoCheck(media,mode='reference',models={ref2va_model:'r',fl2va_model:'i'}){
+async function videoCheck(media,mode='reference',models={ref2va_model:'r',fl2va_model:'i'},origin={class_type:'VAEDecode',inputs:{}}){
   let calls=0
   const output={
     1:{class_type:'MiniMaxH3EasyLoader',inputs:models},
     2:{class_type:h3,inputs:{mode,h3_bundle:['1',0],media:['3',0]}},
     3:{class_type:'MiniMaxH3EasyMediaLoader',inputs:media},
     4:{class_type:'MiniMaxH3EasyMediaLoader',inputs:{media_state:'{"images":["unrelated.png"]}'}},
-    5:{class_type:'VAEDecode',inputs:{}}
+    5:origin
   }
   const app={graph:{_nodes:[{id:2,type:h3,inputs:[],widgets:[]}]},api:new EventTarget(),
     graphToPrompt:async()=>({output}),queuePrompt:async()=>{calls++}}
@@ -183,3 +183,20 @@ assert.equal(await videoCheck({...emptyMedia,images_9:['5',0]},'图生或首尾�
 assert.match(await videoCheck({...emptyMedia,images:['5',0]},'参考生视频',{ref2va_model:'None'}),/H3 模型/)
 assert.equal(await videoCheck(emptyMedia,'text'),'')
 console.log('PASS • H3 reference media, connected image source, missing model, empty and malformed lists, no queue')
+
+for(const image of [null,'','None','example.png','example.png [input]','private.png']){
+  const r=await videoCheck({...emptyMedia,images:['5',0]},'reference',undefined,{class_type:'LoadImage',inputs:{image}})
+  if(image==='private.png')assert.equal(r,'')
+  else assert.match(r,/#5 请先上传/)
+}
+assert.match(await videoCheck({images:['5',1]},'reference',undefined,{class_type:'LoadImage',inputs:{image:'private.png'}}),/#5 请先上传/)
+console.log('PASS • H3 direct LoadImage placeholder and mask protection')
+const linkedImage={images:['5',0]}
+for(const missing of ['无','未选择','None',null,[],['absent',0],false]){
+  assert.match(await videoCheck(linkedImage,'reference',{ref2va_model:missing}),/H3 模型/)
+}
+const badDefaults={ref2va_model:'private',fl2va_model:'无',text_encoder:'Anima-3.8B-expanded_adapter.safetensors',video_vae:'ace_1.5_vae.safetensors',audio_vae:'ace_1.5_vae.safetensors'}
+assert.match(await videoCheck(linkedImage,'reference',badDefaults),/text_encoder.*video_vae.*audio_vae/)
+assert.equal(await videoCheck(linkedImage,'reference',{ref2va_model:'r',fl2va_model:'无'}),'')
+assert.match(await videoCheck(linkedImage,'image',{ref2va_model:'r',fl2va_model:'无'}),/H3 模型/)
+console.log('PASS • localized unset choices, mode-specific H3 weights, incompatible encoder and VAE defaults')
