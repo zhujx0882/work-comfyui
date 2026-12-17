@@ -148,3 +148,38 @@ for(const [type,key,value] of [
 assert.equal((await checkEnum('CheckpointLoaderSimple','ckpt_name','good','good')).blockers.length,0)
 assert.equal((await checkEnum('Writer','text','UNKNOWN','UNKNOWN')).blockers.length,0)
 console.log('PASS • missing checkpoints and UNKNOWN widget names block queueing without disclosing values')
+
+// A local H3 mock with an unrelated media loader to catch graph-wide guesses.
+async function videoCheck(media,mode='reference',models={ref2va_model:'r',fl2va_model:'i'}){
+  let calls=0
+  const output={
+    1:{class_type:'MiniMaxH3EasyLoader',inputs:models},
+    2:{class_type:h3,inputs:{mode,h3_bundle:['1',0],media:['3',0]}},
+    3:{class_type:'MiniMaxH3EasyMediaLoader',inputs:media},
+    4:{class_type:'MiniMaxH3EasyMediaLoader',inputs:{media_state:'{"images":["unrelated.png"]}'}},
+    5:{class_type:'VAEDecode',inputs:{}}
+  }
+  const app={graph:{_nodes:[{id:2,type:h3,inputs:[],widgets:[]}]},api:new EventTarget(),
+    graphToPrompt:async()=>({output}),queuePrompt:async()=>{calls++}}
+  const invoke=runInNewContext('('+canvas.toString()+')',{window:{app},crypto,location:{protocol:'https:',hostname:'www.runninghub.cn',pathname:'/comfyui/'},document:{querySelectorAll:()=>[]}})
+  const {nodes,token}=await invoke()
+  const expected=JSON.stringify(nodes.map(n=>[n.id,n.type,[],n.meta.map(f=>[f.name,f.value]),[]]))
+  const review=await invoke({task:'review',token,expected})
+  assert(review.ok,review.error)
+  assert(!JSON.stringify(review).includes('private'))
+  if(review.blockers.length)assert.match((await invoke({task:'run',token,expected})).error,/已阻止提交/)
+  assert.equal(calls,0)
+  return review.blockers.join(',')
+}
+const emptyMedia={media_state:'{"images":[],"audios":[],"videos":[]}'}
+assert.match(await videoCheck(emptyMedia),/缺少参考图.*#3/)
+assert.match(await videoCheck({...emptyMedia,images:['missing',0]}),/缺少参考图/)
+assert.match(await videoCheck({media_state:'private'}),/无法核对/)
+assert.match(await videoCheck({media_state:{videos:['private.mp4']}},'image'),/缺少首尾帧/)
+assert.equal(await videoCheck({media_state:{videos:['private.mp4']}}),'')
+assert.equal(await videoCheck({media_state:'{"images":[{"filename":"private.png"}]}'}),'')
+assert.equal(await videoCheck({...emptyMedia,images:['5',0]}),'')
+assert.equal(await videoCheck({...emptyMedia,images_9:['5',0]},'图生或首尾帧'),'')
+assert.match(await videoCheck({...emptyMedia,images:['5',0]},'参考生视频',{ref2va_model:'None'}),/H3 模型/)
+assert.equal(await videoCheck(emptyMedia,'text'),'')
+console.log('PASS • H3 reference media, connected image source, missing model, empty and malformed lists, no queue')

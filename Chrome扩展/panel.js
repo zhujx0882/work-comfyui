@@ -558,7 +558,7 @@ function taskRows(){
         const saved=(await chrome.storage.session.get(savedKey))[savedKey]
         if(status!==active||!row.isConnected)return
         if(saved?.ticket===status.ticket&&saved.frame===t.doc)
-          baseline={ticket:saved.ticket,doc:saved.doc,seen:new Set(saved.seen)}
+          baseline={ticket:saved.ticket,doc:saved.doc,seen:new Set(saved.seen),running:new Set(saved.running)}
       }
       const prior=baseline
       if(!prior||status.ticket!==prior.ticket||!status.waiting||status.confirmed){
@@ -572,11 +572,32 @@ function taskRows(){
         el('p','暂时读不到原页面任务列表，请核对平台记录。',cards)
         return
       }
+      // An empty pre-submit list may mean that history hasn't loaded yet.
+      // Keep IDs actually seen in progress separate from late finished cards.
       const fresh=list.items.filter(item=>!prior.seen.has(item.id))
-      if(!fresh.length)return
-      el('b','平台新增记录 · 待核对',cards)
-      for(const item of fresh.slice(0,6))el('p',item.id+' · '+item.phase,cards)
-      el('p','外层任务编号与画布回执可能不同。请核对网页记录，勿重复提交。',cards)
+      const size=prior.running.size
+      for(const item of fresh){
+        if(prior.running.size<30&&['排队中','生成中'].includes(item.phase))prior.running.add(item.id)
+      }
+      if(prior.running.size!==size){
+        const {ticket,doc,seen,running}=prior
+        await chrome.storage.session.set({[savedKey]:{ticket,doc,frame:t.doc,seen:[...seen],running:[...running]}}).catch(()=>{})
+        if(prior!==baseline||status!==active||!row.isConnected)return
+      }
+      const current=new Map(fresh.map(item=>[item.id,item.phase]))
+      if(prior.running.size){
+        el('b','提交后见过排队或生成 · 待核对',cards)
+        for(const id of [...prior.running].slice(0,6))
+          el('p',id+' · '+(current.get(id)||'任务卡暂时不可见，请核对网页'),cards)
+      }
+      const uncertain=fresh.filter(item=>!prior.running.has(item.id))
+      if(uncertain.length){
+        const more=el('details','',cards)
+        el('summary','未见执行过程 · 可能是历史任务（'+uncertain.length+'）',more)
+        for(const item of uncertain.slice(0,6))el('p',item.id+' · '+item.phase,more)
+      }
+      if(prior.running.size||uncertain.length)
+        el('p','可能包含其他会话的任务。请核对网页编号和成品，勿重复提交。',cards)
     }
     const release=button(row,'结束跟踪',async()=>{
       const ticket=active?.ticket
@@ -616,7 +637,7 @@ function taskRows(){
       notice('正在请求运行，请勿重复提交。')
       const before=await readTaskList(t)
       const status=await dispatch(t,{task:'run',expected:expected(),...(single?{single}:{})})
-      baseline=before&&status.ticket?{doc:before.doc,ticket:status.ticket,seen:new Set(before.items.map(item=>item.id))}:null
+      baseline=before&&status.ticket?{doc:before.doc,ticket:status.ticket,seen:new Set(before.items.map(item=>item.id)),running:new Set()}:null
       show(status)
       if(baseline&&status.waiting){
         const {ticket,doc,seen}=baseline

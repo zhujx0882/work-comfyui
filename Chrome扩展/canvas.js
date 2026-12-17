@@ -272,6 +272,41 @@ export async function canvas(request = {}, offline = null) {
         const live=byId.get(id)
         if(Object.keys(inputs).some(placeholder)||live?.widgets?.some(w=>placeholder(w?.name)))
           blockers.push(label+' 含 UNKNOWN 占位参数，请检查缺失节点')
+        if(node?.class_type==='MiniMaxH3Easy'&&['reference','参考生视频','image','图生或首尾帧'].includes(inputs.mode)){
+          // Inspect only this generator's connected loader. Other H3 loaders
+          // in a combined graph may intentionally have no local media.
+          const source=v=>Array.isArray(v)&&v.length===2&&Number.isInteger(v[1])&&v[1]>=0&&
+            Object.hasOwn(output,v[0])?output[v[0]]:null
+          const loader=source(inputs.media)
+          const missing=v=>v==null||(typeof v==='string'&&/^(?:none|null|undefined)?$/i.test(v.trim()))
+          const model=source(inputs.h3_bundle)
+          const ref=['reference','参考生视频'].includes(inputs.mode)
+          const field=ref?'ref2va_model':'fl2va_model'
+          if(!model||model.class_type==='MiniMaxH3EasyLoader'&&missing(model.inputs?.[field]))
+            blockers.push(label+' 未连接或未选择对应模式的 H3 模型')
+          if(!loader)blockers.push(label+' 未连接参考素材')
+          else if(loader.class_type==='MiniMaxH3EasyMediaLoader'){
+            const media=loader.inputs||{}
+            const linked=Object.entries(media).some(([k,v])=>/^images(?:_[2-9])?$/.test(k)&&source(v))
+            if(!linked){
+              let list=media.media_state
+              if(typeof list==='string'&&list.trim()){
+                try{list=JSON.parse(list)}catch{list=false}
+              }
+              const kinds=ref?['images','videos']:['images']
+              const present=kinds.some(k=>Array.isArray(list?.[k])&&list[k].some(v=>{
+                const file=typeof v==='string'?v:v?.filename
+                return typeof file==='string'&&!missing(file)
+              }))
+              if(!present){
+                const unknown=!missing(list)&&(!list||typeof list!=='object'||Array.isArray(list)||
+                  kinds.some(k=>list[k]!=null&&(!Array.isArray(list[k])||list[k].length)))
+                const reason=unknown?' 无法核对参考素材，请检查加载节点':ref?' 缺少参考图或参考视频':' 缺少首尾帧图片'
+                blockers.push(label+reason+' #'+text(inputs.media[0]))
+              }
+            }
+          }else warnings.push(label+' 自定义参考素材来源需人工核对')
+        }
         if(node?.class_type==='CheckpointLoaderSimple'){
           const ckpt=inputs.ckpt_name
           const linked=Array.isArray(ckpt)&&ckpt.length===2&&Object.hasOwn(output,ckpt[0])&&Number.isInteger(ckpt[1])&&ckpt[1]>=0
