@@ -282,7 +282,7 @@ function mediaEditor(row,t,n,f){
           records();render(true)
           notice('已读回 #'+n.id+' 的新引用，请在网页核对素材预览。')
         })
-        button(row,'从 Mac 上传并替换',()=>{picker.click()})
+        button(row,'从本机上传并替换',()=>{picker.click()})
       }
     }
   }
@@ -371,14 +371,34 @@ function taskRows(){
       download('RunningHub-'+t.tabId+'.json',JSON.stringify(data,null,2),'application/json')
     })
     if(!c.events)continue
-    let active,stop,run
+    let active,stop,run,seq=0
+    const matches=el('div','',row)
+    const release=button(row,'结束跟踪',async()=>{
+      const ticket=active?.ticket
+      if(!ticket||!confirm('已在网页核对该任务已结束或未被接受？结束跟踪不会取消网页任务，若任务仍在运行，重新提交可能重复扣费。'))return
+      show(await dispatch(t,{task:'release',ticket}))
+    })
+    release.hidden=true
     const show=s=>{
+      seq++
       active=s
-      feedback.textContent=s.phase+(s.time?' · '+new Date(s.time).toLocaleTimeString():'')
-      if(stop)stop.hidden=!s.active||s.stopping
+      feedback.textContent=s.phase+(s.confirmed?' · '+s.id:'')+(s.time?' · '+new Date(s.time).toLocaleTimeString():'')
+      if(stop)stop.hidden=!s.active||!s.confirmed||s.stopping
       if(run)run.disabled=s.active||s.waiting
+      release.hidden=s.sending||!(s.waiting||s.active)
+      matches.replaceChildren()
+      for(const item of s.candidates||[]){
+        el('p','待核对 · '+item.id+' · '+item.phase,matches)
+        button(matches,'匹配此回执',async()=>{
+          if(!confirm('已核对「'+t.label+'」网页中的任务编号是 '+item.id+'？'))return
+          show(await dispatch(t,{task:'match',id:item.id,ticket:s.ticket}))
+        })
+      }
     }
-    const update=async()=>show(await dispatch(t,{task:'status'}))
+    const update=async()=>{
+      const rev=++seq,s=await dispatch(t,{task:'status'})
+      if(rev===seq&&row.isConnected)show(s)
+    }
     button(row,'刷新状态',update)
     if(c.run)run=button(row,'运行一次',async()=>{
       if(plans.some(p=>p.t===t&&p.changes.length))throw Error('当前预览尚未应用，先应用或关闭预览。')
@@ -388,16 +408,16 @@ function taskRows(){
     })
     if(c.stop){
       stop=button(row,'中断当前任务',async()=>{
-        const id=active?.id
-        if(!id||!confirm('中断「'+t.label+'」当前任务 '+id.slice(-10)+'？'))return
-        show(await dispatch(t,{task:'stop',id}))
+        const {id,ticket}=active||{}
+        if(!id||!confirm('中断「'+t.label+'」当前任务 '+id+'？请核对网页中正在执行的任务编号。'))return
+        show(await dispatch(t,{task:'stop',id,ticket}))
       })
       stop.hidden=true
     }
     const track=async()=>{
       if(!row.isConnected)return
       try{
-        if(!document.hidden)await update()
+        if(!document.hidden&&!busy)await update()
       }catch{feedback.textContent='画布已切换或断开，请重新读取。';return}
       if(row.isConnected)setTimeout(track,active?.active||active?.waiting?2300:8000)
     }

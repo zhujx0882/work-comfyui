@@ -29,7 +29,7 @@ export async function canvas(request = {}, offline = null) {
     }
     const flow = app.extensionManager?.workflow?.activeWorkflow || app.workflowManager?.activeWorkflow
     const token = [tag(graph), flow?.path || flow?.name || '', ...graph._nodes.map(n=>String(n.id)+':'+tag(n)).sort()].join('|')
-    const slot=Symbol.for('rh.workflow.assist.execution.v2')
+    const slot=Symbol.for('rh.workflow.assist.execution.v3')
     const api=offline?null:app.api||window.comfyAPI?.api?.api||window.api
     const activeJob=offline?null:window[slot]
     if(request.task==='status' && token===request.token && activeJob?.graph===graph && activeJob.api===api && activeJob.flow===flow)
@@ -111,7 +111,7 @@ export async function canvas(request = {}, offline = null) {
     if(new Set(nodes.map(n=>n.id)).size!==nodes.length)throw Error('画布存在重复的节点编号，无法安全定位。')
     const capabilities={run:!offline&&typeof app.queuePrompt==='function',events:typeof api?.addEventListener==='function',
       media:nodes.flatMap(n=>n.fields).filter(f=>f.media).length,drop:nodes.flatMap(n=>n.fields).filter(f=>f.drop).length,
-      stop:typeof api?.interrupt==='function',export:typeof graph.serialize==='function',structure:typeof graph.configure==='function'}
+      stop:typeof api?.interrupt==='function'&&api.interrupt.length>=1,export:typeof graph.serialize==='function',structure:typeof graph.configure==='function'}
     if(request.inspect)return {rhEditor,capabilities,nodes:nodes.map(n=>({fields:n.fields.map(f=>({name:f.name}))}))}
     const snapshot={token,nodes,selected,rhEditor,capabilities,name:text(offline?.name || flow?.name || document.title || 'ComfyUI')}
     if (!request.changes && !request.select && !request.structure && !request.task && !request.upload) return snapshot
@@ -120,56 +120,111 @@ export async function canvas(request = {}, offline = null) {
       if(offline)throw Error('工作流文件不支持运行。')
       let job=window[slot]
       if(!job||job.graph!==graph||job.api!==api||job.flow!==flow){
-        if(request.task==='stop')throw Error('执行环境已变更。')
+        if(request.task!=='status'&&request.task!=='run')throw Error('执行环境已变更。')
         job?.clear?.()
         const listeners=[]
-        job={api,graph,flow,phase:'尚未收到执行事件',time:0,active:false,id:'',sending:false,
-          status(){return {ok:true,phase:this.phase,time:this.time,active:this.active,id:this.id,waiting:!!(this.waiting||this.sending),stopping:!!this.stopping}},
-          clear(){for(const [k,h] of listeners)api?.removeEventListener?.(k,h)}}
+        // Until the queue response supplies an ID, keep events separate by prompt.
+        // A start event alone never grants permission to interrupt a job.
+        const validId=v=>typeof v==='string'&&/^[\w.:_-]{1,180}$/.test(v)?v:''
+        const candidates=new Map()
+        const empty=()=>({id:'',phase:'尚未提交任务',time:0,active:false,waiting:false,stopping:false,
+          sending:false,confirmed:false,ticket:'',terminal:false,failure:null})
+        job={api,graph,flow,...empty(),
+          status(){
+            const {phase,time,active,id,stopping,confirmed,ticket,sending,waiting,failure}=this
+            return {ok:true,phase,time,active,id,stopping,confirmed,ticket,sending,waiting:waiting||sending,failure,
+              candidates:waiting&&!sending&&!id?[...candidates.values()].map(({id,phase})=>({id,phase})):[]}
+          },
+          begin(){
+            candidates.clear()
+            Object.assign(this,empty(),{ticket:crypto.randomUUID(),sending:true,waiting:true,time:Date.now(),phase:'已请求运行，等待页面回执'})
+          },
+          bind(id){
+            if(!validId(id))throw Error('缺少有效任务编号。')
+            Object.assign(this,{id,confirmed:true,phase:'已排队，等待执行'},candidates.get(id))
+            candidates.clear()
+          },
+          async submit(){
+            this.begin()
+            let result
+            try{result=await app.queuePrompt(0,1)}catch{
+              this.phase='提交状态未知，请核对网页任务列表。不会自动重试。'
+              return
+            }finally{this.sending=false}
+            const id=validId(result?.prompt_id)||validId(result?.promptId)
+            if(result===false||result?.error){
+              candidates.clear()
+              this.waiting=false
+              this.phase='页面拒绝提交，请检查工作流。'
+            }else if(id)this.bind(id)
+            else this.phase='页面未返回任务编号，请对照网页任务列表核对回执。'
+          },
+          match(id,ticket){
+            if(!this.waiting||this.sending||this.id||ticket!==this.ticket||!candidates.has(id))throw Error('目标回执已变化，请刷新状态。')
+            this.bind(id)
+          },
+          release(ticket){
+            if(!ticket||ticket!==this.ticket||this.sending||!(this.waiting||this.active))throw Error('任务状态已变化，请刷新状态。')
+            candidates.clear()
+            Object.assign(this,empty(),{phase:'已结束本次跟踪，未向页面发送中断或重试。',time:Date.now()})
+          },
+          clear(){for(const [k,h] of listeners)api?.removeEventListener?.(k,h)}
+        }
         window[slot]=job
         if(capabilities.events)for(const k of ['execution_start','executing','progress','execution_success','execution_error','execution_interrupted']){
           const h=e=>{
-            const d=e?.detail||{},id=String(d.prompt_id??'')
-            if(!id || (job.id && id!==job.id && (job.active||job.waiting||k!=='execution_start')))return
-            if(!job.active && k!=='execution_start' && !(job.waiting&&job.id===id&&k.startsWith('execution_')))return
-            if(job.stopping && ['execution_start','executing','progress'].includes(k))return
-            if(k==='execution_start' && job.id===id && !job.active && !job.waiting)return
-            job.id=id;job.time=Date.now();job.waiting=false
-            if(k==='execution_start'){job.active=true;job.phase='正在执行'}
-            if(k==='executing'&&d.node!=null){job.active=true;job.phase='执行节点 #'+text(d.node)}
-            if(k==='progress'&&d.max>0)job.phase='当前节点 '+Math.round(d.value*100/d.max)+'%'
-            if(k==='execution_success'){job.active=false;job.phase='执行完成'}
-            if(k==='execution_interrupted'){job.active=false;job.phase='已中断'}
-            if(k==='execution_error'){job.active=false;job.phase='节点 #'+text(d.node_id??'?')+' 失败 · '+text(d.exception_message||d.message||'请在网页查看详情')}
-            if(!job.active)job.stopping=false
+            const d=e?.detail||{},id=validId(d.prompt_id)
+            if(!id||!job.ticket||job.terminal||(!job.waiting&&!job.active)||(job.id&&job.id!==id))return
+            const s=job.confirmed?job:candidates.get(id)||{id,active:false,waiting:true}
+            if(s.terminal||s.stopping&&['execution_start','executing','progress'].includes(k))return
+            if(k==='execution_start'){
+              if(s.active)return
+              s.phase='正在执行'
+            }else if(k==='executing'){
+              if(d.node==null)return
+              s.phase='执行节点 #'+text(d.node)
+            }else if(k==='progress'){
+              if(!Number.isFinite(d.value)||!Number.isFinite(d.max)||d.max<=0||d.value<0||d.value>d.max)return
+              s.phase='当前节点 '+Math.round(d.value*100/d.max)+'%'
+            }else{
+              s.terminal=true
+              s.stopping=false
+              if(k==='execution_success')s.phase='执行完成'
+              if(k==='execution_interrupted')s.phase='已中断'
+              if(k==='execution_error'){
+                s.failure={node:text(d.node_id??'?'),message:text(d.exception_message||d.message||'请在网页查看详情')}
+                s.phase='节点 #'+s.failure.node+' 失败 · '+s.failure.message
+              }
+            }
+            s.active=!s.terminal
+            s.waiting=false
+            s.time=Date.now()
+            if(!job.confirmed){
+              candidates.set(id,s)
+              if(candidates.size>20)candidates.delete(candidates.keys().next().value)
+            }
           }
           api.addEventListener(k,h);listeners.push([k,h])
         }
       }
-      const status=()=>job.status()
-      if(request.task==='status')return status()
+      if(request.task==='status')return job.status()
+      if(request.task==='match'){job.match(request.id,request.ticket);return job.status()}
+      if(request.task==='release'){job.release(request.ticket);return job.status()}
       if(request.task==='stop'){
-        if(!capabilities.stop||!job.active||!job.id||request.id!==job.id||job.stopping)throw Error('目标任务已变化或已请求中断。')
+        if(!capabilities.stop||!job.confirmed||!job.active||!job.id||request.id!==job.id||request.ticket!==job.ticket||job.stopping)throw Error('目标任务已变化、编号未核实或已请求中断。')
         job.stopping=true
         job.phase='已请求中断，等待回执'
         try{await api.interrupt(job.id)}catch{
           if(job.active&&job.id===request.id)job.phase='中断状态未知，请检查网页任务列表。'
         }
-        return status()
+        return job.status()
       }
       if(request.task!=='run'||!capabilities.run||!capabilities.events)throw Error('页面未开放完整提交与事件接口。')
       if(job.active||job.sending||job.waiting)throw Error('已有任务或请求等待确认，未重复提交。')
       const current=nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])])
       if(request.expected!==JSON.stringify(current))throw Error('画布参数或连线已变化，请重新读取后再运行。')
-      job.sending=true;job.waiting=true;job.id='';job.time=Date.now();job.phase='已请求运行，等待页面回执'
-      try{
-        const result=await app.queuePrompt(0,1)
-        if(result?.prompt_id && job.waiting)job.id=String(result.prompt_id)
-        if(job.waiting&&(result===false||result?.error)){job.waiting=false;job.phase='页面拒绝提交，请检查工作流。'}
-      }catch{
-        if(job.waiting)job.phase='提交状态未知，请检查网页任务列表，未自动重试。'
-      }finally{job.sending=false}
-      return status()
+      await Promise.race([job.submit(),new Promise(resolve=>setTimeout(resolve,2500))])
+      return job.status()
     }
     if((activeJob?.sending||activeJob?.waiting||activeJob?.active) && activeJob.graph===graph &&
         (request.changes||request.structure==='replace'||request.upload))throw Error('页面有任务执行中或等待回执，请先核对执行状态。')

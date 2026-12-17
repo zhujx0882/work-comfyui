@@ -1,0 +1,31 @@
+# Local and generated files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.env
+.env.*
+*.key
+*.pem
+*.log
+*.zip
+*.bundle
+*.whl
+__pycache__/
+*.py[cod]
+node_modules/
+dist/
+artifacts/
+playwright-report/
+test-results/
+# Personal exports, credentials and browser profiles
+/fixtures/private/
+/private/
+/profiles/
+/workflows/
+RunningHub-check*.txt
+RunningHub-memos*.json
+/*.json
+!/package.json
+!/package-lock.json

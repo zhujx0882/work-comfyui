@@ -1,0 +1,64 @@
+# RunningHub 工作流智驾
+
+在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.7.0。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+
+## 在 Windows 第二台电脑继续开发
+
+1. 将 `RunningHub-Copilot-0.7.0.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
+
+```powershell
+git clone -b main .\RunningHub-Copilot-0.7.0.bundle RunningHub-Copilot
+Set-Location .\RunningHub-Copilot
+git status
+git tag --list
+git switch -c windows-dev
+```
+
+2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.7.0。
+3. 在 Windows Chrome 里单独登录 RunningHub，打开两个工作流，勾选后点「只读检查」。先核对报告，勿直接用生产工作流做写入、上传、扣费测试。
+4. 如需 AI，请用新建的 DeepSeek 密钥在扩展内连接。浏览器会话、账号、密钥、私有工作流和本机经验不随 Git 传输。
+5. 首次提交前按需要用 `git config user.name` 和 `git config user.email` 设置本仓库的作者信息。检查 `git status` 与 `git diff` 后再提交。示例只暂存插件源码。
+
+```powershell
+git add -- Chrome扩展
+git diff --cached
+git commit -m "Update Windows Chrome integration"
+git bundle create ..\RunningHub-Windows.bundle --all
+```
+
+bundle 是离线快照，不能向文件执行 `git push`。在 Mac 的原仓库里可用以下命令查看 Windows 回传分支，确认后合并。若你在 Windows 上另选了分支名，需要相应修改命令。两边并行工作时不要覆盖对方目录。
+
+```sh
+git bundle verify "$HOME/Downloads/RunningHub-Windows.bundle"
+git fetch "$HOME/Downloads/RunningHub-Windows.bundle" refs/heads/windows-dev:refs/remotes/transfer/windows-dev
+git diff main...transfer/windows-dev
+git merge transfer/windows-dev
+```
+
+需要长期同步时可另设双方都能访问的私有 Git 远端。当前没有绑定 GitHub、Gitee 等托管服务。从 bundle 克隆时 Git 自动把原文件路径记录为 origin，可改用其他名称添加远端。
+
+## 测试和打包
+
+建议 Node.js 24。在仓库根目录执行 `node verify.mjs` 即可完成基础测试，不需要安装依赖。完整测试在隔离浏览器内运行，使用模拟站点与模拟模型响应。首次运行需要下载依赖和 Chromium。LiteGraph 0.17.2 是固定的兼容性测试依赖，npm 已标记停止维护，运行插件时不加载此包。
+
+```powershell
+npm.cmd ci --ignore-scripts
+npx.cmd playwright install chromium
+npm.cmd run test:all
+```
+
+使用 Python 3 打包可执行 `py -3 package.py dist`，macOS 对应 `python3 package.py dist`。先同步更新 manifest、package.json、package-lock.json 和说明中的版本号。打包工具不会覆盖已有的同名文件。新增运行时脚本或资源时记得更新 package.py 白名单。无需打包即可在 Chrome 加载开发目录。
+
+## 仓库导览
+
+| 文件 | 用途 |
+| --- | --- |
+| Chrome扩展/manifest.json、worker.js | 访问域名、权限、侧栏入口 |
+| Chrome扩展/panel.html、panel.css、panel.js | 多页选择、预览、自驾、经验库、撤销和任务回执 |
+| Chrome扩展/canvas.js | 网页内执行的独立函数，读取和校验目标画布、处理写入和执行事件 |
+| Chrome扩展/plan.js | 本地指令与 DeepSeek 规划、字段和范围校验 |
+| Chrome扩展/file.js、structure.js、media.js | 文件适配、结构操作和素材引用 |
+| verify.mjs、verify-exports.mjs | 基础测试与普通 JSON / API JSON 参数比对 |
+| chrome-test.cjs、litegraph-test.cjs | MV3 集成测试和 LiteGraph 图形库测试 |
+
+[使用说明](使用说明.md) 和 [验证记录](验证记录.md) 含操作示例、已验证范围与待测项目。v0.1.0、v0.2.0、v0.6.0 标签由已存的 ZIP 导入，版本内容可追溯，历史提交时间为导入时间。旧版 v0.1.0、v0.2.0 的自测脚本位于 Chrome扩展 目录。v0.7.0 起测试和脚本统一放在项目根目录。

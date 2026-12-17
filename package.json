@@ -1,0 +1,19 @@
+{
+  "name": "runninghub-workflow-copilot",
+  "version": "0.7.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "test": "node verify.mjs",
+    "test:chrome": "node chrome-test.cjs",
+    "test:graph": "node litegraph-test.cjs",
+    "test:all": "node verify.mjs && node litegraph-test.cjs && node chrome-test.cjs"
+  },
+  "devDependencies": {
+    "@comfyorg/litegraph": "0.17.2",
+    "playwright": "1.62.1"
+  }
+}

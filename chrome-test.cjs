@@ -1,0 +1,322 @@
+// Isolated browser with all page/network requests intercepted. No live account.
+const {chromium}=require(process.env.PLAYWRIGHT_PATH || 'playwright')
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path')
+const ext=process.env.EXTENSION_PATH||path.join(__dirname,'Chrome扩展')
+const fixture=process.argv[2]
+const html=step=>'<title>QA-'+(step===21?'A':'B')+'</title><canvas id="graph-canvas"></canvas><script>('+function(steps){
+  const data={version:0.4,last_node_id:3,last_link_id:0,groups:[],links:[],nodes:[
+    {id:3,type:'KSampler',mode:0,pos:[1,2],size:[200,130],inputs:[],outputs:[],widgets_values:[steps]}]}
+  const graph={
+    configure(g){
+      this.data=g
+      this._nodes=g.nodes.map(n=>Object.assign(n,{widgets:[{name:n.type==='KSampler'?'steps':'note',get value(){return n.widgets_values[0]},set value(v){n.widgets_values[0]=v}}]}))
+    },
+    serialize(){
+      return {...this.data,nodes:this._nodes.map(({widgets,...data})=>data)}
+    }
+  }
+  graph.configure(data)
+  const api=new EventTarget()
+  window.submits=0
+  window.emit=(type,detail={})=>api.dispatchEvent(new CustomEvent(type,{detail:{prompt_id:'qa-'+window.submits,...detail}}))
+  api.interrupt=async id=>{
+    if(id!=='qa-'+window.submits)throw Error('wrong task')
+    window.emit('execution_interrupted')
+  }
+  window.app={graph,api,queuePrompt:async (pos,count)=>{
+    if(pos!==0||count!==1)throw Error('unexpected queue')
+    window.submits++
+    window.emit('execution_start',{prompt_id:'earlier-foreign-job'})
+    window.emit('execution_error',{prompt_id:'earlier-foreign-job',node_id:99})
+    window.emit('execution_start')
+    return {prompt_id:'qa-'+window.submits}
+  },canvas:{graph,selectNodes(ns){this.selected_nodes=Object.fromEntries(ns.map(n=>[n.id,n]))}}}
+}.toString()+')('+step+')</script>'
+async function run(){
+ const c=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking']})
+ try{
+  const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker',{timeout:12000})
+  const id=new URL(worker.url()).hostname
+  let mockedAI=0
+  await c.route('**/*',r=>{
+    const u=new URL(r.request().url())
+    if(u.protocol==='chrome-extension:')return r.continue()
+    if(u.hostname==='api.deepseek.com'){
+      mockedAI++
+      return r.fulfill({json:{choices:[{message:{content:JSON.stringify({changes:[{id:'3',name:'steps',value:24}]})}}]}})
+    }
+    if(u.hostname!=='www.runninghub.cn')return r.abort()
+    return r.fulfill({contentType:'text/html',body:u.pathname==='/workflow/b'?'<iframe class="comfyUI-iframe" src="/editor"></iframe>':html(u.pathname==='/workflow/a'?21:32)})
+  })
+  const page=async name=>{const tab=await c.newPage();await tab.goto('https://www.runninghub.cn/workflow/'+name);return tab}
+  const a=await page('a'),b=await page('b')
+  const p=await c.newPage()
+  const errors=[]
+  p.on('pageerror',err=>errors.push(err.message))
+  p.setDefaultTimeout(5000)
+  await p.goto('chrome-extension://'+id+'/panel.html')
+  await p.setViewportSize({width:360,height:780})
+  const ready=()=>p.waitForFunction(()=>!document.querySelector('main').inert)
+  const click=async s=>{await p.locator(s).first().click();await ready()}
+  const undo=async()=>{await p.getByRole('button',{name:'撤销上次修改'}).first().click();await ready();assert.match(await p.innerText('#notice'),/已撤销/)}
+  const preview=async line=>{
+    await p.fill('#instruction',line);await click('#generate')
+    assert(await p.isVisible('#diff article'),await p.innerText('#notice'))
+  }
+  await p.waitForSelector('#tabs input')
+  const boxes=await p.locator('#tabs input').all()
+  assert.equal(boxes.length,2)
+  for(const box of boxes)await box.check()
+  await click('#check')
+  assert.match(await p.innerText('#report'),/内嵌画布/)
+  assert.match(await p.innerText('#report'),/主画布/)
+  assert(await p.isHidden('#editor'))
+  await click('#read')
+  await click('#library summary')
+  await p.fill('#instruction','测试用参考内容')
+  await p.fill('#memoName','常用测试')
+  await click('#remember')
+  await p.fill('#instruction','帮我解释工作流')
+  await click('#ai')
+  const memo=async label=>{await p.locator('#memos').getByRole('button',{name:label}).click();await ready()}
+  assert(!(await p.textContent('#data')).includes('测试用参考内容'))
+  await memo('作为参考')
+  assert((await p.textContent('#data')).includes('测试用参考内容'))
+  await memo('取消参考')
+  assert(!(await p.textContent('#data')).includes('测试用参考内容'))
+  await memo('填入')
+  assert.equal(await p.inputValue('#instruction'),'测试用参考内容')
+  p.once('dialog',d=>d.accept())
+  await memo('移除')
+  assert.equal(await p.locator('#memos article').count(),0)
+  console.log('PASS • local library save, opt-in context only, reuse and removal')
+  const state=f=>f.evaluate(()=>window.app.graph.serialize())
+  const both=async()=>Promise.all([a,b.frames()[1]].map(async f=>(await state(f)).nodes[0].widgets_values[0]))
+  await click('#drive summary')
+  const drive=async command=>{
+    await p.fill('#instruction',command)
+    const allows=await p.locator('#allowed label').filter({hasText:'steps'}).locator('input').all()
+    assert.equal(allows.length,2)
+    for(const v of allows)await v.check()
+    p.once('dialog',d=>d.accept())
+    await click('#auto')
+    assert.equal(await p.locator('#allowed input:checked').count(),0)
+  }
+  await drive('旁路 #3')
+  assert.match(await p.innerText('#notice'),/未写入/)
+  assert.deepEqual(await both(),[21,32])
+  await click('#cancel')
+  const firstA=(await p.locator('#allowed p').first().innerText()).includes('QA-A')
+  const last=firstA?b.frames()[1]:a
+  await last.evaluate(()=>{window.app.graph._nodes[0].widgets[0].callback=async v=>{if(v===29)throw Error('test rollback')}})
+  await drive('步数=29')
+  assert.match(await p.innerText('#notice'),/已回退/)
+  assert.deepEqual(await both(),[21,32])
+  await drive('步数=30')
+  assert.match(await p.innerText('#notice'),/自驾完成/)
+  assert.deepEqual(await both(),[30,30])
+  await undo();await undo()
+  assert.deepEqual(await both(),[21,32])
+  await click('#setup')
+  await p.fill('#key','sk-'+'fixture')
+  await click('#save')
+  await click('#ai')
+  await drive('把两个页面的采样步数设为二十四步')
+  assert.equal(mockedAI,2,await p.innerText('#notice'))
+  assert.deepEqual(await both(),[24,24])
+  await undo();await undo()
+  await click('#local')
+  assert.deepEqual(await both(),[21,32])
+  console.log('PASS • one-shot local + mocked AI driving, authorization guard, readback, second-page failure rolls back first')
+  await preview('把步数改为 28')
+  assert.deepEqual(await both(),[21,32])
+  await click('#apply')
+  assert.deepEqual(await both(),[28,28])
+  await undo();await undo()
+  assert.deepEqual(await both(),[21,32])
+  await preview('注释 #3 测试')
+  assert(await p.isHidden('#apply'))
+  const aRow=p.locator('#diff article').filter({hasText:'QA-A'})
+  await aRow.locator('.primary').click()
+  await ready()
+  assert.match(await p.innerText('#notice'),/已应用 1/)
+  assert.equal((await state(a)).nodes.length,2)
+  assert.equal((await state(b.frames()[1])).nodes.length,1)
+  await undo()
+  assert.equal((await state(a)).nodes.length,1)
+  const task=p.locator('#tasks article').filter({hasText:'QA-A'})
+  const control=async label=>{await task.getByRole('button',{name:label}).click();await ready()}
+  const checkStatus=async re=>{await control('刷新状态');assert.match(await task.innerText(),re)}
+  const submit=()=>a.evaluate(()=>window.submits)
+  assert.equal(await submit(),0)
+  p.once('dialog',d=>d.dismiss())
+  await control('运行一次')
+  assert.equal(await submit(),0)
+  p.once('dialog',d=>d.accept())
+  await control('运行一次')
+  assert.equal(await submit(),1)
+  assert.equal(await b.frames()[1].evaluate(()=>window.submits),0)
+  await a.evaluate(()=>{window.emit('progress',{max:4,value:3});window.emit('execution_start',{prompt_id:'other'});window.emit('execution_success',{prompt_id:'other'})})
+  await checkStatus(/75%/)
+  assert(await task.getByRole('button',{name:'运行一次'}).isDisabled())
+  p.once('dialog',d=>d.accept())
+  await control('中断当前任务')
+  await checkStatus(/已中断/)
+  for(const [event,re] of [['execution_success',/执行完成/],['execution_error',/节点 #3 失败/]]){
+    p.once('dialog',d=>d.accept())
+    await control('运行一次')
+    await a.evaluate(k=>window.emit(k,{node_id:3}),event)
+    await checkStatus(re)
+  }
+  assert.equal(await submit(),3)
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  console.log('PASS • sandbox queue cancel, 1-tab submission, progress, mismatched events, interrupt, success, failure, narrow panel')
+  await preview('注释 #3 旧操作')
+  await a.evaluate(()=>window.app.graph._nodes[0].pos[0]+=1)
+  await control('运行一次')
+  assert.match(await p.innerText('#notice'),/尚未应用/)
+  await aRow.locator('.primary').click()
+  await ready()
+  assert.match(await p.innerText('#notice'),/画布有变化/)
+  assert.equal((await state(a)).nodes.length,1)
+  await click('#cancel')
+  p.once('dialog',d=>d.accept())
+  await control('运行一次')
+  assert.match(await p.innerText('#notice'),/画布参数或连线已变化/)
+  assert.equal(await submit(),3)
+  console.log('PASS • Chrome MV3, main + iframe, two independent tabs, preview, updates, undo and stale structure rejection')
+  await click('#read')
+  await a.evaluate(()=>{
+    window.app.queuePrompt=async()=>{
+      window.emit('execution_start',{prompt_id:'foreign'})
+      window.emit('execution_success',{prompt_id:'mine'})
+      return true
+    }
+  })
+  p.once('dialog',d=>d.accept())
+  await control('运行一次')
+  assert.equal(await task.getByRole('button',{name:'匹配此回执'}).count(),2)
+  assert(await task.getByRole('button',{name:'中断当前任务'}).isHidden())
+  assert(await task.getByRole('button',{name:'运行一次'}).isDisabled())
+  p.once('dialog',d=>d.accept())
+  await task.getByRole('button',{name:'匹配此回执'}).last().click()
+  await ready()
+  await checkStatus(/执行完成 · mine/)
+  assert(await task.getByRole('button',{name:'运行一次'}).isEnabled())
+  await a.evaluate(()=>{window.app.queuePrompt=async()=>{throw Error('timeout')}})
+  p.once('dialog',d=>d.accept())
+  await control('运行一次')
+  await checkStatus(/状态未知/)
+  p.once('dialog',d=>d.accept())
+  await control('结束跟踪')
+  await checkStatus(/未向页面发送中断或重试/)
+  console.log('PASS • early foreign events, boolean queue receipt, manual matching, timeout guard and release')
+  await a.evaluate(()=>{
+    const graph=window.app.graph
+    const image={name:'image',type:'combo',value:'original.png',options:{values:['original.png','sample.png']}}
+    const list={name:'media_state',type:'hidden',value:'{"images":[]}'}
+    window.uploads=0
+    graph._nodes.push({id:4,type:'LoadImage',widgets:[image],onDragDrop:async e=>{
+      const file=e.dataTransfer.files[0]
+      if(file.type!=='image/png'||!file.size)return false
+      window.uploads++
+      image.options.values.push(file.name)
+      image.value=file.name
+      return true
+    }},{id:5,type:'MediaLoader',widgets:[list],properties:{},__h3MediaLoaderWidget:{setValue(v){window.rendered=v}}})
+  })
+  await click('#read')
+  await click('#fields > summary')
+  const media=p.locator('#params .media').first()
+  const expand=async n=>{await p.locator('#params > details > summary').filter({hasText:'#'+n+' '}).first().click()}
+  const imageValue=()=>a.evaluate(()=>window.app.graph._nodes.find(n=>n.id===4).widgets[0].value)
+  const upload=async allow=>{
+    const wait=p.waitForEvent('filechooser')
+    await p.getByRole('button',{name:'从本机上传并替换'}).click()
+    const chooser=await wait
+    p.once('dialog',d=>allow?d.accept():d.dismiss())
+    await chooser.setFiles({mimeType:'image/png',name:'upload.png',buffer:fs.readFileSync(path.join(ext,'icon16.png'))})
+    await ready()
+  }
+  await expand(4)
+  await upload(false)
+  assert.equal(await a.evaluate(()=>window.uploads),0)
+  await a.evaluate(()=>window.app.graph._nodes[1].widgets[0].value='sample.png')
+  await upload(true)
+  assert.equal(await a.evaluate(()=>window.uploads),0)
+  assert.match(await p.innerText('#notice'),/素材已变化/)
+  await a.evaluate(()=>window.app.graph._nodes[1].widgets[0].value='original.png')
+  await upload(true)
+  assert.equal(await imageValue(),'upload.png',await p.innerText('#notice'))
+  assert.equal(await a.evaluate(()=>window.uploads),1)
+  await undo()
+  assert.equal(await imageValue(),'original.png')
+  await expand(4)
+  await media.locator('select').last().selectOption('sample.png')
+  await media.getByRole('button',{name:'预览替换'}).click();await ready()
+  assert.equal(await imageValue(),'original.png')
+  await click('#diff .primary')
+  assert.equal(await imageValue(),'sample.png')
+  await undo()
+  await expand(5)
+  await p.locator('#params .media').last().locator('select').last().selectOption('sample.png')
+  await p.getByRole('button',{name:'预览追加'}).click();await ready()
+  await click('#diff .primary')
+  assert.equal(await a.evaluate(()=>JSON.parse(window.rendered).images[0].filename),'sample.png')
+  await click('#ai')
+  assert(!/sample\.png|upload\.png|original\.png/.test(await p.textContent('#data')))
+  await click('#local')
+  await undo()
+  assert.equal(await a.evaluate(()=>JSON.parse(window.rendered).images.length),0)
+  assert.equal((await state(b.frames()[1])).nodes.length,1)
+  console.log('PASS • sandbox file chooser cancel, stale loader guard, drop, verified reference, list synchronization, privacy and undo')
+  if(fixture){
+    const initial=JSON.parse(fs.readFileSync(fixture,'utf8'))
+    await p.setInputFiles('#file',fixture);await ready()
+    const exportFile=async()=>{
+      const wait=p.waitForEvent('download')
+      await click('#export')
+      return JSON.parse(fs.readFileSync(await (await wait).path(),'utf8'))
+    }
+    const commands=['#27 步数=12\n#40 提示词=测试\n#17 帧数=85\n#27 标题=主采样器\n#27 移动到 310,400\n#27 配色=蓝\n旁路 #27','断开 #16.1','连接 #40.0 → #16.1','注释 #27 步数','分组 #16,#27 采样','删除 #40']
+    for(const line of commands){
+      await preview(line)
+      assert(await p.isVisible('#diff .primary'),await p.innerText('#diff'))
+      if(line.startsWith('删除'))p.once('dialog',d=>d.accept())
+      await click('#diff .primary')
+      assert.match(await p.innerText('#notice'),/已应用 1/)
+    }
+    const edited=await exportFile()
+    assert.equal(edited.nodes.find(n=>n.id===27).widgets_values[0],12)
+    assert.equal(edited.nodes.find(n=>n.id===27).mode,4)
+    assert.equal(edited.links.length,initial.links.length-1)
+    assert.equal(edited.groups.length,initial.groups.length+1)
+    for(const line of commands)await undo()
+    assert(JSON.stringify(await exportFile())===JSON.stringify(initial),'undo did not restore input')
+    console.log('PASS • WAN2.1 offline: eight fields, disconnect, connect, note, group, delete, export and six consecutive undo steps')
+    for(const [idx,node,field,key,mediaId,mediaKey] of [[3,17,'steps',1,44,0],[4,65,'seed',1,16,'video']]){
+      if(!process.argv[idx])continue
+      const file=process.argv[idx],original=JSON.parse(fs.readFileSync(file,'utf8'))
+      await p.setInputFiles('#file',file);await ready()
+      const widget=(data,id,k)=>data.nodes.find(n=>n.id===id).widgets_values[k]
+      const proposed=widget(original,node,key)===16?17:16
+      await preview('#'+node+' '+field+'='+proposed)
+      await click('#diff .primary')
+      assert.equal(widget(await exportFile(),node,key),proposed)
+      await p.selectOption('#scope','id:'+mediaId)
+      await p.locator('#fields').evaluate(d=>d.open=true)
+      const ref=idx===3?'sample.png':'sample.mp4'
+      await p.locator('#params .media input').fill(ref)
+      await p.getByRole('button',{name:'预览替换'}).click();await ready()
+      await click('#diff .primary')
+      assert.equal(widget(await exportFile(),mediaId,mediaKey),ref)
+      await undo();await undo()
+      assert(JSON.stringify(await exportFile())===JSON.stringify(original),'restore failure in sample '+idx)
+      console.log('PASS • '+(idx===3?'Flux':'SeedVR2')+' offline parameter + media edit, export and full undo')
+    }
+  }
+  assert.equal(mockedAI,2)
+  assert.deepEqual(errors,[])
+ }finally{await c.close()}
+}
+run().catch(e=>{console.error(e.stack.slice(0,500));process.exitCode=1})
