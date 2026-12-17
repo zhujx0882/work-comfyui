@@ -1,5 +1,5 @@
 import {canvas} from './canvas.js'
-import {localPlan,validate,payload,ask,fieldsFor} from './plan.js'
+import {localPlan,validate,payload,ask,fieldsFor,defaultModel,builtins,listModels} from './plan.js'
 import {fileGraph} from './file.js'
 import {editGraph,parseOperation} from './structure.js'
 import {mediaTypes,collectMedia,mediaValue,parseMedia,validName} from './media.js'
@@ -738,6 +738,7 @@ $('export').onclick=()=>{
 
 function mode(enabled){
   ai=enabled
+  $('currentModel').hidden=!ai
   cancel()
   $('local').setAttribute('aria-pressed',String(!ai))
   $('ai').setAttribute('aria-pressed',String(ai))
@@ -836,8 +837,9 @@ async function generate(drive=false,runImage=false){
   cancel()
   const instruction=$('instruction').value
   if(!instruction.trim())throw Error('请先输入指令。')
-  const {key,model}=await chrome.storage.session.get(['key','model'])
+  const {key,model=defaultModel}=await chrome.storage.session.get(['key','model'])
   if(ai && !key){settings();throw Error('先设置密钥，再点击发送。')}
+  if(ai&&model!==shownModel)throw Error('智驾模型已在其他窗口更改，请核对后重新发送。')
   const boxes=[...$('allowed').querySelectorAll('input:checked')]
   const allowed=new Set(boxes.map(b=>b.field))
   if(drive){
@@ -856,7 +858,7 @@ async function generate(drive=false,runImage=false){
       single={id,hash:image.hash}
       action='将提交一次 RunningHub 生成，消耗算力。单张 '+image.width+'×'+image.height+'，'+image.steps+' 步。不会自动重试。'
     }
-    if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 发送 '+targets.length+' 个请求并产生 API 用量。':'')+(targets[0].file?'仅写入文件副本。':'网页可能自动保存。')+action+'\n'+scope))return
+    if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 的 '+model+' 发送 '+targets.length+' 个请求并产生 API 用量。':'')+(targets[0].file?'仅写入文件副本。':'网页可能自动保存。')+action+'\n'+scope))return
     for(const b of boxes)b.checked=false
   }
   const list=[]
@@ -980,28 +982,94 @@ function records(){
     })
   }
 }
+let shownModel=defaultModel, draftList, pendingLookup
+function showModel(id=defaultModel){
+  shownModel=id
+  $('currentModel').textContent='智驾模型 · '+id+'　更换'
+}
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area==='session'&&changes.model)showModel(changes.model.newValue)
+})
+chrome.storage.session.get('model').then(({model})=>showModel(model))
+
+function modelNotice(message,error=false){
+  $('modelState').textContent=message
+  $('modelState').className=error?'error':''
+}
+function renderModels(list,selected){
+  draftList=list
+  const options=list?.items||builtins
+  const menu=$('model')
+  menu.replaceChildren()
+  for(const {id,name} of options)menu.add(new Option(name&&name!==id?name+' · '+id:id,id))
+  const missing=!options.some(m=>m.id===selected)
+  if(missing){
+    const empty=new Option('请选择模型','')
+    empty.disabled=true
+    menu.add(empty,0)
+  }
+  menu.value=missing?'':selected
+  const summary=list?'已获取 '+options.length+' 个模型 · '+new Date(list.time).toLocaleTimeString():'内置列表，点击刷新查询最新模型。'
+  modelNotice(missing?'当前模型不在列表中，请重新选择。':summary,missing)
+}
 async function settings(){
-  const {key,model}=await chrome.storage.session.get(['key','model'])
+  const {key,model=defaultModel,modelList}=await chrome.storage.session.get(['key','model','modelList'])
   $('key').value=''
-  $('model').value=model || 'deepseek-flash'
   $('keyState').textContent=key?'本次会话已设置，留空继续使用。':'尚未设置密钥。'
+  renderModels(modelList,model)
   $('settings').showModal()
 }
+function setLookup(controller){
+  pendingLookup=controller
+  for(const id of ['save','key','model','refreshModels','clear'])$(id).disabled=!!controller
+  $('refreshModels').textContent=controller?'刷新中…':'刷新模型'
+}
+const validKey=k=>/^sk-[a-z0-9_-]+$/i.test(k)
+$('key').oninput=()=>{
+  if(draftList)renderModels(null,$('model').value)
+}
+$('refreshModels').onclick=async()=>{
+  if(pendingLookup)return
+  const controller=new AbortController()
+  setLookup(controller)
+  const timer=setTimeout(()=>controller.abort(),12000)
+  try{
+    const key=$('key').value.trim()||(await chrome.storage.session.get('key')).key
+    if(!key||!validKey(key))return modelNotice('请先输入有效的 DeepSeek API Key。',true)
+    modelNotice('正在查询 DeepSeek 模型列表…')
+    const items=await listModels(key,controller.signal)
+    if(pendingLookup===controller)renderModels({items,time:Date.now()},$('model').value)
+  }catch(e){
+    if(pendingLookup===controller)modelNotice(e.message+' 已保留原列表。',true)
+  }finally{
+    clearTimeout(timer)
+    if(pendingLookup===controller)setLookup(null)
+  }
+}
+$('model').onchange=()=>modelNotice('已选 '+$('model').value+'，保存后生效。')
 $('save').onclick=async()=>{
-  const key=$('key').value.trim()
-  if(key && !/^sk-[a-z0-9_-]+$/i.test(key)){$('keyState').textContent='请检查密钥格式。';return}
-  await chrome.storage.session.set({model:$('model').value,...(key?{key}:{})})
+  const key=$('key').value.trim(),model=$('model').value
+  if(key&&!validKey(key))return modelNotice('请检查密钥格式。',true)
+  if(!model)return modelNotice('请先选择智驾模型。',true)
+  await chrome.storage.session.set({model,modelList:draftList||null,...(key?{key}:{})})
+  showModel(model)
   $('settings').close()
-  notice('已保存本次会话设置。')
+  notice('已保存本次会话设置 · '+model)
 }
 $('clear').onclick=async()=>{
-  await chrome.storage.session.remove('key')
+  await chrome.storage.session.remove(['key','model','modelList'])
+  showModel()
   $('settings').close()
-  notice('已清除密钥。')
+  notice('已清除密钥和本次会话的模型设置。')
 }
-$('settings').onclose=()=>{$('key').value=''}
+$('settings').onclose=()=>{
+  pendingLookup?.abort()
+  setLookup(null)
+  draftList=null
+  $('key').value=''
+}
 $('close').onclick=()=>$('settings').close()
-$('setup').onclick=settings
+$('setup').onclick=$('currentModel').onclick=settings
 $('refresh').onclick=job(refresh)
 $('scope').onchange=()=>{cancel();params()}
 $('instruction').oninput=()=>{cancel();updateData()}

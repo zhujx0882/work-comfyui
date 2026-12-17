@@ -51,6 +51,33 @@ export function validate(nodes,plan) {
 export function payload(nodes, instruction,references=[]) {
   return JSON.stringify({instruction,references,nodes:nodes.map(n=>({...n,fields:n.fields.filter(f=>!f.media).map(f=>({...f,choices:f.choices?.slice(0,40)}))}))})
 }
+export const defaultModel='deepseek-flash'
+export const builtins=[{id:defaultModel,name:'Flash'},{id:'deepseek-v4-pro',name:'V4 Pro'}]
+export async function listModels(key,signal){
+  let response
+  try{
+    response=await fetch('https://api.deepseek.com/models',{
+      method:'GET',credentials:'omit',redirect:'error',cache:'no-store',signal,
+      headers:{Authorization:'Bearer '+key}
+    })
+  }catch{
+    throw Error(signal.aborted?'查询超时，请稍后再试。':'无法连接 DeepSeek，请检查网络。')
+  }
+  if(!response.ok)throw Error(({401:'密钥无效，请检查后刷新。',403:'此密钥没有查询权限。',429:'查询频繁，请稍后再试。'})[response.status]||'查询失败，状态码 '+response.status)
+  const result=await response.json().catch(()=>null)
+  const models=new Map()
+  for(const item of Array.isArray(result?.data)?result.data:[]){
+    const id=item?.id
+    if(typeof id!=='string'||!/^[a-z0-9][a-z0-9_.:-]{0,127}$/i.test(id)||/^sk-/i.test(id)||models.has(id))continue
+    if([item.input_modalities,item.output_modalities].some(m=>Array.isArray(m)&&!m.includes('text')))continue
+    const name=typeof item.name==='string'&&/^[a-z0-9 ._()+:-]{1,96}$/i.test(item.name)&&!item.name.includes(key)?item.name.trim():''
+    models.set(id,{id,name})
+    if(models.size===200)break
+  }
+  if(!models.size)throw Error('没有收到可用的文本模型。')
+  return [...models.values()]
+}
+
 export async function ask(key,model,data) {
   if (!key) throw Error('请在连接设置中填写 DeepSeek API Key。')
   if (data.length>90000) throw Error('内容过长，请缩小到单个节点。')
@@ -62,7 +89,7 @@ export async function ask(key,model,data) {
     body:JSON.stringify({model,thinking:{type:'disabled'},response_format:{type:'json_object'},max_tokens:6000,
       messages:[{role:'system',content:system+schema+' 用户明确要求调整布局、标题、配色、旁路或静音时，也允许按相同格式更改 meta 中已有的 @X、@Y、@标题、@配色、@模式，否则禁止修改 meta。'},{role:'user',content:data}]})
   })
-  if (!response.ok) throw Error(({401:'请检查 DeepSeek 密钥。',402:'DeepSeek 余额不足。',429:'请求频繁，请稍后重试。'})[response.status] || 'DeepSeek 请求失败，状态码 '+response.status)
+  if (!response.ok) throw Error(({401:'请检查 DeepSeek 密钥。',402:'DeepSeek 余额不足。',404:'模型不可用，请在连接设置中刷新模型。',429:'请求频繁，请稍后重试。'})[response.status] || 'DeepSeek 请求失败，状态码 '+response.status)
   try {return JSON.parse((await response.json()).choices[0].message.content)}
   catch {throw Error('未收到完整方案，请缩短指令后重试。')}
 }

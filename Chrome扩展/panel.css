@@ -52,3 +52,9 @@ article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{
 #single{background:var(--green);color:white}
 #single:disabled{opacity:.55;cursor:not-allowed}
 #tasks .observed:not(:empty){border-left:3px solid var(--green);padding:8px;background:#eef7f3}
+
+#currentModel{width:100%;color:var(--green);text-align:left;overflow-wrap:anywhere;background:#f5faf7;margin-bottom:6px}
+#settings label[for=model]{margin:0;flex:1}
+#modelState{color:var(--green)}
+#modelState.error{color:#a22e22}
+#settings .line{flex-wrap:wrap}

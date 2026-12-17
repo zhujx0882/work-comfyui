@@ -27,6 +27,7 @@
 <label for="scope">操作范围</label><select id="scope"></select>
 <details id="fields"><summary>查看与编辑参数</summary><div id="params"></div></details>
 <div class="switch"><button id="local" aria-pressed="true">本地指令</button><button id="ai" aria-pressed="false">DeepSeek 智驾</button></div>
+<button id="currentModel" hidden></button>
 <textarea id="instruction" rows="4" maxlength="8000" placeholder="把步数改为 28&#10;或输入 #3 cfg=6.5"></textarea>
 <div class="line" id="chips"></div>
 <details id="library"><summary>经验库与常用指令</summary>
@@ -76,10 +77,14 @@
 <footer><div id="notice" role="status">读取后可预览修改，不会自动提交生成任务。</div></footer>
 <dialog id="settings">
 <h2>连接 DeepSeek</h2>
-<p>密钥只保留到本次 Chrome 会话结束。点击发送或确认 AI 自驾时调用 DeepSeek，可能产生 API 费用。</p>
+<p>密钥仅保留在本次 Chrome 会话。发送指令或确认 AI 自驾可能产生 API 费用。</p>
 <label for="key">API Key</label><input type="password" autocomplete="off" id="key" placeholder="sk-…">
-<label for="model">模型</label><select id="model"><option>deepseek-flash</option><option>deepseek-v4-pro</option></select>
-<p id="keyState"></p><div class="line"><button id="clear">清除密钥</button><button id="close">取消</button><button id="save" class="primary">保存</button></div>
+<p id="keyState"></p>
+<div class="line"><label for="model">智驾模型</label><button id="refreshModels">刷新模型</button></div>
+<select id="model" aria-describedby="modelState"></select>
+<p id="modelState" role="status"></p>
+<p>刷新只向 DeepSeek 查询可用模型，不发送工作流。模型价格可能不同，点保存后生效。</p>
+<div class="line"><button id="clear">清除密钥</button><button id="close">取消</button><button id="save" class="primary">保存</button></div>
 </dialog>
 <script type="module" src="panel.js"></script>
 </html>

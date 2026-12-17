@@ -38,10 +38,24 @@ async function run(){
   const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker',{timeout:12000})
   const id=new URL(worker.url()).hostname
   let mockedAI=0
+  const requested=[],lookups=[]
+  let catalog={json:{data:[
+    {id:'deepseek-flash',name:'DeepSeek-V4.1-Flash'},
+    {id:'deepseek-future',name:'New Model',input_modalities:['text'],output_modalities:['text']},
+    {id:'deepseek-future'},{id:'image-only',output_modalities:['image']},{id:'<script>'},null
+  ]}}
   await c.route('**/*',r=>{
     const u=new URL(r.request().url())
     if(u.protocol==='chrome-extension:')return r.continue()
     if(u.hostname==='api.deepseek.com'){
+      if(u.pathname==='/models'){
+        const req=r.request()
+        lookups.push([req.method(),u.search,req.postData(),req.headers().authorization==='Bearer sk-'+'fixture'])
+        if(catalog==='offline')return r.abort()
+        if(catalog==='pending')return
+        return r.fulfill(catalog)
+      }
+      requested.push(r.request().postDataJSON().model)
       mockedAI++
       return r.fulfill({json:{choices:[{message:{content:JSON.stringify({changes:[{id:'3',name:'steps',value:24}]})}}]}})
     }
@@ -118,11 +132,54 @@ async function run(){
   await undo();await undo()
   assert.deepEqual(await both(),[21,32])
   await click('#setup')
+  const lookup=async()=>{
+    await p.click('#refreshModels')
+    await p.waitForFunction(()=>!document.getElementById('refreshModels').disabled)
+  }
+  await lookup()
+  assert.match(await p.innerText('#modelState'),/请先输入/)
+  assert.equal(lookups.length,0)
   await p.fill('#key','sk-'+'fixture')
+  await lookup()
+  assert.deepEqual(lookups,[['GET','',null,true]])
+  assert.equal(await p.inputValue('#model'),'deepseek-flash')
+  assert.equal(await p.locator('#model option').count(),2)
+  assert.match(await p.innerText('#model'),/DeepSeek-V4.1-Flash/)
+  await p.selectOption('#model','deepseek-future')
   await click('#save')
   await click('#ai')
+  assert.match(await p.innerText('#currentModel'),/deepseek-future/)
+  await click('#currentModel')
+  assert.equal(await p.inputValue('#model'),'deepseek-future')
+  assert.equal(await p.inputValue('#key'),'')
+  for(const broken of [{status:401,body:'private-error'},{json:{data:[]}},'offline']){
+    catalog=broken
+    await lookup()
+    assert.match(await p.innerText('#modelState'),/已保留原列表/)
+    assert.doesNotMatch(await p.innerText('#modelState'),/private-error/)
+    assert.equal(await p.inputValue('#model'),'deepseek-future')
+  }
+  catalog={json:{data:[{id:'deepseek-new'}]}}
+  await lookup()
+  assert.equal(await p.inputValue('#model'),'')
+  await click('#save')
+  assert(await p.isVisible('#settings'))
+  await click('#close')
+  await click('#setup')
+  assert.equal(await p.inputValue('#model'),'deepseek-future')
+  catalog='pending'
+  await p.click('#refreshModels')
+  await p.waitForFunction(()=>document.getElementById('refreshModels').disabled)
+  await p.click('#close')
+  await click('#setup')
+  assert.equal(await p.inputValue('#model'),'deepseek-future')
+  await click('#close')
+  assert(lookups.every(([,search,body,authenticated])=>!search&&!body&&authenticated))
+  assert.equal(mockedAI,0)
+  console.log('PASS • DeepSeek model discovery, filtering, missing model, cached selection, failed refresh and cancellation')
   await drive('把两个页面的采样步数设为二十四步')
   assert.equal(mockedAI,2,await p.innerText('#notice'))
+  assert.deepEqual(requested,['deepseek-future','deepseek-future'])
   assert.deepEqual(await both(),[24,24])
   await undo();await undo()
   await click('#local')
@@ -526,6 +583,9 @@ async function run(){
     }
   }
   assert.equal(mockedAI,2)
+  await click('#setup')
+  await click('#clear')
+  assert.deepEqual(await p.evaluate(()=>chrome.storage.session.get(['model','key','modelList'])),{})
   assert.deepEqual(errors,[])
  }finally{await c.close()}
 }
