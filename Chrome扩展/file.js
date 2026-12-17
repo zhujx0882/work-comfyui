@@ -3,18 +3,46 @@ export function fileGraph(data,name) {
   const names={
     CLIPTextEncode:['text'], KSampler:['seed','control_after_generate','steps','cfg','sampler_name','scheduler','denoise'],
     EmptyLatentImage:['width','height','batch_size'],EmptySD3LatentImage:['width','height','batch_size'],
-    SaveImage:['filename_prefix'],CheckpointLoaderSimple:['ckpt_name'], LoraLoader:['lora_name','strength_model','strength_clip']
+    SaveImage:['filename_prefix'],CheckpointLoaderSimple:['ckpt_name'], LoraLoader:['lora_name','strength_model','strength_clip'],
+    BasicScheduler:['scheduler','steps','denoise'], KSamplerSelect:['sampler_name'],
+    RandomNoise:['noise_seed','control_after_generate'], FluxGuidance:['guidance'],
+    CLIPTextEncodeFlux:['clip_l','t5xxl','guidance']
   }
   const nodes=[], links=new Map()
   const widget=(obj,k,name)=>({name,get value(){return obj[k]},set value(v){obj[k]=v}})
   if (Array.isArray(data?.nodes)) {
-    for (const l of data.links || []) links.set(l.id ?? l[0],{origin_id:l.origin_id ?? l[1]})
-    for (const n of data.nodes) {
-      const vals=n.widgets_values ?? []
-      const labels=Object.hasOwn(names,n.type) && names[n.type].length===vals.length ? names[n.type] : []
-      const widgets=Object.keys(vals).filter(k=>!Array.isArray(vals) || labels[k]).map(k=>widget(vals,k,Array.isArray(vals)?labels[k]:k))
-      nodes.push({id:n.id,title:n.title,type:n.type,inputs:n.inputs,widgets})
+    const subs=new Map((data.definitions?.subgraphs || []).map(g=>[g.id,g]))
+    const uses=new Map()
+    for(const g of [data,...subs.values()])for(const n of g.nodes||[])uses.set(n.type,(uses.get(n.type)||0)+1)
+    function visit(g,prefix='',parent=null){
+      for(const l of g.links || []){
+        const id=l.id ?? l[0], from=l.origin_id ?? l[1]
+        links.set(prefix+id,{origin_id:prefix+from,source:from,slot:l.origin_slot ?? l[2]})
+      }
+      for (const n of g.nodes) {
+        const vals=n.widgets_values ?? []
+        const labels=Object.hasOwn(names,n.type) && names[n.type].length===vals.length ? names[n.type] : []
+        const widgets=Object.keys(vals).filter(k=>!Array.isArray(vals) || labels[k]).map(k=>widget(vals,k,Array.isArray(vals)?labels[k]:k))
+        const inputs=(n.inputs||[]).map(i=>{
+          if(i.link==null)return i
+          const key=prefix+i.link, l=links.get(key)
+          // A promoted subgraph widget uses its inner default only without a parent override.
+          if(parent && l && l.source===g.inputNode?.id && g.inputs?.[l.slot]?.name===i.name &&
+             parent.properties?.proxyWidgets?.some(pair=>String(pair[0])===String(n.id) && pair[1]===i.name) &&
+             !parent.inputs?.some(x=>x.link!=null)){
+            return {...i,link:null}
+          }
+          return {...i,link:key}
+        })
+        const sub=subs.get(n.type)
+        const id=prefix+n.id
+        nodes.push({id,title:n.title || sub?.name,type:n.type,inputs,widgets})
+        // Shared definitions may affect several instances. Do not edit their internals.
+        if(sub && uses.get(n.type)===1 && !Object.keys(vals).length && prefix.split(':').length<10)
+          visit(sub,id+':',n)
+      }
     }
+    visit(data)
   } else {
     const items=Object.entries(data?.prompt && typeof data.prompt==='object'?data.prompt:data || {})
     for (const [id,n] of items) {

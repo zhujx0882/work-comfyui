@@ -9,8 +9,13 @@
 <section class="source">
 <div class="line"><strong id="title">工作流标签页</strong><button id="refresh">刷新列表</button></div>
 <div id="tabs"></div>
-<button class="primary" id="read">读取所选画布</button>
+<div class="line"><button class="primary" id="read">读取所选画布</button><button id="check">只读检查</button></div>
 <p id="status">先在 RunningHub 打开 ComfyUI 工作流。</p>
+<div id="diagnostics" hidden>
+<pre id="report"></pre>
+<button id="download">下载检查报告</button>
+<p>报告仅包含检查状态及数量，不含网址、提示词、参数值或密钥。</p>
+</div>
 <button id="resume" hidden>返回文件副本</button>
 <div class="line"><button id="import">导入 JSON</button><button id="export" hidden>下载副本</button><button id="demo">试用示例</button><input type="file" accept=".json" id="file" hidden></div>
 </section>

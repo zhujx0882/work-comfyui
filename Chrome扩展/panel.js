@@ -37,6 +37,7 @@ function cancel(){
 }
 function reset(){
   cancel()
+  $('diagnostics').hidden=true
   targets=[]
   $('editor').hidden=$('export').hidden=true
   $('data').textContent=''
@@ -64,16 +65,62 @@ async function refresh(){
     show.addEventListener('click',e=>e.preventDefault())
   }
   $('read').hidden=!tabs.length
+  $('check').hidden=!tabs.length
   if(!tabs.length)$('status').textContent='未找到 RunningHub 标签页。打开工作流后刷新列表，或试用下方示例。'
   notice('可勾选多个工作流，按页面预览修改。')
 }
-async function probe(t){
-  const results=await chrome.scripting.executeScript({target:{tabId:t.id,allFrames:true},world:'MAIN',func:canvas})
+async function probe(t,inspect=false){
+  const live=await chrome.tabs.get(t.id)
+  if(live.url!==t.url)throw Error('页面已跳转，请刷新列表并重新勾选。')
+  if(live.discarded)throw Error('标签页处于休眠状态，请先点「查看」激活。')
+  const results=await chrome.scripting.executeScript({target:{tabId:t.id,allFrames:true},world:'MAIN',func:canvas,args:[{inspect}]})
+  const failure=results.find(r=>r.result?.error)
+  if(failure)throw Error(inspect?'读取画布接口时出错，请确认页面只打开一个画布。':failure.result.error)
   const good=results.filter(r=>r.result?.nodes?.length)
-  if(!good.length)throw Error(results.find(r=>r.result?.error)?.result.error || '未读到画布。请进入 ComfyUI 编辑器，加载完成后重试，或导入 JSON。')
+  if(!good.length){
+    if(results.some(r=>r.result?.empty))throw Error('已发现 ComfyUI，但画布没有节点，请等待加载或打开工作流。')
+    if(new URL(t.url).pathname.startsWith('/post/'))throw Error('这是作品详情页，请先进入 ComfyUI 工作流编辑器。')
+    if(results.some(r=>r.result?.surfaces))throw Error('发现画布元素，暂时未找到可访问的节点接口。')
+    throw Error('没有找到 ComfyUI 画布，请确认网站权限和编辑器是否已加载。')
+  }
   if(good.length>1)throw Error('同一页面检测到多个画布，无法确定目标。请单独打开工作流。')
-  return {label:t.label,tabId:t.id,doc:good[0].documentId,snap:good[0].result}
+  return {label:t.label,tabId:t.id,doc:good[0].documentId,snap:good[0].result,embedded:good[0].frameId!==0}
 }
+function download(name,body,type){
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([body],{type}))
+  a.download=name
+  a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+}
+$('check').onclick=job(async()=>{
+  const checked=tabs.filter(t=>t.box.checked)
+  if(!checked.length)throw Error('请先勾选要检查的页面。')
+  reset()
+  notice('只读检查中…')
+  const results=await Promise.allSettled(checked.map(t=>probe(t,true)))
+  const lines=['RunningHub 智驾 '+chrome.runtime.getManifest().version+' · 只读检查']
+  let ready=0
+  results.forEach((r,i)=>{
+    const prefix='第 '+(i+1)+' 页 · '
+    if(r.status==='rejected'){
+      const reason=r.reason?.message || ''
+      lines.push(prefix+(/^(页面已跳转|标签页处于|读取画布接口|已发现 ComfyUI|这是作品详情页|发现画布元素|没有找到 ComfyUI|同一页面检测)/.test(reason)?reason:'无法访问，请检查标签页和扩展权限。'))
+      return
+    }
+    const {snap,embedded}=r.value
+    const fields=snap.nodes.flatMap(n=>n.fields)
+    const prompts=fields.filter(f=>/^(text|prompt|positive|negative|string|text_g|text_l)$/i.test(f.name)).length
+    const steps=fields.filter(f=>f.name==='steps').length
+    lines.push(prefix+(embedded?'内嵌画布':'主画布')+' · '+snap.nodes.length+' 个节点 · '+fields.length+' 个参数 · '+prompts+' 个提示词候选 · '+steps+' 个步数字段')
+    ready++
+  })
+  $('report').textContent=lines.join('\n')
+  $('status').textContent='按勾选顺序检查，已读到 '+ready+' / '+checked.length+' 个画布。'
+  $('diagnostics').hidden=false
+  notice('检查完成，没有修改画布或调用模型。')
+})
+$('download').onclick=()=>download('RunningHub-check.txt',$('report').textContent,'text/plain;charset=utf-8')
 async function execute(t,changes){
   const args={changes,token:t.snap.token}
   let result
@@ -132,7 +179,7 @@ $('read').onclick=job(async()=>{
   if(!checked.length)throw Error('请先勾选工作流标签页。')
   reset()
   notice('正在读取所选画布…')
-  const results=await Promise.allSettled(checked.map(probe))
+  const results=await Promise.allSettled(checked.map(t=>probe(t)))
   const lines=[]
   results.forEach((r,i)=>{
     if(r.status==='fulfilled'){
@@ -189,12 +236,9 @@ $('file').onchange=job(async()=>{
   await loadFile(data,f.name)
 })
 $('export').onclick=()=>{
-  const file=targets[0].file,a=document.createElement('a')
-  a.href=URL.createObjectURL(new Blob([JSON.stringify(file.data,null,2)],{type:'application/json'}))
-  a.download=file.name.replace(/\.json$/i,'')+'-智驾.json'
-  a.click()
+  const file=targets[0].file
+  download(file.name.replace(/\.json$/i,'')+'-智驾.json',JSON.stringify(file.data,null,2),'application/json')
   targets[0].dirty=false
-  setTimeout(()=>URL.revokeObjectURL(a.href),10000)
 }
 
 function mode(enabled){

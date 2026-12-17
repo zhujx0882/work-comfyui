@@ -15,6 +15,8 @@ function frame(steps,host='www.runninghub.cn'){
 const A=frame(20),B=frame(32,'editor.runninghub.ai')
 const read=async f=>JSON.parse(JSON.stringify(await f.invoke()))
 const a=await read(A),b=await read(B)
+const report=await A.invoke({inspect:true})
+assert.deepEqual(JSON.parse(JSON.stringify(report)),{nodes:[{fields:[{name:'steps'},{name:'cfg'}]}]})
 assert.deepEqual(a.selected,['3'])
 assert.deepEqual(a.nodes[0].fields.map(f=>f.name),['steps','cfg'])
 assert(!payload(a.nodes,'hi').includes('private'))
@@ -48,3 +50,15 @@ for (const source of [{nodes:[{id:6,type:'CLIPTextEncode',widgets_values:['日�
  assert(JSON.stringify(source).includes('大海'))
 }
 console.log('PASS • workflow and API JSON round trip')
+const sample={nodes:[{id:194,type:'inner',properties:{proxyWidgets:[['49','text']]},inputs:[{name:'text',link:null}]}],
+ definitions:{subgraphs:[{id:'inner',inputNode:{id:-10},inputs:[{name:'text'}],
+ nodes:[{id:49,type:'CLIPTextEncode',inputs:[{name:'text',link:68}],widgets_values:['海边']}],
+ links:[{id:68,origin_id:-10,origin_slot:0}]}]}}
+const fields=async data=>(await canvas({},fileGraph(data,'test'))).nodes.flatMap(n=>n.fields.map(f=>f.name))
+assert.deepEqual(await fields(sample),['text'])
+sample.nodes[0].inputs[0].link=2
+assert.deepEqual(await fields(sample),[])
+sample.nodes[0].inputs[0].link=null
+sample.nodes.push({...sample.nodes[0],id:195})
+assert.deepEqual(await fields(sample),[])
+console.log('PASS • diagnostics redact values, subgraph links and shared definitions protected')

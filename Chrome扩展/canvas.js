@@ -3,16 +3,23 @@
 export async function canvas(request = {}, offline = null) {
   try {
     if (!offline && (location.protocol !== 'https:' || !/(^|\.)runninghub\.(cn|ai)$/i.test(location.hostname))) return null
+    const surfaces=offline?[]:Array.from(document.querySelectorAll('canvas'))
     const apps = offline ? [offline] : [
       window.comfyAPI?.app?.app, window.comfyAPI?.app, window.app, window.comfyApp,
       window.LGraphCanvas?.active_canvas, window.LiteGraph?.LGraphCanvas?.active_canvas,
-      ...Array.from(document.querySelectorAll('canvas'), c => c.data || c.graphcanvas)
+      ...surfaces.flatMap(c => [c.data,c.graphcanvas,c.graphCanvas])
     ]
-    const app = apps.find(a => Array.isArray(a?.graph?._nodes) && a.graph._nodes.length)
-    if (!app) return null
-    const graph = app.graph, view = app.canvas?.graph ? app.canvas : (graph.list_of_graphcanvas?.[0] || app)
+    const candidates=apps.filter(a=>Array.isArray(a?.graph?._nodes))
+    const graphs=new Set(candidates.filter(a=>a.graph._nodes.length).map(a=>a.graph))
+    if(graphs.size>1)throw Error('同一个页面检测到多个画布，请先单独打开目标工作流。')
+    const app=candidates.find(a=>graphs.has(a.graph))
+    if(!app)return {empty:candidates.length>0,surfaces:surfaces.length}
+    const graph = app.graph
+    const view = app.canvas?.graph?._nodes && app.canvas.graph!==graph
+      ? (graph.list_of_graphcanvas?.[0] || app)
+      : (app.canvas?.graph ? app.canvas : graph.list_of_graphcanvas?.[0] || app)
     const identity = Symbol.for('rh.workflow.assist.identities.v1')
-    const host = offline || window
+    const host = request.inspect ? {} : (offline || window)
     if (!host[identity]) Object.defineProperty(host, identity, {value:new WeakMap()})
     const ids = host[identity]
     function tag(item) {
@@ -27,7 +34,10 @@ export async function canvas(request = {}, offline = null) {
       (typeof v === 'string' && v.length<=16000 && !/sk-[a-z0-9_-]{14,}|^data:|bearer\s+\S+|https?:\/\/\S+[?&](?:token|key|signature)=/i.test(v))
     const text = v => secret.test(String(v)) || !valueOK(String(v)) ? '…' : String(v).slice(0,160)
     const refs = new Map()
-    const selected = Object.keys(view.selected_nodes || {})
+    const selection=view.selected_nodes
+    const selected = selection instanceof Map ? [...selection.keys()].map(String)
+      : selection instanceof Set ? [...selection].map(n=>String(n?.id ?? n))
+      : Object.keys(selection || {})
     const nodes = graph._nodes.map(n => {
       const id=String(n.id), fields=[], inputs=[]
       for (const i of n.inputs || []) {
@@ -56,9 +66,11 @@ export async function canvas(request = {}, offline = null) {
       }
       return {id,type:text(n.type || ''),title:text(n.title || n.type || id),fields,inputs}
     })
+    if(new Set(nodes.map(n=>n.id)).size!==nodes.length)throw Error('画布存在重复的节点编号，无法安全定位。')
+    if(request.inspect)return {nodes:nodes.map(n=>({fields:n.fields.map(f=>({name:f.name}))}))}
     const snapshot={token,nodes,selected,name:text(offline?.name || flow?.name || document.title || 'ComfyUI')}
     if (!request.changes) return snapshot
-    if (token!==request.token || new Set(nodes.map(n=>n.id)).size!==nodes.length) throw Error('工作流已切换或节点有变化，请重新读取。')
+    if (token!==request.token) throw Error('工作流已切换或节点有变化，请重新读取。')
     const seen=new Set()
     const jobs=request.changes.map(({id,name,old,value})=>{
       const key=JSON.stringify([id,name]), ref=refs.get(key)

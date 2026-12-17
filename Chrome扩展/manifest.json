@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "工作流智驾 · RunningHub",
   "description": "在侧边栏读懂 ComfyUI 画布，用中文调整提示词与参数，逐项预览、应用和撤销。",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "minimum_chrome_version": "116",
   "permissions": ["scripting", "sidePanel", "storage"],
   "host_permissions": ["https://*.runninghub.cn/*","https://*.runninghub.ai/*","https://api.deepseek.com/*"],

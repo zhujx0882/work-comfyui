@@ -27,3 +27,6 @@ dialog{width:92%;max-width:430px;color:inherit;margin:auto}dialog::backdrop{back
 #tabs button{padding:2px 6px;margin-left:auto;font-size:12px}
 #read{width:100%;padding:7px}#diff article,#records article{padding:10px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}
 article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{margin-top:6px}
+#diagnostics{border-top:1px solid var(--border);margin:10px 0}
+#report{font-family:inherit;font-size:12px;line-height:1.75;max-height:240px}
+#check{padding:9px 11px}
