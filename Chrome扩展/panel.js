@@ -94,7 +94,15 @@ async function probe(t,inspect=false){
   const live=await chrome.tabs.get(t.id)
   if(live.url!==t.url)throw Error('页面已跳转，请刷新列表并重新勾选。')
   if(live.discarded)throw Error('标签页处于休眠状态，请先点「查看」激活。')
-  const results=await chrome.scripting.executeScript({target:{tabId:t.id,allFrames:true},world:'MAIN',func:canvas,args:[{inspect}]})
+  const reading=chrome.scripting.executeScript({target:{tabId:t.id,allFrames:true},world:'MAIN',func:canvas,args:[{inspect}]})
+  // Limit the wait for a read only. A late response must never enter another
+  // tab's plan. A write or queue request must not be abandoned this way.
+  let timer,results
+  try{
+    results=await Promise.race([reading,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error('读取画布接口超时，编辑器可能仍在加载。请打开这一页后重试。')),12000)
+    })])
+  }finally{clearTimeout(timer)}
   const failure=results.find(r=>r.result?.error)
   if(failure)throw Error(inspect?'读取画布接口时出错，请确认页面只打开一个画布。':failure.result.error)
   const good=results.filter(r=>r.result?.nodes?.length)
@@ -103,6 +111,7 @@ async function probe(t,inspect=false){
     if(results.some(r=>r.result?.rhEditor))throw Error('发现画布元素 graph-canvas，但当前版本未能连接节点接口。可先从工作台下载 JSON 导入。')
     if(new URL(t.url).pathname.startsWith('/post/'))throw Error('这是作品详情页，请先进入 ComfyUI 工作流编辑器。')
     if(results.some(r=>r.result?.surfaces))throw Error('发现画布元素，暂时未找到可访问的节点接口。')
+    if(results.some(r=>r.result?.editorFrame))throw Error('已发现 ComfyUI 编辑器页面，画布尚未就绪。若页面提示响应失败，请重新打开副本后再检查。')
     throw Error('没有找到 ComfyUI 画布，请确认网站权限和编辑器是否已加载。')
   }
   if(good.length>1)throw Error('同一页面检测到多个画布，无法确定目标。请单独打开工作流。')

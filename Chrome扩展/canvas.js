@@ -10,6 +10,7 @@ export async function canvas(request = {}, offline = null) {
     const rhEditor=!offline && surfaces.some(c=>c.id==='graph-canvas')
     const apps = offline ? [offline] : [
       window.comfyAPI?.app?.app, window.comfyAPI?.app, window.app, window.comfyApp,
+      window.rgthree?.app, window.comfyAPI?.litegraph?.LGraphCanvas?.active_canvas,
       window.LGraphCanvas?.active_canvas, window.LiteGraph?.LGraphCanvas?.active_canvas,
       ...surfaces.flatMap(c => [c.data,c.graphcanvas,c.graphCanvas,c.__graphcanvas])
     ]
@@ -17,7 +18,8 @@ export async function canvas(request = {}, offline = null) {
     const graphs=new Set(candidates.filter(a=>a.graph._nodes.length).map(a=>a.graph))
     if(graphs.size>1)throw Error('同一个页面检测到多个画布，请先单独打开目标工作流。')
     const app=candidates.find(a=>graphs.has(a.graph))
-    if(!app)return {empty:candidates.length>0,surfaces:surfaces.length,rhEditor}
+    if(!app)return {empty:candidates.length>0,surfaces:surfaces.length,rhEditor,
+      editorFrame:!offline&&/^\/comfyui(?:\.html|\/|$)/i.test(location.pathname)}
     const graph = app.graph
     const view = app.canvas?.graph?._nodes && app.canvas.graph!==graph
       ? (graph.list_of_graphcanvas?.[0] || app)

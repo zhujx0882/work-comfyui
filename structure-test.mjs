@@ -76,3 +76,25 @@ assert.throws(()=>run(root,'连接 #100:1.0 → #100.0',allowed),/跨越/)
 assert.throws(()=>run({...root,nodes:[...root.nodes,{id:101,type:'unique'}]},'删除 #100:3',allowed),/复用/)
 assert.deepEqual(root,initial)
 console.log('PASS • unique subgraph edits, counter synchronization and shared/boundary protections')
+
+const demo={nodes:[
+  {id:1,type:'BasicScheduler',widgets_values:['simple',6,1],widgets_values_named:{scheduler:'simple',steps:6,denoise:1}},
+  {id:2,type:'MiniMaxH3Easy',inputs:[{name:'prompt',widget:{name:'prompt'},link:null}],
+    widgets_values:['example'],widgets_values_named:{prompt:'example'},
+    properties:{minimax_h3_prompt_reference_doc:{version:1,text:'example',parts:[{type:'text',text:'example'}]}}}
+],links:[]}
+const offline=fileGraph(demo,'fixture')
+const widgets=offline.graph._nodes.map(n=>n.widgets)
+widgets[0].find(w=>w.name==='steps').value=8
+assert.equal(demo.nodes[0].widgets_values_named.steps,8)
+assert.equal(demo.nodes[0].widgets_values[1],8)
+widgets[1][0].value='changed'
+const custom=demo.nodes[1],doc=custom.properties.minimax_h3_prompt_reference_doc
+assert.deepEqual([custom.widgets_values[0],custom.widgets_values_named.prompt,doc.text,doc.parts[0].text],Array(4).fill('changed'))
+doc.parts[0].type='dialogue'
+demo.nodes[0].widgets_values_named.steps=9
+const conflict=fileGraph(demo,'fixture').graph._nodes
+assert(!conflict[0].widgets.some(w=>w.name==='steps'))
+assert(!conflict[1].widgets.length)
+assert.throws(()=>{widgets[0].find(w=>w.name==='steps').value=22},/不同记录/)
+console.log('PASS • synchronized positional and named fields, protected rich prompts and conflicting records')

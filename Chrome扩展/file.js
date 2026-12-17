@@ -23,6 +23,24 @@ export function fileGraph(data,name) {
   }
   const nodes=[], links=new Map()
   const widget=(obj,k,name)=>({name,get value(){return obj[k]},set value(v){obj[k]=v}})
+  // Some exports serialize the same control by index, by name and as a
+  // structured prompt. Edit only when these sources agree. Never flatten
+  // dialogue, asset references or other rich text into a plain string.
+  function fileWidget(node,index,name){
+    const values=node.widgets_values,named=node.widgets_values_named
+    const mirror=named&&Object.hasOwn(named,name)
+    if(mirror&&named[name]!==values[index])return null
+    const doc=name==='prompt'&&node.properties?.minimax_h3_prompt_reference_doc
+    if(doc&&(doc.version!==1||doc.text!==values[index]||!Array.isArray(doc.parts)||
+      doc.parts.length!==1||doc.parts[0]?.type!=='text'||doc.parts[0].text!==doc.text))return null
+    return {name,get value(){return values[index]},set value(v){
+      if(mirror&&named[name]!==values[index]||doc&&(doc.text!==values[index]||doc.parts[0].text!==values[index]))
+        throw Error('同一参数有多份不同记录，请重新导入文件。')
+      values[index]=v
+      if(mirror)named[name]=v
+      if(doc)doc.text=doc.parts[0].text=v
+    }}
+  }
   if (Array.isArray(data?.nodes)) {
     const subs=new Map((data.definitions?.subgraphs || []).map(g=>[g.id,g]))
     const uses=new Map()
@@ -34,14 +52,21 @@ export function fileGraph(data,name) {
       }
       for (const n of g.nodes) {
         const vals=n.widgets_values ?? []
-        const labels=Object.hasOwn(names,n.type) && names[n.type].length===vals.length ? names[n.type] : []
+        let labels=Object.hasOwn(names,n.type) && names[n.type].length===vals.length ? names[n.type] : []
+        if(Array.isArray(vals)&&['MiniMaxH3Easy','MiniMaxH3EasyImagePromptWriterV3'].includes(n.type)){
+          const keys=(n.inputs||[]).filter(i=>i.widget).map(i=>i.widget.name)
+          if(keys.length===vals.length&&keys.filter(k=>k==='prompt').length===1&&
+             typeof n.widgets_values_named?.prompt==='string'&&n.properties?.minimax_h3_prompt_reference_doc)
+            labels=keys.map(k=>k==='prompt'?k:null)
+        }
         const widgets=Object.keys(vals).filter(k=>Array.isArray(vals)?labels[k]:!['videopreview','choose video to upload'].includes(k)).map(k=>{
-          const w=widget(vals,k,Array.isArray(vals)?labels[k]:k)
+          const w=fileWidget(n,k,Array.isArray(vals)?labels[k]:k)
+          if(!w)return null
           const bounds={steps:[1,10000],generation_width:[64,2048],generation_height:[64,29048],num_frames:[5,10000],denoise_strength:[0,1],seed:[0,Number.MAX_SAFE_INTEGER]}
           const range=Object.hasOwn(bounds,w.name)?bounds[w.name]:null
           if(range)w.options={min:range[0],max:range[1],precision:w.name==='denoise_strength'?2:0}
           return w
-        })
+        }).filter(Boolean)
         const inputs=(n.inputs||[]).map(i=>{
           if(i.link==null)return i
           const key=prefix+i.link, l=links.get(key)
