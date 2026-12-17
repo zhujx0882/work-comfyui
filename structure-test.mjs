@@ -98,3 +98,31 @@ assert(!conflict[0].widgets.some(w=>w.name==='steps'))
 assert(!conflict[1].widgets.length)
 assert.throws(()=>{widgets[0].find(w=>w.name==='steps').value=22},/不同记录/)
 console.log('PASS • synchronized positional and named fields, protected rich prompts and conflicting records')
+
+// Read-only submission graph checks must not accept unrelated labels, wrong
+// class types, or expose arbitrary prompt values in the diagnostics.
+import {runInNewContext} from 'node:vm'
+async function checkEnum(type,key,label,saved,outputType=type){
+  const n={id:5,type,inputs:[],widgets:[{name:key,value:label}]}
+  const app={graph:{_nodes:[n]},graphToPrompt:async()=>({output:{5:{class_type:outputType,inputs:{[key]:saved}}}})}
+  const inspect=runInNewContext('('+canvas.toString()+')',{window:{app},crypto,location:{protocol:'https:',hostname:'www.runninghub.cn',pathname:'/comfyui/'},document:{querySelectorAll:()=>[]}})
+  const {nodes,token}=await inspect()
+  const expected=JSON.stringify(nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),[]]))
+  const review=await inspect({task:'review',token,expected})
+  assert(review.ok,review.error)
+  return review
+}
+const h3='MiniMaxH3Easy'
+for(const [key,label,value] of [['mode','参考生视频','reference'],['mode','图生或首尾帧','image'],['keyframe_role','首帧优先','first'],['ref_image_size','1K 面积（约1MP）','1k']]){
+  const r=await checkEnum(h3,key,label,value)
+  assert.equal(r.mapped.length,1)
+  assert.equal(r.warnings.length,1)
+  assert.equal(r.mismatches.length,0)
+  for(const bad of [await checkEnum(h3,key,label,'unexpected-value'),await checkEnum('Other',key,label,value),await checkEnum(h3,key,label,value,'Other')]){
+    assert.equal(bad.mismatches.length,1)
+    assert.equal(bad.mapped.length,0)
+    assert(!JSON.stringify(bad).includes('unexpected-value'))
+  }
+}
+assert.equal((await checkEnum('LoadVideo','file','','')).warnings.length,1)
+console.log('PASS • MiniMax H3 exact option mapping, wrong values, unrelated types and missing inputs')

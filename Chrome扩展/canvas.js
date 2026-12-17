@@ -186,22 +186,42 @@ export async function canvas(request = {}, offline = null) {
     }
     // Compare the prompt the page prepares with the values that are visible.
     // Never bypass the host's normal submission path or return the full prompt.
+    // MiniMax H3 Easy's graphToPrompt hook serializes a few localized
+    // options as fixed machine values. Only accept known ordered pairs.
+    function h3Option(node,key,display,saved){
+      if(node.type!=='MiniMaxH3Easy')return false
+      return (key==='mode'&&((display==='参考生视频'&&saved==='reference')||
+        (display==='图生或首尾帧'&&saved==='image')))||
+        (key==='keyframe_role'&&display==='首帧优先'&&saved==='first')||
+        (key==='ref_image_size'&&display==='1K 面积（约1MP）'&&saved==='1k')
+    }
     async function reviewPrompt(entries){
       if(!capabilities.prompt)return null
       const built=await app.graphToPrompt()
       if(fingerprint()!==token)throw Error('构建提交图时画布已切换，请重新读取。')
       const output=built?.output
       if(!output||typeof output!=='object'||Array.isArray(output))throw Error('网页未返回有效提交图。')
-      const mismatches=[],count=Object.keys(output).length
+      const mismatches=[],mapped=[],warnings=[],count=Object.keys(output).length
+      for(const n of graph._nodes){
+        const inputs=output[String(n.id)]?.inputs
+        if(n.type==='LoadVideo'&&inputs&&!inputs.file&&!inputs.video)
+          warnings.push('#'+n.id+' 未发现视频文件')
+        if(n.type==='MiniMaxH3Easy'&&inputs&&!inputs.h3_bundle)
+          warnings.push('#'+n.id+' 未发现 H3 模型输入')
+      }
       let compared=0,skipped=0
       for(const {n,field,w} of entries){
         if(field.meta)continue
         const inputs=output[String(n.id)]?.inputs
         if(!inputs||!Object.hasOwn(inputs,field.name)||Array.isArray(inputs[field.name])){skipped++;continue}
         compared++
-        if(w.value!==inputs[field.name])mismatches.push('#'+n.id+' '+field.name)
+        if(w.value===inputs[field.name])continue
+        const normalized=output[String(n.id)].class_type==='MiniMaxH3Easy'&&
+          h3Option(n,field.name,w.value,inputs[field.name])
+        if(normalized)mapped.push('#'+n.id+' '+field.name+' → '+inputs[field.name])
+        else mismatches.push('#'+n.id+' '+field.name)
       }
-      return {count,compared,skipped,mismatches}
+      return {count,compared,skipped,mismatches,mapped,warnings}
     }
     if(request.task==='review'||request.task==='run'){
       if(offline)throw Error('工作流文件不支持运行。')

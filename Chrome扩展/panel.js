@@ -466,6 +466,8 @@ function taskRows(){
         const r=await dispatch(t,{task:'review',expected:expected()})
         report.textContent='提交图 '+r.count+' 个节点 · 核对 '+r.compared+' 项 · 跳过 '+r.skipped+' 项 · '+
           (!r.count?'提交图为空':r.mismatches.length?'不一致 '+r.mismatches.join('、'):r.compared?'已核对项一致':'没有可比对的参数')
+        if(r.mapped?.length)report.textContent+=' · 已核对选项转换 '+r.mapped.join('、')
+        if(r.warnings?.length)report.textContent+=' · 请检查 '+r.warnings.join('、')
         notice('已在页面内检查，没有提交生成。')
       })
     }
