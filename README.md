@@ -1,20 +1,22 @@
 # RunningHub 工作流智驾
 
-在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.7.0。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+接手开发请先看 [开发任务](开发任务.md)。文档包含 Windows 环境准备、17 条原版命令对照、待办优先级与验收步骤。
+
+在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.8.0。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
 
 ## 在 Windows 第二台电脑继续开发
 
-1. 将 `RunningHub-Copilot-0.7.0.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
+1. 将 `RunningHub-Copilot-0.8.0.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
 
 ```powershell
-git clone -b main .\RunningHub-Copilot-0.7.0.bundle RunningHub-Copilot
+git clone -b main .\RunningHub-Copilot-0.8.0.bundle RunningHub-Copilot
 Set-Location .\RunningHub-Copilot
 git status
 git tag --list
 git switch -c windows-dev
 ```
 
-2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.7.0。
+2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.8.0。
 3. 在 Windows Chrome 里单独登录 RunningHub，打开两个工作流，勾选后点「只读检查」。先核对报告，勿直接用生产工作流做写入、上传、扣费测试。
 4. 如需 AI，请用新建的 DeepSeek 密钥在扩展内连接。浏览器会话、账号、密钥、私有工作流和本机经验不随 Git 传输。
 5. 首次提交前按需要用 `git config user.name` 和 `git config user.email` 设置本仓库的作者信息。检查 `git status` 与 `git diff` 后再提交。示例只暂存插件源码。
@@ -60,5 +62,13 @@ npm.cmd run test:all
 | Chrome扩展/file.js、structure.js、media.js | 文件适配、结构操作和素材引用 |
 | verify.mjs、verify-exports.mjs | 基础测试与普通 JSON / API JSON 参数比对 |
 | chrome-test.cjs、litegraph-test.cjs | MV3 集成测试和 LiteGraph 图形库测试 |
+| frontend-test.cjs | 使用 ComfyUI 前端发行包、模拟 HTTP 与 WebSocket 服务的集成测试 |
+
+可选的完整前端测试需要 Python 3 和 ComfyUI 前端 1.36.14 的原始 wheel。测试会校验文件摘要并临时解压，不需要安装 ComfyUI 或 GPU。
+
+```powershell
+py -3 -m pip download --no-deps --only-binary=:all: --dest dist comfyui-frontend-package==1.36.14
+node frontend-test.cjs .\dist\comfyui_frontend_package-1.36.14-py3-none-any.whl
+```
 
 [使用说明](使用说明.md) 和 [验证记录](验证记录.md) 含操作示例、已验证范围与待测项目。v0.1.0、v0.2.0、v0.6.0 标签由已存的 ZIP 导入，版本内容可追溯，历史提交时间为导入时间。旧版 v0.1.0、v0.2.0 的自测脚本位于 Chrome扩展 目录。v0.7.0 起测试和脚本统一放在项目根目录。
