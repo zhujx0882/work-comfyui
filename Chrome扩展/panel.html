@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作流智驾</title>
+<link rel="stylesheet" href="panel.css">
+<header><img src="icon48.png" alt="" width="36" height="36"><div><h1>工作流智驾</h1><small>RUNNINGHUB  /  COMFYUI</small></div><button id="setup">连接设置</button></header>
+<main>
+<section class="source">
+<div class="line"><strong id="title">工作流标签页</strong><button id="refresh">刷新列表</button></div>
+<div id="tabs"></div>
+<button class="primary" id="read">读取所选画布</button>
+<p id="status">先在 RunningHub 打开 ComfyUI 工作流。</p>
+<button id="resume" hidden>返回文件副本</button>
+<div class="line"><button id="import">导入 JSON</button><button id="export" hidden>下载副本</button><button id="demo">试用示例</button><input type="file" accept=".json" id="file" hidden></div>
+</section>
+<section id="editor" hidden>
+<label for="scope">操作范围</label><select id="scope"></select>
+<details id="fields"><summary>查看与编辑参数</summary><div id="params"></div></details>
+<div class="switch"><button id="local" aria-pressed="true">本地指令</button><button id="ai" aria-pressed="false">DeepSeek 智驾</button></div>
+<textarea id="instruction" rows="4" maxlength="8000" placeholder="把步数改为 28&#10;或输入 #3 cfg=6.5"></textarea>
+<div class="line" id="chips"></div>
+<details id="privacy" hidden><summary>查看将发给 DeepSeek 的内容</summary><pre id="data"></pre></details>
+<p id="hint"></p>
+<button class="primary" id="generate">预览修改</button>
+</section>
+<section id="preview" hidden>
+<h2>修改预览</h2><p id="summary"></p><div id="diff"></div>
+<div class="line"><button id="cancel">关闭预览</button><button class="primary" id="apply">应用全部</button></div>
+</section>
+<section id="history" hidden><h2>本次修改</h2><div id="records"></div></section>
+</main>
+<footer><div id="notice" role="status">仅编辑参数，不会提交生成任务。</div></footer>
+<dialog id="settings">
+<h2>连接 DeepSeek</h2>
+<p>密钥只保留到本次 Chrome 会话结束。仅点击发送时调用 DeepSeek，可能产生 API 费用。</p>
+<label for="key">API Key</label><input type="password" autocomplete="off" id="key" placeholder="sk-…">
+<label for="model">模型</label><select id="model"><option>deepseek-flash</option><option>deepseek-v4-pro</option></select>
+<p id="keyState"></p><div class="line"><button id="clear">清除密钥</button><button id="close">取消</button><button id="save" class="primary">保存</button></div>
+</dialog>
+<script type="module" src="panel.js"></script>
+</html>
