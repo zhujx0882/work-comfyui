@@ -1,8 +1,11 @@
 // Runs in the selected document. Only proposed values cross into the page.
 // The offline editor supplies a local graph with the same widget interface.
 export async function canvas(request = {}, offline = null) {
+  let unlock
   try {
     if (!offline && (location.protocol !== 'https:' || !/(^|\.)runninghub\.(cn|ai)$/i.test(location.hostname))) return null
+    const jsonWire=typeof request.structureJSON==='string'
+    if(jsonWire)request=JSON.parse(request.structureJSON)
     const surfaces=offline?[]:Array.from(document.querySelectorAll('canvas'))
     const rhEditor=!offline && surfaces.some(c=>c.id==='graph-canvas')
     const apps = offline ? [offline] : [
@@ -27,8 +30,13 @@ export async function canvas(request = {}, offline = null) {
       if (!ids.has(item)) ids.set(item,crypto.randomUUID())
       return ids.get(item)
     }
-    const flow = app.extensionManager?.workflow?.activeWorkflow || app.workflowManager?.activeWorkflow
-    const token = [tag(graph), flow?.path || flow?.name || '', ...graph._nodes.map(n=>String(n.id)+':'+tag(n)).sort()].join('|')
+    const store=app.extensionManager?.workflow||app.workflowManager
+    const current=()=>store?.activeWorkflow
+    const flow=current()
+    const fingerprint=()=>JSON.stringify([tag(app.graph),current()?.path||current()?.name||'',
+      current()&&typeof current()==='object'?tag(current()):'',offline?'':location.pathname,
+      app.graph._nodes.map(n=>String(n.id)+':'+tag(n)).sort()])
+    const token=fingerprint()
     const slot=Symbol.for('rh.workflow.assist.execution.v3')
     const api=offline?null:app.api||window.comfyAPI?.api?.api||window.api
     const activeJob=offline?null:window[slot]
@@ -110,12 +118,100 @@ export async function canvas(request = {}, offline = null) {
     })
     if(new Set(nodes.map(n=>n.id)).size!==nodes.length)throw Error('画布存在重复的节点编号，无法安全定位。')
     const capabilities={run:!offline&&typeof app.queuePrompt==='function',events:typeof api?.addEventListener==='function',
+      prompt:!offline&&typeof app.graphToPrompt==='function',
+      workflows:!offline&&!!store&&typeof app.loadGraphData==='function'&&
+        !!(store.persistedWorkflows||store.workflows||store.syncWorkflows),
       media:nodes.flatMap(n=>n.fields).filter(f=>f.media).length,drop:nodes.flatMap(n=>n.fields).filter(f=>f.drop).length,
       stop:typeof api?.interrupt==='function'&&api.interrupt.length>=1,export:typeof graph.serialize==='function',structure:typeof graph.configure==='function'}
     if(request.inspect)return {rhEditor,capabilities,nodes:nodes.map(n=>({fields:n.fields.map(f=>({name:f.name}))}))}
-    const snapshot={token,nodes,selected,rhEditor,capabilities,name:text(offline?.name || flow?.name || document.title || 'ComfyUI')}
-    if (!request.changes && !request.select && !request.structure && !request.task && !request.upload) return snapshot
+    const snapshot={token,nodes,selected,rhEditor,capabilities,name:text(offline?.name || flow?.key || flow?.name || document.title || 'ComfyUI')}
+    if (!request.changes && !request.select && !request.structure && !request.task && !request.upload && !request.workflow) return snapshot
     if (token!==request.token) throw Error('工作流已切换或节点有变化，请重新读取。')
+    const writing=request.workflow==='open'||['run','review'].includes(request.task)||request.changes||request.structure==='replace'||request.upload
+    if(writing&&!offline){
+      const lock=Symbol.for('rh.workflow.assist.writing.v1')
+      if(window[lock])throw Error('另一个面板正在操作此页，请稍后重新读取。')
+      window[lock]=true
+      unlock=()=>{delete window[lock]}
+      if(activeJob?.sending||activeJob?.waiting||activeJob?.active)throw Error('页面有任务执行中或等待回执，请先核对执行状态。')
+    }
+    if(request.workflow){
+      if(!capabilities.workflows)throw Error('本页未提供工作流列表，请改用已打开的标签页。')
+      const unwrap=v=>Array.isArray(v)?v:Array.isArray(v?.value)?v.value:null
+      const saved=()=> (unwrap(store.persistedWorkflows)??unwrap(store.workflows)??[]).filter(w=>
+        w&&!w.isTemporary&&typeof w.load==='function'&&typeof w.path==='string'&&
+        /^workflows\/.+/.test(w.path)&&valueOK(w.path)&&!secret.test(w.path))
+      const check=()=>{
+        if(fingerprint()!==token||current()!==flow)throw Error('当前工作流已变化，请重新读取。')
+      }
+      if(request.workflow==='list'){
+        if(request.sync&&typeof store.syncWorkflows==='function')await store.syncWorkflows()
+        check()
+        return {ok:true,paths:saved().map(w=>w.path),current:flow?.path||'',modified:flow?.isModified,
+          save:typeof store.saveWorkflow==='function'&&!flow?.isTemporary,sync:typeof store.syncWorkflows==='function'}
+      }
+      if(request.workflow!=='open')throw Error('未知工作流操作。')
+      const exact=()=>saved().filter(w=>w.path===request.path)
+      const matches=exact()
+      if(matches.length!==1)throw Error('目标已变化或路径重复，请刷新工作流列表。')
+      const target=matches[0]
+      if(flow?.path===target.path)throw Error('已是当前工作流。')
+      if(!flow||typeof flow.isModified!=='boolean')throw Error('无法核对当前画布保存状态，请从网页手动切换。')
+      if(flow.isModified&&(!request.save||flow.isTemporary||typeof store.saveWorkflow!=='function'))
+        throw Error('当前工作流有未保存的修改，请先在网页保存再切换。')
+      const loaded=await target.load()
+      const state=loaded?.activeState??loaded?.initialState
+      if(!Array.isArray(state?.nodes)||!state.nodes.length)throw Error('目标工作流没有可读取的节点，未切换。')
+      const data=JSON.parse(JSON.stringify(state))
+      const expected=JSON.stringify(data.nodes.map(n=>[String(n.id),n.type]).sort())
+      check()
+      if(exact().length!==1||exact()[0]!==target)throw Error('目标已变化，请刷新工作流列表。')
+      if(flow.isModified){
+        if(!request.save||flow.isTemporary||!store.saveWorkflow)throw Error('当前画布刚被修改，请手动保存。')
+        const ok=await store.saveWorkflow(flow)
+        check()
+        if(ok===false||flow.isModified!==false)throw Error('页面未确认保存，已停止切换。')
+      }
+      if(flow.isModified!==false||exact().length!==1||exact()[0]!==target)throw Error('保存状态或目标变化，已停止切换。')
+      const ok=await app.loadGraphData(data,true,true,target)
+      const actual=JSON.stringify((app.graph?._nodes||[]).map(n=>[String(n.id),n.type]).sort())
+      if(ok===false||current()?.path!==request.path||actual!==expected)
+        throw Error('无法核实切换后的路径或节点，请检查网页并重新读取。')
+      return {ok:true,path:request.path,count:app.graph._nodes.length,token:fingerprint()}
+    }
+    // Compare the prompt the page prepares with the values that are visible.
+    // Never bypass the host's normal submission path or return the full prompt.
+    async function reviewPrompt(entries){
+      if(!capabilities.prompt)return null
+      const built=await app.graphToPrompt()
+      if(fingerprint()!==token)throw Error('构建提交图时画布已切换，请重新读取。')
+      const output=built?.output
+      if(!output||typeof output!=='object'||Array.isArray(output))throw Error('网页未返回有效提交图。')
+      const mismatches=[],count=Object.keys(output).length
+      let compared=0,skipped=0
+      for(const {n,field,w} of entries){
+        if(field.meta)continue
+        const inputs=output[String(n.id)]?.inputs
+        if(!inputs||!Object.hasOwn(inputs,field.name)||Array.isArray(inputs[field.name])){skipped++;continue}
+        compared++
+        if(w.value!==inputs[field.name])mismatches.push('#'+n.id+' '+field.name)
+      }
+      return {count,compared,skipped,mismatches}
+    }
+    if(request.task==='review'||request.task==='run'){
+      if(offline)throw Error('工作流文件不支持运行。')
+      const current=nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])])
+      if(request.expected!==JSON.stringify(current))throw Error('画布参数或连线已变化，请重新读取后再运行。')
+      const report=await reviewPrompt(refs.values())
+      if(request.task==='review'){
+        if(!report)throw Error('此页未开放提交图接口。')
+        return {ok:true,...report}
+      }
+      if(report&&!report.count)throw Error('提交图为空，未运行。')
+      if(report?.mismatches.length)throw Error('提交值与界面不同，未运行。请核对 '+report.mismatches.slice(0,6).join('、'))
+      if(fingerprint()!==token||[...refs.values()].some(({w,field})=>w.value!==field.value))
+        throw Error('运行检查期间参数有变化，未提交。请重新读取。')
+    }
     if(request.task){
       if(offline)throw Error('工作流文件不支持运行。')
       let job=window[slot]
@@ -152,11 +248,10 @@ export async function canvas(request = {}, offline = null) {
               return
             }finally{this.sending=false}
             const id=validId(result?.prompt_id)||validId(result?.promptId)
-            if(result===false||result?.error){
-              candidates.clear()
-              this.waiting=false
-              this.phase='页面拒绝提交，请检查工作流。'
-            }else if(id)this.bind(id)
+            // Some frontends return false even after POST /prompt was accepted.
+            // Preserve any early events and prevent an unconfirmed resubmission.
+            if(id)this.bind(id)
+            else if(result===false||result?.error)this.phase='提交结果待核对，请先查网页任务列表，勿重复提交。'
             else this.phase='页面未返回任务编号，请对照网页任务列表核对回执。'
           },
           match(id,ticket){
@@ -220,14 +315,11 @@ export async function canvas(request = {}, offline = null) {
         return job.status()
       }
       if(request.task!=='run'||!capabilities.run||!capabilities.events)throw Error('页面未开放完整提交与事件接口。')
+      if(app.processingQueue)throw Error('网页已有提交请求正在处理，请稍后核对任务列表。')
       if(job.active||job.sending||job.waiting)throw Error('已有任务或请求等待确认，未重复提交。')
-      const current=nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])])
-      if(request.expected!==JSON.stringify(current))throw Error('画布参数或连线已变化，请重新读取后再运行。')
       await Promise.race([job.submit(),new Promise(resolve=>setTimeout(resolve,2500))])
       return job.status()
     }
-    if((activeJob?.sending||activeJob?.waiting||activeJob?.active) && activeJob.graph===graph &&
-        (request.changes||request.structure==='replace'||request.upload))throw Error('页面有任务执行中或等待回执，请先核对执行状态。')
     if(request.upload){
       const {id,name,old,filename,mime,encoded}=request.upload
       const ref=refs.get(JSON.stringify([id,name]))
@@ -253,7 +345,8 @@ export async function canvas(request = {}, offline = null) {
       if(typeof graph.serialize!=='function')throw Error('当前画布未开放工作流导出。')
       const capture=()=>JSON.parse(JSON.stringify(graph.serialize()))
       const before=capture()
-      if(request.structure==='read')return {ok:true,data:before}
+      const response=data=>jsonWire?{ok:true,json:JSON.stringify(data)}:{ok:true,data}
+      if(request.structure==='read')return response(before)
       if(request.structure!=='replace'||typeof graph.configure!=='function')throw Error('当前版本只支持结构预览。')
       // Chrome can reorder dictionary keys when crossing the extension boundary.
       const canonical=obj=>JSON.stringify(obj,(_,v)=>v && typeof v==='object' && !Array.isArray(v)
@@ -279,7 +372,7 @@ export async function canvas(request = {}, offline = null) {
         graph.afterChange?.()
         graph.setDirtyCanvas?.(true,true)
       }
-      return {ok:true,data:capture()}
+      return response(capture())
     }
     if(request.select){
       const matches=graph._nodes.filter(n=>request.select.includes(String(n.id)))
@@ -325,14 +418,39 @@ export async function canvas(request = {}, offline = null) {
         done.push(j)
         await set(j,j.value)
       }
-      await new Promise(resolve=>setTimeout(resolve,100))
+      const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+      if(!offline)await pause(100)
+      if(!offline&&jobs.some(j=>!j.field.meta)){
+        for(let pass=0;pass<3;pass++){
+          if(fingerprint()!==token)throw Error('操作期间画布已切换。')
+          const stale=[]
+          for(const {w,n,field,value} of jobs){
+            if(field.meta||typeof w.serializeValue!=='function')continue
+            const saved=await w.serializeValue(n,n.widgets.indexOf(w))
+            if(saved!==undefined&&saved!==value)stale.push('#'+n.id+' '+field.name)
+          }
+          const report=await reviewPrompt(jobs)
+          const bad=[...new Set([...stale,...(report?.mismatches||[])])]
+          if(!bad.length)break
+          if(pass===2)throw Error('节点显示值与提交值不一致，请检查 '+bad.join('、')+'。')
+          await pause(150*(pass+1))
+        }
+      }
+      if(fingerprint()!==token)throw Error('操作期间画布已切换。')
       for (const j of jobs) {
         if (j.w.value!==j.value || (!j.field.meta && !j.n.widgets.includes(j.w)) || !graph._nodes.includes(j.n))
           throw Error(j.field.name+' 未能保持新值。')
       }
     } catch(e) {
       let failed=false
-      for (const j of done.reverse()) { try {await set(j,j.old)} catch {failed=true} }
+      for (const j of done.reverse()) {
+        try{
+          if(fingerprint()!==token||!graph._nodes.includes(j.n)){failed=true;continue}
+          if(j.w.value===j.old)continue
+          if(j.w.value!==j.value){failed=true;continue}
+          await set(j,j.old)
+        }catch{failed=true}
+      }
       throw Error(e.message+(failed || done.some(j=>j.w.value!==j.old)?' 请检查画布，部分值可能未恢复。':' 已恢复原参数。'))
     } finally {
       graph.afterChange?.()
@@ -341,4 +459,5 @@ export async function canvas(request = {}, offline = null) {
     }
     return {ok:true}
   } catch(e) { return {error:String(e.message || e)} }
+  finally {unlock?.()}
 }

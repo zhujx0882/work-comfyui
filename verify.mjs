@@ -63,3 +63,41 @@ sample.nodes[0].inputs[0].link=null
 sample.nodes.push({...sample.nodes[0],id:195})
 assert.deepEqual(await fields(sample),[])
 console.log('PASS • diagnostics redact values, subgraph links and shared definitions protected')
+
+const sw=frame(24)
+const start={path:'workflows/A.json',isModified:false}
+const target={path:'workflows/B.json',async load(){return {activeState:{nodes:[{id:3,type:'KSampler'}]}}}}
+const store={activeWorkflow:start,persistedWorkflows:[start,target]}
+sw.a.extensionManager={workflow:store}
+let loads=0
+sw.a.loadGraphData=async()=>{loads++}
+const original=await read(sw)
+const open=()=>sw.invoke({workflow:'open',path:target.path,token:original.token,save:true})
+let finish
+target.load=()=>new Promise(r=>{finish=r})
+const pending=open()
+assert.match((await open()).error,/另一个面板/)
+assert.match((await sw.invoke(plan(original))).error,/另一个面板/)
+store.activeWorkflow={...start}
+finish({activeState:{nodes:[{id:3,type:'KSampler'}]}})
+assert.match((await pending).error,/当前工作流已变化/)
+assert.equal(loads,0)
+store.activeWorkflow=start
+target.load=async()=>({initialState:{nodes:[{id:3,type:'KSampler'}]}})
+start.isModified=true
+store.saveWorkflow=async()=>false
+assert.match((await open()).error,/未确认保存/)
+assert.equal(loads,0)
+start.isModified=false
+store.persistedWorkflows.push({...target})
+assert.match((await open()).error,/路径重复/)
+assert.equal(loads,0)
+console.log('PASS • concurrent panels, mid-load workflow swap, failed saves and duplicate paths')
+const delayed=frame(20)
+const s0=await read(delayed)
+let calls=0
+const widget=delayed.a.graph._nodes[0].widgets[0]
+widget.serializeValue=async()=>++calls===1?20:widget.value
+assert((await delayed.invoke(plan(s0))).ok)
+assert(calls>=2)
+console.log('PASS • delayed custom widget serialization settles before success')

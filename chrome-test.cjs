@@ -148,6 +148,27 @@ async function run(){
   const control=async label=>{await task.getByRole('button',{name:label}).click();await ready()}
   const checkStatus=async re=>{await control('刷新状态');assert.match(await task.innerText(),re)}
   const submit=()=>a.evaluate(()=>window.submits)
+  await a.evaluate(()=>{
+    window.app.graphToPrompt=async()=>({output:{3:{inputs:{steps:window.fixed??window.app.graph._nodes[0].widgets[0].value}}}})
+    window.fixed=21
+  })
+  await click('#read')
+  await control('核对提交图')
+  assert.match(await task.innerText(),/已核对项一致/)
+  await preview('步数=40')
+  await aRow.locator('.primary').click();await ready()
+  assert.match(await p.innerText('#notice'),/提交值不一致/)
+  assert.deepEqual(await both(),[21,32])
+  await click('#cancel')
+  await a.evaluate(()=>{window.fixed=12})
+  await control('核对提交图')
+  assert.match(await task.innerText(),/不一致 #3 steps/)
+  p.once('dialog',d=>d.accept())
+  await control('运行一次')
+  assert.match(await p.innerText('#notice'),/提交值与界面不同/)
+  assert.equal(await submit(),0)
+  await a.evaluate(()=>{window.fixed=undefined})
+  console.log('PASS • prompt preflight, silent stale widget rollback and stale submission rejection')
   assert.equal(await submit(),0)
   p.once('dialog',d=>d.dismiss())
   await control('运行一次')
@@ -270,6 +291,67 @@ async function run(){
   assert.equal(await a.evaluate(()=>JSON.parse(window.rendered).images.length),0)
   assert.equal((await state(b.frames()[1])).nodes.length,1)
   console.log('PASS • sandbox file chooser cancel, stale loader guard, drop, verified reference, list synchronization, privacy and undo')
+  await a.evaluate(()=>{
+    const make=(path,steps)=>({path,key:path.split('/').pop(),isModified:false,async load(){
+      return {activeState:{version:.4,links:[],nodes:[{id:3,type:'KSampler',pos:[1,2],inputs:[],outputs:[],widgets_values:[steps]}]}}
+    }})
+    const flows=[make('workflows/start.json',21),make('workflows/x/Flux.json',41),make('workflows/y/Flux.json',42)]
+    window.saves=0
+    const workflow={activeWorkflow:flows[0],persistedWorkflows:{value:flows},saveWorkflow:async current=>{
+      window.saves++
+      current.isModified=false
+    }}
+    window.app.extensionManager={workflow}
+    window.app.loadGraphData=async (data,clean,restore,target)=>{
+      window.app.graph.configure(data)
+      workflow.activeWorkflow=target
+    }
+  })
+  await click('#check')
+  assert.match(await p.innerText('#report'),/工作流列表/)
+  assert(!/Flux|start\.json/.test(await p.innerText('#report')))
+  await click('#read')
+  await preview('步数=33')
+  await a.evaluate(()=>{const w=window.app.extensionManager.workflow;w.activeWorkflow={...w.activeWorkflow}})
+  await aRow.locator('.primary').click();await ready()
+  assert.match(await p.innerText('#notice'),/工作流已切换/)
+  assert.deepEqual(await both(),[21,32])
+  await click('#cancel')
+  const only=p.locator('#tabs label').filter({hasText:'QA-A'}).getByRole('button',{name:'单独读取'})
+  await only.click();await ready()
+  assert.equal(await p.locator('#tabs input:checked').count(),1)
+  assert.equal(await p.locator('#tasks article').count(),1)
+  const pick=async()=>{
+    await task.locator('summary').click()
+    await control('读取列表')
+    await task.locator('input[type=search]').fill('Flux')
+    assert.equal(await task.locator('select option').count(),3)
+    assert.equal(await task.locator('select').inputValue(),'')
+    await task.locator('input[type=search]').fill('y/Flux')
+    assert.equal(await task.locator('select').inputValue(),'workflows/y/Flux.json')
+  }
+  await pick()
+  await a.evaluate(()=>{window.app.extensionManager.workflow.activeWorkflow.isModified=true})
+  p.once('dialog',d=>d.accept())
+  await control('切换到所选工作流')
+  assert.match(await p.innerText('#notice'),/未保存/)
+  assert.equal(await a.evaluate(()=>window.saves),0)
+  await click('#read')
+  await pick()
+  p.once('dialog',d=>d.dismiss())
+  await control('保存当前并切换')
+  assert.equal(await a.evaluate(()=>window.saves),0)
+  p.once('dialog',d=>d.accept())
+  await control('保存当前并切换')
+  assert.match(await p.innerText('#notice'),/已切换并核对/)
+  assert.equal(await a.evaluate(()=>window.saves),1)
+  assert.deepEqual(await both(),[42,32])
+  await preview('步数=36')
+  await a.evaluate(()=>history.pushState({},'', '/workflow/other'))
+  await click('#diff .primary')
+  assert.match(await p.innerText('#notice'),/网页已跳转/)
+  assert.deepEqual(await both(),[42,32])
+  console.log('PASS • tab isolation, same-path replacement, duplicate filenames, dirty-state guard, explicit save, verified workflow switch, SPA navigation')
   if(fixture){
     const initial=JSON.parse(fs.readFileSync(fixture,'utf8'))
     await p.setInputFiles('#file',fixture);await ready()

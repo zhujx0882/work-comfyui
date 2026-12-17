@@ -25,6 +25,9 @@ dialog{width:92%;max-width:430px;color:inherit;margin:auto}dialog::backdrop{back
 #tabs input{margin:0;width:16px;accent-color:#10684f;flex:none}
 #tabs span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #tabs button{padding:2px 6px;margin-left:auto;font-size:12px}
+#tabs button+button{margin-left:0}
+#tasks details{padding:8px;background:#f2f7f4;border-radius:8px}
+#tasks details button{max-width:100%}
 #read{width:100%;padding:7px}#diff article,#records article{padding:10px 0;border-top:1px solid var(--border);overflow-wrap:anywhere}
 article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{margin-top:6px}
 #diagnostics{border-top:1px solid var(--border);margin:10px 0}

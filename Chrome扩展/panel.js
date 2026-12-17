@@ -71,6 +71,19 @@ async function refresh(){
       await chrome.tabs.update(t.id,{active:true})
     })
     show.addEventListener('click',e=>e.preventDefault())
+    if(path.startsWith('/workflow/')){
+      const choose=button(row,'单独读取',async()=>{
+        if(plans.length&&!confirm('将关闭当前预览，仅切换到所选标签页。继续？'))return
+        const next=await probe(t)
+        for(const a of tabs)a.box.checked=a===t
+        reset()
+        targets=[next]
+        $('status').textContent=next.label+' · '+next.snap.nodes.length+' 个节点'
+        render()
+        notice('已单独读取此页，其他页面保持原状。')
+      })
+      choose.addEventListener('click',e=>e.preventDefault())
+    }
   }
   $('read').hidden=!tabs.length
   $('check').hidden=!tabs.length
@@ -93,7 +106,9 @@ async function probe(t,inspect=false){
     throw Error('没有找到 ComfyUI 画布，请确认网站权限和编辑器是否已加载。')
   }
   if(good.length>1)throw Error('同一页面检测到多个画布，无法确定目标。请单独打开工作流。')
-  return {label:t.label,tabId:t.id,doc:good[0].documentId,snap:good[0].result,embedded:good[0].frameId!==0}
+  const snap=good[0].result
+  const label=snap.capabilities?.workflows&&snap.name&&!t.label.includes(snap.name)?t.label+' · '+snap.name:t.label
+  return {label,tabId:t.id,url:t.url,doc:good[0].documentId,snap,embedded:good[0].frameId!==0}
 }
 function download(name,body,type){
   const a=document.createElement('a')
@@ -123,7 +138,7 @@ $('check').onclick=job(async()=>{
     const steps=fields.filter(f=>f.name==='steps').length
     lines.push(prefix+(embedded?'内嵌画布':'主画布')+(snap.rhEditor?' · graph-canvas':'')+' · '+snap.nodes.length+' 个节点 · '+fields.length+' 个参数 · '+prompts+' 个提示词候选 · '+steps+' 个步数字段')
     const c=snap.capabilities
-    if(c)lines.push('可用接口 '+[c.export&&'导出',c.structure&&'重载',c.run&&'排队',c.events&&'执行反馈',c.stop&&'中断'].filter(Boolean).join('、'))
+    if(c)lines.push('可用接口 '+[c.export&&'导出',c.structure&&'重载',c.workflows&&'工作流列表',c.prompt&&'提交图核对',c.run&&'排队',c.events&&'执行反馈',c.stop&&'中断'].filter(Boolean).join('、'))
     if(c)lines.push('素材字段 '+c.media+' 项 · 支持拖入的加载节点字段 '+c.drop+' 项')
     ready++
   })
@@ -138,8 +153,12 @@ async function dispatch(t,request){
   let result
   if(t.file)result=await canvas(args,t.file)
   else {
-    const [r]=await chrome.scripting.executeScript({target:{tabId:t.tabId,documentIds:[t.doc]},world:'MAIN',func:canvas,args:[args]})
+    await checkPage(t)
+    // Passing nested objects via chrome.scripting can strip nulls such as input.link.
+    const wire=args.structure?{token:args.token,structureJSON:JSON.stringify(args)}:args
+    const [r]=await chrome.scripting.executeScript({target:{tabId:t.tabId,documentIds:[t.doc]},world:'MAIN',func:canvas,args:[wire]})
     result=r?.result
+    if(result?.ok&&args.structure&&typeof result.json==='string')result.data=decode(result.json)
   }
   if(!result?.ok)throw Error(result?.error || '画布已关闭或网页已刷新，请重新读取。')
   return result
@@ -202,7 +221,12 @@ $('remember').onclick=job(async()=>{
 $('queryMemos').oninput=renderMemos
 $('backupMemos').onclick=()=>download('RunningHub-memos.json',JSON.stringify(memos,null,2),'application/json')
 loadMemos().catch(e=>notice(e.message,true))
+async function checkPage(t){
+  const live=await chrome.tabs.get(t.tabId)
+  if(live.url!==t.url||live.discarded)throw Error('网页已跳转或休眠，请刷新列表后再读取。')
+}
 async function reread(t){
+  await checkPage(t)
   const [r]=await chrome.scripting.executeScript({target:{tabId:t.tabId,documentIds:[t.doc]},world:'MAIN',func:canvas})
   if(!r?.result?.nodes)throw Error('已操作，但刷新失败，请重新读取。')
   return r.result
@@ -358,6 +382,62 @@ function render(preserve=false){
   taskRows()
   if(!preserve)mode(ai)
 }
+function workflowPicker(t,row){
+  const root=el('details','',row)
+  el('summary','切换已保存的工作流',root)
+  const content=el('div','',root)
+  async function list(sync=false){
+    const result=await dispatch(t,{workflow:'list',sync})
+    content.replaceChildren()
+    const {paths,current,modified,save}=result
+    el('p','当前 · '+(current||'未命名')+' · '+(modified===true?'有未保存修改':modified===false?'已保存':'保存状态未知'),content)
+    if(result.sync)button(content,'同步列表',()=>list(true))
+    if(!paths.length){el('p','未找到已保存的工作流，也可在上方单独读取另一个标签页。',content);return}
+    const search=el('input','',content)
+    search.type='search';search.placeholder='按名称或完整路径搜索'
+    const menu=el('select','',content)
+    const note=el('p','',content)
+    const canOpen=modified===false||(modified===true&&save)
+    if(!canOpen)el('p','请先在网页确认并保存当前画布。',content)
+    const go=button(content,modified===true&&save?'保存当前并切换':'切换到所选工作流',async()=>{
+      const path=menu.value
+      if(!path||!canOpen||paths.filter(p=>p===path).length!==1)throw Error('请选择唯一路径。')
+      if(plans.length)throw Error('切换前请先应用或关闭当前预览。')
+      if(!confirm('在「'+t.label+'」'+(modified?'保存当前工作流并':'')+'切换到 '+path+'？此页的撤销记录会清空。'))return
+      try{
+        const switched=await dispatch(t,{workflow:'open',path,save:modified===true})
+        const source=tabs.find(a=>a.id===t.tabId)
+        const next=await probe(source)
+        if(next.doc!==t.doc||next.snap.token!==switched.token)throw Error('切换后页面又有变化，请重新读取。')
+        targets=targets.map(x=>x===t?next:x)
+        history=history.filter(p=>p.t.doc!==t.doc)
+        records()
+        $('status').textContent=targets.map(x=>x.label+' · '+x.snap.nodes.length+' 个节点').join('\n')
+        render()
+        notice('已切换并核对 '+switched.count+' 个节点。')
+      }catch(e){
+        reset()
+        throw Error(e.message+' 请重新读取目标画布。')
+      }
+    })
+    const select=()=>{
+      go.disabled=!canOpen||!menu.value||menu.value===current||paths.filter(p=>p===menu.value).length!==1
+      note.textContent=menu.value||'请选择目标路径。'
+    }
+    search.oninput=()=>{
+      const query=search.value.trim().toLowerCase()
+      const items=paths.filter(p=>p!==current&&p.toLowerCase().includes(query)).sort()
+      menu.replaceChildren(new Option(items.length?'选择工作流 · '+items.length+' 项':'无匹配工作流',''))
+      for(const p of items)menu.add(new Option(p,p))
+      if(query&&items.length===1)menu.value=items[0]
+      select()
+    }
+    menu.onchange=select
+    search.oninput()
+  }
+  const read=button(root,'读取列表',()=>list())
+  root.insertBefore(read,content)
+}
 function taskRows(){
   const root=$('tasks')
   root.replaceChildren()
@@ -365,7 +445,19 @@ function taskRows(){
   for(const t of targets.filter(t=>!t.file)){
     const row=el('article','',root),c=t.snap.capabilities
     el('b',t.label,row)
+    if(c.workflows)workflowPicker(t,row)
     const feedback=el('p',c.events?'等待页面事件':'页面未开放执行反馈，运行请使用网页按钮。',row)
+    const expected=()=>JSON.stringify(t.snap.nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])]))
+    if(c.prompt){
+      const report=el('p','',row)
+      button(row,'核对提交图',async()=>{
+        report.textContent=''
+        const r=await dispatch(t,{task:'review',expected:expected()})
+        report.textContent='提交图 '+r.count+' 个节点 · 核对 '+r.compared+' 项 · 跳过 '+r.skipped+' 项 · '+
+          (!r.count?'提交图为空':r.mismatches.length?'不一致 '+r.mismatches.join('、'):r.compared?'已核对项一致':'没有可比对的参数')
+        notice('已在页面内检查，没有提交生成。')
+      })
+    }
     if(c.export)button(row,'下载画布',async()=>{
       const {data}=await dispatch(t,{structure:'read'})
       download('RunningHub-'+t.tabId+'.json',JSON.stringify(data,null,2),'application/json')
@@ -403,8 +495,7 @@ function taskRows(){
     if(c.run)run=button(row,'运行一次',async()=>{
       if(plans.some(p=>p.t===t&&p.changes.length))throw Error('当前预览尚未应用，先应用或关闭预览。')
       if(!confirm('在「'+t.label+'」提交一次生成任务？将使用 RunningHub 算力，可能产生费用。'))return
-      const expected=JSON.stringify(t.snap.nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])]))
-      show(await dispatch(t,{task:'run',expected}))
+      show(await dispatch(t,{task:'run',expected:expected()}))
     })
     if(c.stop){
       stop=button(row,'中断当前任务',async()=>{
@@ -434,7 +525,7 @@ $('read').onclick=job(async()=>{
   results.forEach((r,i)=>{
     if(r.status==='fulfilled'){
       targets.push(r.value)
-      lines.push(checked[i].label+' · '+r.value.snap.nodes.length+' 个节点')
+      lines.push(r.value.label+' · '+r.value.snap.nodes.length+' 个节点')
     }else lines.push(checked[i].label+' · '+r.reason.message)
   })
   $('status').textContent=lines.join('\n')
