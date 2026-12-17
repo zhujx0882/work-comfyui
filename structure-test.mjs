@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict'
+import {editGraph,parseOperation} from './Chrome扩展/structure.js'
+import {fileGraph} from './Chrome扩展/file.js'
+import {canvas} from './Chrome扩展/canvas.js'
+const link=(id,a,b,parentId)=>({id,origin_id:a,target_id:b,origin_slot:0,target_slot:0,type:'IMAGE',...(parentId?{parentId}:{})})
+const make=(id,input=null,outputs=[])=>({id,type:'Test',pos:[id*100,100],size:[120,100],inputs:[{name:'source image',type:'IMAGE',link:input}],outputs:[{name:'IMAGE',type:'IMAGE',links:outputs}]})
+const original={
+  version:1,state:{lastLinkId:3,lastNodeId:4},
+  nodes:[make(1,null,[1,2]),make(2,1,[3]),make(3,2),make(4,3)],
+  links:[link(1,1,2,102),link(2,1,3,101),link(3,2,4)],
+  reroutes:[{id:101,pos:[50,0],linkIds:[1,2]},{id:102,pos:[75,0],linkIds:[1],parentId:101}]
+}
+const run=(g,text,ids=['1','2','3','4'])=>editGraph(g,parseOperation(text),new Set(ids))
+const legacy={version:0.4,last_node_id:4,last_link_id:3,nodes:structuredClone(original.nodes),
+  links:original.links.map(l=>[l.id,l.origin_id,0,l.target_id,0,l.type]),extra:{reroutes:original.reroutes,linkExtensions:[{id:1,parentId:102},{id:2,parentId:101}]}}
+for(const g of [original,legacy]){
+  const before=structuredClone(g)
+  const {data,change}=run(g,'断开 #2.source image')
+  const points=data.reroutes||data.extra.reroutes
+  assert.deepEqual(points,[{id:101,pos:[50,0],linkIds:[2]}])
+  assert.match(change.value,/#102/)
+  if(g===legacy)assert.deepEqual(data.extra.linkExtensions,[{id:2,parentId:101}])
+  const connected=run(data,'连接 #1.image → #2.source image').data
+  assert.equal(connected.nodes[1].inputs[0].link,4)
+  assert.equal(connected.links.length,3)
+  const batch=run(g,'删除 #1， #2')
+  assert.equal(batch.data.nodes.length,2)
+  assert.equal(batch.data.links.length,0)
+  assert.equal((batch.data.reroutes||batch.data.extra.reroutes).length,0)
+  assert.match(batch.change.value,/3 条连线/)
+  assert.equal(batch.change.old.split('→').length-1,6)
+  assert(batch.data.nodes.every(n=>n.inputs[0].link===null))
+  assert.throws(()=>run(g,'删除 #1,#2',['1']),/范围/)
+  assert.throws(()=>run(g,'删除 #1,#1'),/重复/)
+  assert.throws(()=>run(g,'删除 #1,#2,#3,#4'),/全部/)
+  assert.throws(()=>run(g,'连接 #2.IMAGE → #1.source image'),/循环/)
+  assert.throws(()=>run(g,'连接 #1.IMAGE → #2.source image'),/已有连线/)
+  const duplicate=structuredClone(data)
+  duplicate.nodes[0].outputs.push({name:'IMAGE',type:'IMAGE',links:[]})
+  assert.throws(()=>run(duplicate,'连接 #1.IMAGE → #2.0'),/重名/)
+  assert.equal(run(duplicate,'连接 #1.1 → #2.0').data.links.length,3)
+  assert.deepEqual(g,before)
+}
+const bad=structuredClone(original)
+bad.reroutes[0].parentId=102
+assert.throws(()=>run(bad,'删除 #2'),/不一致/)
+const broken=structuredClone(original)
+broken.reroutes[0].linkIds=[]
+assert.throws(()=>run(broken,'断开 #2.0'),/不一致/)
+const floating={...original,nodes:[...original.nodes,make(5)],floatingLinks:[{origin_id:5}]}
+assert.throws(()=>run(floating,'删除 #5',['5']),/悬空/)
+assert.throws(()=>run({...original,extra:legacy.extra},'删除 #2'),/两套/)
+console.log('PASS • version 0.4/1 links, shared reroutes, named ports, batch deletion, ambiguity, scope, cycles and malformed graphs')
+
+const sub={...structuredClone(original),id:'unique',inputNode:{id:-10},outputNode:{id:-20},
+  inputs:[{name:'external',linkIds:[5]}],outputs:[{name:'out',linkIds:[6]}]}
+sub.nodes[0].inputs[0].link=5
+sub.nodes[3].outputs[0].links=[6]
+sub.links.push(link(5,-10,1),link(6,4,-20))
+sub.state.lastLinkId=6
+const root={version:.4,last_node_id:100,last_link_id:7,nodes:[{id:100,type:'unique'}],links:[],definitions:{subgraphs:[sub]}}
+const initial=structuredClone(root)
+const allowed=(await canvas({},fileGraph(root,'test'))).nodes.map(n=>n.id)
+const cut=run(root,'断开 #100:2.source image',allowed).data
+assert.deepEqual(cut.definitions.subgraphs[0].state,sub.state)
+const restored=run(cut,'连接 #100:1.IMAGE → #100:2.source image',allowed).data
+assert.equal(restored.last_link_id,8)
+assert.deepEqual(restored.definitions.subgraphs[0].state,{...sub.state,lastLinkId:8})
+assert.equal(restored.definitions.subgraphs[0].nodes[1].inputs[0].link,8)
+assert.equal(restored.definitions.subgraphs[0].links.length,5)
+assert.deepEqual(restored.definitions.subgraphs[0].inputs,sub.inputs)
+assert.deepEqual(restored.definitions.subgraphs[0].outputs,sub.outputs)
+assert.throws(()=>run(root,'断开 #100:1.0',allowed),/边界/)
+assert.throws(()=>run(root,'删除 #100:4',allowed),/边界/)
+assert.throws(()=>run(root,'连接 #100:1.0 → #100.0',allowed),/跨越/)
+assert.throws(()=>run({...root,nodes:[...root.nodes,{id:101,type:'unique'}]},'删除 #100:3',allowed),/复用/)
+assert.deepEqual(root,initial)
+console.log('PASS • unique subgraph edits, counter synchronization and shared/boundary protections')

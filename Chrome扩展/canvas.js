@@ -48,10 +48,13 @@ export async function canvas(request = {}, offline = null) {
       (typeof v === 'string' && v.length<=16000 && !/sk-[a-z0-9_-]{14,}|^data:|bearer\s+\S+|https?:\/\/\S+[?&](?:token|key|signature)=/i.test(v))
     const text = v => secret.test(String(v)) || !valueOK(String(v)) ? '…' : String(v).slice(0,160)
     const refs = new Map()
-    const selection=view.selected_nodes
-    const selected = selection instanceof Map ? [...selection.keys()].map(String)
-      : selection instanceof Set ? [...selection].map(n=>String(n?.id ?? n))
-      : Object.keys(selection || {})
+    const readSelection=()=>{
+      const selection=view.selected_nodes??view.selectedItems
+      if(selection instanceof Map)return [...selection.keys()].map(k=>String(k?.id??k))
+      if(selection instanceof Set)return [...selection].filter(n=>graph._nodes.includes(n)||typeof n!=='object').map(n=>String(n?.id??n))
+      return Object.keys(selection||{})
+    }
+    const selected=readSelection()
     const nodes = graph._nodes.map(n => {
       const id=String(n.id), fields=[], inputs=[]
       const layout=offline?n.layout:n
@@ -354,7 +357,10 @@ export async function canvas(request = {}, offline = null) {
       if(canonical(before)!==canonical(request.before))throw Error('画布有变化，已停止结构操作，请重新预览。')
       const verify=g=>canonical({
         nodes:g.nodes.map(n=>[n.id,n.type,n.mode??0,n.widgets_values??[]]).sort(),
-        links:g.links.map(l=>Array.isArray(l)?l.slice(0,5):[l.id,l.origin_id,l.origin_slot,l.target_id,l.target_slot]).sort(),
+        links:g.links.map(l=>Array.isArray(l)?l.slice(0,6):[l.id,l.origin_id,l.origin_slot,l.target_id,l.target_slot,l.type,l.parentId]).sort(),
+        routes:(g.reroutes||g.extra?.reroutes||[]).map(r=>[r.id,r.parentId,r.pos,[...r.linkIds].sort()]).sort(),
+        extensions:(g.extra?.linkExtensions||[]).map(e=>[e.id,e.parentId]).sort(),
+        subgraphs:g.definitions?.subgraphs||[],
         groups:(g.groups||[]).map(g=>g.title).sort()
       })
       const replace=async data=>{
@@ -376,12 +382,16 @@ export async function canvas(request = {}, offline = null) {
     }
     if(request.select){
       const matches=graph._nodes.filter(n=>request.select.includes(String(n.id)))
-      if(!matches.length || matches.length!==request.select.length || typeof view.selectNodes!=='function')
+      const select=view.selectItems??view.selectNodes
+      if(!matches.length || matches.length!==request.select.length || typeof select!=='function')
         throw Error('当前页面不支持定位这些节点。')
-      view.selectNodes(matches,false)
+      await select.call(view,matches,false)
+      const actual=readSelection()
+      if(fingerprint()!==token||actual.length!==matches.length||!request.select.every(id=>actual.includes(id)))
+        throw Error('页面未选中全部指定节点，请重新读取。')
       view.centerOnNode?.(matches[0])
       view.setDirty?.(true,true)
-      return {ok:true}
+      return {ok:true,selected:actual}
     }
     const seen=new Set()
     const jobs=request.changes.map(({id,name,old,value})=>{

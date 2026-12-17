@@ -33,7 +33,7 @@
 <div id="memos"></div>
 </details>
 <details id="operations"><summary>节点与连线指令</summary>
-<p>使用实际节点编号。端口从 0 开始，展开节点可以查看。结构操作每次一条。</p>
+<p>端口可用名称或从 0 开始的序号。重名时指定序号。节点编号用逗号分隔，每次预览一条操作。</p>
 <pre>#27 标题=主采样器
 #27 配色=绿
 旁路 #27
@@ -41,9 +41,11 @@
 #27 移动到 300,400
 注释 #27 调整采样参数
 分组 #16,#27 视频生成
+选中 #16,#27
 断开 #16.1
 连接 #40.0 → #16.1
-删除 #33</pre>
+连接 #1.IMAGE → #2.image
+删除 #33,#35</pre>
 </details>
 <details id="privacy" hidden><summary>查看将发给 DeepSeek 的内容</summary><pre id="data"></pre></details>
 <p id="hint"></p>

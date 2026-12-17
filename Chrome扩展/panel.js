@@ -341,7 +341,9 @@ function params(){
       if(!t.file)button(d,'定位到画布',async()=>{
         await chrome.windows.update((await chrome.tabs.get(t.tabId)).windowId,{focused:true})
         await chrome.tabs.update(t.tabId,{active:true})
-        await dispatch(t,{select:[n.id]})
+        t.snap.selected=(await dispatch(t,{select:[n.id]})).selected
+        cancel()
+        render(true)
         notice('已定位到 #'+n.id+' · '+n.title)
       })
       if(n.inputs.length)el('p','输入来自 '+n.inputs.map(i=>'#'+i.from+' → '+i.name).join('，'),d)
@@ -598,6 +600,13 @@ function build(t,plan){
   return {t,summary:String(plan.summary || ''),changes:validate(scoped(t),plan)}
 }
 async function structurePlan(t,op){
+  if(op.action==='select'){
+    const pool=scoped(t)
+    const selected=op.ids.map(id=>pool.find(n=>n.id===id))
+    if(!selected.length||selected.some(n=>!n))throw Error('有节点不在当前范围内，请核对编号。')
+    return {t,op,summary:'仅选中这些节点，不修改工作流。',changes:[{id:op.ids[0],name:'选择节点',
+      old:t.snap.selected.map(id=>'#'+id).join('、')||'无选中节点',value:selected.map(n=>'#'+n.id+' '+n.title).join('\n')}]}
+  }
   const before=t.file?t.file.data:(await dispatch(t,{structure:'read'})).data
   const {data,change}=editGraph(before,op,new Set(scoped(t).map(n=>n.id)))
   return {t,op,before:JSON.stringify(before),after:JSON.stringify(data),changes:[change],
@@ -644,6 +653,19 @@ function preview(list){
       el('b','#'+c.id+' · '+c.name,row)
       el('div','原值　'+c.old,row)
       el('div','新值　'+c.value,row)
+    }
+    if(p.op?.action==='select'){
+      button(art,'选中这些节点',async()=>{
+        const t=p.t
+        if(t.file)t.snap.selected=[...p.op.ids]
+        else t.snap.selected=(await dispatch(t,{select:p.op.ids})).selected
+        const remaining=plans.filter(x=>x!==p)
+        render()
+        if(remaining.length)preview(remaining)
+        else if(targets.length===1){$('scope').value='selected';params()}
+        notice('已选中 '+t.snap.selected.length+' 个节点。'+(targets.length===1?'操作范围已限定为选中节点。':'如需限定范围，请在各页选中后切换操作范围。'))
+      }).className='primary'
+      continue
     }
     if(p.op)button(art,'下载原始备份',()=>download('before-'+p.op.action+'.json',p.before,'application/json'))
     if(p.changes.length)button(art,p.t.file?'应用到副本':'应用到此页',()=>commit([p])).className='primary'
@@ -729,7 +751,7 @@ async function autopilot(list){
   notice('自驾完成，已回读核对 '+done.length+' 个工作流、'+done.reduce((a,p)=>a+p.changes.length,0)+' 项参数。未提交生成。')
 }
 async function commit(batch){
-  if(batch.some(p=>p.op?.action==='remove')&&!confirm('确认删除预览中的节点及关联连线？'))return
+  for(const p of batch)if(p.op?.action==='remove'&&!confirm('确认在「'+p.t.label+'」执行以下删除？\n'+p.changes[0].value))return
   const errors=[]
   for(const p of batch){
     try {

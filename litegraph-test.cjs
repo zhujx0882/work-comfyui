@@ -51,11 +51,18 @@ async function test(){
     assert.equal(snap.nodes.length,2)
     const [a,b]=snap.nodes.map(n=>n.id)
     assert.equal(snap.nodes[1].inputs[0].from,a)
+    await dispatch({select:[a,b]})
+    assert.deepEqual((await p.evaluate(canvas)).selected.sort(),[a,b].sort())
     await dispatch({select:[a]})
     assert((await p.evaluate(canvas)).selected.includes(a))
     await dispatch({changes:[{id:a,name:'steps',old:20,value:32},{id:b,name:'@模式',old:'正常',value:'旁路'}]})
     const read=async()=> (await dispatch({structure:'read'})).data
+    await p.evaluate(()=>{
+      const g=window.app.graph
+      g.createReroute([260,125],g.links.get(1))
+    })
     const initial=await read()
+    assert.equal(initial.extra.reroutes.length,1)
     assert.equal(initial.nodes.find(n=>String(n.id)===a).widgets_values[0],32)
     assert.equal(initial.nodes.find(n=>String(n.id)===b).mode,4)
     for(const cmd of ['断开 #'+b+'.0','连接 #'+a+'.0 → #'+b+'.0','注释 #'+a+' 说明','分组 #'+a+',#'+b+' 采样','删除 #'+b]){
@@ -70,6 +77,7 @@ async function test(){
     snap=await p.evaluate(canvas)
     assert.equal(snap.nodes.length,2)
     assert.equal(snap.nodes[1].inputs[0].from,a)
+    assert.deepEqual((await read()).extra.reroutes,initial.extra.reroutes)
     console.log('PASS • @comfyorg/litegraph 0.17.2 • real LGraph + LGraphCanvas, select, parameter, bypass, disconnect, connect, note, group, delete and restore')
   }finally{await browser.close()}
 }
