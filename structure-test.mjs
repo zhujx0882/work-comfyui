@@ -126,3 +126,25 @@ for(const [key,label,value] of [['mode','参考生视频','reference'],['mode','
 }
 assert.equal((await checkEnum('LoadVideo','file','','')).warnings.length,1)
 console.log('PASS • MiniMax H3 exact option mapping, wrong values, unrelated types and missing inputs')
+
+for(const [type,key,value] of [
+  ['CheckpointLoaderSimple','ckpt_name',null],['CheckpointLoaderSimple','ckpt_name','  '],
+  ['CheckpointLoaderSimple','ckpt_name','None'],['CheckpointLoaderSimple','ckpt_name',['absent',0]],
+  ['Writer','UNKNOWN','sensitive example'],['Save','UNKNOWN_1',true]
+]){
+  let calls=0
+  const n={id:99,type,inputs:[],widgets:[]}
+  const app={graph:{_nodes:[n]},queuePrompt:async()=>{calls++},api:new EventTarget(),
+    graphToPrompt:async()=>({output:{99:{class_type:type,inputs:{[key]:value}}}})}
+  const invoke=runInNewContext('('+canvas.toString()+')',{window:{app},crypto,location:{protocol:'https:',hostname:'www.runninghub.cn',pathname:'/comfyui/'},document:{querySelectorAll:()=>[]}})
+  const {nodes,token}=await invoke()
+  const expected=JSON.stringify(nodes.map(n=>[n.id,n.type,[],n.meta.map(f=>[f.name,f.value]),[]]))
+  const report=await invoke({task:'review',token,expected})
+  assert.equal(report.blockers.length,1)
+  assert(!JSON.stringify(report).includes('sensitive example'))
+  assert.match((await invoke({task:'run',token,expected})).error,/已阻止提交/)
+  assert.equal(calls,0)
+}
+assert.equal((await checkEnum('CheckpointLoaderSimple','ckpt_name','good','good')).blockers.length,0)
+assert.equal((await checkEnum('Writer','text','UNKNOWN','UNKNOWN')).blockers.length,0)
+console.log('PASS • missing checkpoints and UNKNOWN widget names block queueing without disclosing values')

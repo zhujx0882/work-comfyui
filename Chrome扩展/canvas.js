@@ -195,19 +195,89 @@ export async function canvas(request = {}, offline = null) {
         (key==='keyframe_role'&&display==='首帧优先'&&saved==='first')||
         (key==='ref_image_size'&&display==='1K 面积（约1MP）'&&saved==='1k')
     }
+    // Opt-in single-image flow. Bind the confirmation to this exact execution
+    // graph, allowing only the positive text to change during planning.
+    async function singleImage(output,byId,id){
+      const fail=()=>{throw Error('单图模式只支持标准单张文生图。请核对正向 CLIP、模型、采样器、尺寸和输出。')}
+      const unique=type=>{
+        const keys=Object.keys(output).filter(k=>output[k].class_type===type)
+        if(keys.length!==1)fail()
+        return keys[0]
+      }
+      const edge=(k,name,source,slot=0)=>{
+        const ref=output[k]?.inputs?.[name]
+        if(!Array.isArray(ref)||ref.length!==2||String(ref[0])!==source||ref[1]!==slot)fail()
+      }
+      const model=unique('CheckpointLoaderSimple'),latent=unique('EmptyLatentImage')
+      const save=unique('SaveImage'),decode=unique('VAEDecode')
+      const advanced=Object.values(output).some(n=>n.class_type==='SamplerCustomAdvanced')
+      const sampler=unique(advanced?'SamplerCustomAdvanced':'KSampler')
+      const guider=advanced?unique('CFGGuider'):sampler
+      const schedule=advanced?unique('BasicScheduler'):sampler
+      const clips=Object.keys(output).filter(k=>output[k].class_type==='CLIPTextEncode')
+      if(clips.length!==2||!clips.includes(id)||Object.keys(output).length!==(advanced?11:7))fail()
+      if(typeof output[model].inputs.ckpt_name!=='string')fail()
+      for(const k of clips)edge(k,'clip',model,1)
+      const text=output[id].inputs.text
+      if(typeof text!=='string'||byId.get(id)?.widgets?.find(w=>w.name==='text')?.value!==text)fail()
+      edge(guider,'positive',id)
+      edge(guider,'negative',clips.find(k=>k!==id))
+      edge(guider,'model',model)
+      if(advanced){
+        edge(sampler,'guider',guider)
+        edge(sampler,'sigmas',schedule)
+        edge(sampler,'sampler',unique('KSamplerSelect'))
+        edge(sampler,'noise',unique('RandomNoise'))
+        edge(schedule,'model',model)
+      }
+      edge(sampler,'latent_image',latent)
+      edge(decode,'samples',sampler)
+      edge(decode,'vae',model,2)
+      edge(save,'images',decode)
+      const {batch_size,width,height}=output[latent].inputs
+      const {steps}=output[schedule].inputs
+      if(batch_size!==1||![width,height,steps].every(x=>Number.isInteger(x)&&x>0)||
+        width>2048||height>2048||width*height>1048576||steps>40)fail()
+      const signature=Object.keys(output).sort().map(k=>{
+        const {class_type,inputs}=output[k]
+        return [k,class_type,k===id?{...inputs,text:''}:inputs]
+      })
+      const bytes=new TextEncoder().encode(JSON.stringify(signature))
+      const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].join('-')
+      if(request.task==='run'&&(hash!==request.single.hash||!text.trim()||text!==request.single.text))
+        throw Error('单图提交前工作流或提示词有变化，已阻止提交。')
+      return {hash,width,height,steps}
+    }
     async function reviewPrompt(entries){
       if(!capabilities.prompt)return null
       const built=await app.graphToPrompt()
       if(fingerprint()!==token)throw Error('构建提交图时画布已切换，请重新读取。')
       const output=built?.output
       if(!output||typeof output!=='object'||Array.isArray(output))throw Error('网页未返回有效提交图。')
-      const mismatches=[],mapped=[],warnings=[],count=Object.keys(output).length
+      const mismatches=[],mapped=[],warnings=[],blockers=[],count=Object.keys(output).length
       for(const n of graph._nodes){
         const inputs=output[String(n.id)]?.inputs
         if(n.type==='LoadVideo'&&inputs&&!inputs.file&&!inputs.video)
           warnings.push('#'+n.id+' 未发现视频文件')
         if(n.type==='MiniMaxH3Easy'&&inputs&&!inputs.h3_bundle)
           warnings.push('#'+n.id+' 未发现 H3 模型输入')
+      }
+      // Check the actual execution graph, even for widgets filtered out of the
+      // editable snapshot or inside a subgraph. Never send model names back.
+      const byId=new Map(graph._nodes.map(n=>[String(n.id),n]))
+      const placeholder=key=>/^UNKNOWN(?:_\d+)?$/i.test(key)
+      for(const [id,node] of Object.entries(output)){
+        const inputs=node?.inputs||{}
+        const label='#'+text(id)
+        const live=byId.get(id)
+        if(Object.keys(inputs).some(placeholder)||live?.widgets?.some(w=>placeholder(w?.name)))
+          blockers.push(label+' 含 UNKNOWN 占位参数，请检查缺失节点')
+        if(node?.class_type==='CheckpointLoaderSimple'){
+          const ckpt=inputs.ckpt_name
+          const linked=Array.isArray(ckpt)&&ckpt.length===2&&Object.hasOwn(output,ckpt[0])&&Number.isInteger(ckpt[1])&&ckpt[1]>=0
+          if(!linked&&(typeof ckpt!=='string'||/^(?:none|null|undefined)?$/i.test(ckpt.trim())))
+            blockers.push(label+' 未选择基础模型')
+        }
       }
       let compared=0,skipped=0
       for(const {n,field,w} of entries){
@@ -221,18 +291,22 @@ export async function canvas(request = {}, offline = null) {
         if(normalized)mapped.push('#'+n.id+' '+field.name+' → '+inputs[field.name])
         else mismatches.push('#'+n.id+' '+field.name)
       }
-      return {count,compared,skipped,mismatches,mapped,warnings}
+      const image=request.single?await singleImage(output,byId,request.single.id):null
+      return {count,compared,skipped,mismatches,mapped,warnings,blockers,image}
     }
     if(request.task==='review'||request.task==='run'){
       if(offline)throw Error('工作流文件不支持运行。')
       const current=nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])])
       if(request.expected!==JSON.stringify(current))throw Error('画布参数或连线已变化，请重新读取后再运行。')
       const report=await reviewPrompt(refs.values())
+      if(request.single&&(!report?.image||report.mismatches.length||report.blockers.length||report.warnings.length))
+        throw Error('单图检查未通过，请先核对提交图。')
       if(request.task==='review'){
         if(!report)throw Error('此页未开放提交图接口。')
         return {ok:true,...report}
       }
       if(report&&!report.count)throw Error('提交图为空，未运行。')
+      if(report?.blockers.length)throw Error('已阻止提交。'+report.blockers.slice(0,6).join('、'))
       if(report?.mismatches.length)throw Error('提交值与界面不同，未运行。请核对 '+report.mismatches.slice(0,6).join('、'))
       if(fingerprint()!==token||[...refs.values()].some(({w,field})=>w.value!==field.value))
         throw Error('运行检查期间参数有变化，未提交。请重新读取。')

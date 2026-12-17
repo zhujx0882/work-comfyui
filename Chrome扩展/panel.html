@@ -51,9 +51,13 @@
 <p id="hint"></p>
 <button class="primary" id="generate">预览修改</button>
 <details id="drive"><summary>参数自驾一次</summary>
-<p>选择允许直接改动的参数，确认后自动规划、写入并核对。只对本次指令有效。超出范围时只给预览。不会上传素材或提交生成。</p>
+<p>选择允许直接改动的参数，确认后自动规划、写入并核对。只对本次指令有效。超出范围时只给预览。默认只改参数。</p>
 <div id="allowed"></div>
 <button id="auto">本地自驾一次</button>
+<div id="singleBox" hidden>
+<p>单图模式会消耗算力。操作范围选正面 CLIP 节点，只勾选 text。仅支持单张基础文生图，最多 40 步、约 1 百万像素。</p>
+<button id="single">自驾并生成一张</button>
+</div>
 </details>
 </section>
 <section id="preview" hidden>

@@ -323,6 +323,9 @@ function mediaEditor(row,t,n,f){
 }
 function driveFields(){
   const root=$('allowed')
+  const cap=targets[0]?.snap.capabilities
+  $('singleBox').hidden=targets.length!==1||!cap?.run||!cap.events||!cap.prompt||
+    !targets[0].snap.nodes.some(n=>n.type==='CLIPTextEncode')
   root.replaceChildren()
   for(const t of targets){
     const options=scoped(t).flatMap(n=>n.fields.filter(f=>!f.media&&/^(?:steps|cfg|guidance|denoise(?:_strength)?|(?:noise_)?seed|(?:generation_)?(?:width|height)|num_frames|frame_rate|text|(?:positive_|negative_)?prompt|clip_l|t5xxl)$/i.test(f.name)).map(f=>[n,f]))
@@ -449,6 +452,52 @@ function workflowPicker(t,row){
   const read=button(root,'读取列表',()=>list())
   root.insertBefore(read,content)
 }
+// RunningHub can render taskid in the parent while the iframe resolves with
+// a boolean. A DOM observation is never an authorization to interrupt or retry.
+function readTaskCards(url){
+  if(location.href!==url||!location.pathname.startsWith('/workflow/'))return null
+  const text=document.body?.innerText||''
+  if(!text.includes('任务列表')||text.length>300000)return null
+  const ids=new Map()
+  const pattern=/\btask\s*id\s*[:：]\s*(\d{15,24})(?![\w.-])/ig
+  // Do not pass titles, prompts, URLs or other text to the side panel.
+  for(const m of text.matchAll(pattern))ids.set(m[1],'记录已出现')
+  if(ids.size>150)return null
+  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT)
+  for(let leaf=walker.nextNode();leaf;leaf=walker.nextNode()){
+    if(!/task\s*id/i.test(leaf.data))continue
+    let el=leaf.parentElement
+    for(let i=0;el&&el!==document.body&&i<7;i++,el=el.parentElement){
+      if(el.textContent.length>2500||!el.getClientRects().length)break
+      const body=el.innerText||''
+      const hits=[...body.matchAll(pattern)]
+      if(!hits.length)continue
+      if(hits.length!==1||!ids.has(hits[0][1]))break
+      const id=hits[0][1]
+      const time=body.match(/运行时长\s*[:：]\s*(\d{1,3}:\d{2}(?::\d{2})?)/)?.[1]
+      const state=/生成失败|运行失败|执行失败/.test(body)?'失败':
+        /已取消|已中断/.test(body)?'已取消或中断':
+        time&&/下载/.test(body)?'结果可下载 · '+time:
+        /生成中/.test(body)?'生成中':/排队中/.test(body)?'排队中':''
+      if(state){ids.set(id,state);break}
+    }
+  }
+  return [...ids].map(([id,phase])=>({id,phase}))
+}
+async function readTaskList(t){
+  if(!t.embedded||!new URL(t.url).pathname.startsWith('/workflow/'))return null
+  let timer
+  try{
+    const [page]=await Promise.race([
+      chrome.scripting.executeScript({target:{tabId:t.tabId,frameIds:[0]},func:readTaskCards,args:[t.url]}),
+      new Promise(resolve=>{timer=setTimeout(()=>resolve([]),1600)})
+    ])
+    return page?.documentId&&Array.isArray(page.result)?{doc:page.documentId,items:page.result}:null
+  }catch{return null}
+  finally{clearTimeout(timer)}
+}
+const expectedGraph=t=>JSON.stringify(t.snap.nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])]))
+const runners=new WeakMap()
 function taskRows(){
   const root=$('tasks')
   root.replaceChildren()
@@ -458,17 +507,17 @@ function taskRows(){
     el('b',t.label,row)
     if(c.workflows)workflowPicker(t,row)
     const feedback=el('p',c.events?'等待页面事件':'页面未开放执行反馈，运行请使用网页按钮。',row)
-    const expected=()=>JSON.stringify(t.snap.nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])]))
+    const expected=()=>expectedGraph(t)
     if(c.prompt){
       const report=el('p','',row)
       button(row,'核对提交图',async()=>{
         report.textContent=''
         const r=await dispatch(t,{task:'review',expected:expected()})
         report.textContent='提交图 '+r.count+' 个节点 · 核对 '+r.compared+' 项 · 跳过 '+r.skipped+' 项 · '+
-          (!r.count?'提交图为空':r.mismatches.length?'不一致 '+r.mismatches.join('、'):r.compared?'已核对项一致':'没有可比对的参数')
+          (!r.count?'提交图为空':r.blockers?.length?'已阻止提交 '+r.blockers.join('、'):r.mismatches.length?'不一致 '+r.mismatches.join('、'):r.compared?'已核对项一致':'没有可比对的参数')
         if(r.mapped?.length)report.textContent+=' · 已核对选项转换 '+r.mapped.join('、')
         if(r.warnings?.length)report.textContent+=' · 请检查 '+r.warnings.join('、')
-        notice('已在页面内检查，没有提交生成。')
+        notice(r.blockers?.length?'发现阻止运行的问题，请检查提交图。':'已在页面内检查，没有提交生成。',!!r.blockers?.length)
       })
     }
     if(c.export)button(row,'下载画布',async()=>{
@@ -478,6 +527,24 @@ function taskRows(){
     if(!c.events)continue
     let active,stop,run,seq=0
     const matches=el('div','',row)
+    const cards=el('div','',row)
+    let baseline=null
+    async function observe(status){
+      const prior=baseline
+      if(!prior||status.ticket!==prior.ticket||!status.waiting||status.confirmed){
+        cards.replaceChildren()
+        return
+      }
+      const list=await readTaskList(t)
+      if(prior!==baseline||status!==active||!row.isConnected)return
+      cards.replaceChildren()
+      if(!list||list.doc!==prior.doc)return
+      const fresh=list.items.filter(item=>!prior.seen.has(item.id))
+      if(!fresh.length)return
+      el('b','平台新增记录 · 待核对',cards)
+      for(const item of fresh.slice(0,6))el('p',item.id+' · '+item.phase,cards)
+      el('p','外层任务编号与画布回执可能不同。请核对网页记录，勿重复提交。',cards)
+    }
     const release=button(row,'结束跟踪',async()=>{
       const ticket=active?.ticket
       if(!ticket||!confirm('已在网页核对该任务已结束或未被接受？结束跟踪不会取消网页任务，若任务仍在运行，重新提交可能重复扣费。'))return
@@ -487,6 +554,7 @@ function taskRows(){
     const show=s=>{
       seq++
       active=s
+      if(!s.waiting||s.confirmed)cards.replaceChildren()
       feedback.textContent=s.phase+(s.confirmed?' · '+s.id:'')+(s.time?' · '+new Date(s.time).toLocaleTimeString():'')
       if(stop)stop.hidden=!s.active||!s.confirmed||s.stopping
       if(run)run.disabled=s.active||s.waiting
@@ -502,14 +570,22 @@ function taskRows(){
     }
     const update=async()=>{
       const rev=++seq,s=await dispatch(t,{task:'status'})
-      if(rev===seq&&row.isConnected)show(s)
+      if(rev===seq&&row.isConnected){show(s);await observe(s)}
     }
     button(row,'刷新状态',update)
-    if(c.run)run=button(row,'运行一次',async()=>{
+    if(c.run)runners.set(t,async single=>{
+      if(!row.isConnected)throw Error('运行面板已变化，请重新读取。')
       if(plans.some(p=>p.t===t&&p.changes.length))throw Error('当前预览尚未应用，先应用或关闭预览。')
-      if(!confirm('在「'+t.label+'」提交一次生成任务？将使用 RunningHub 算力，可能产生费用。'))return
-      show(await dispatch(t,{task:'run',expected:expected()}))
+      if(!single&&!confirm('在「'+t.label+'」提交一次生成任务？将使用 RunningHub 算力，可能产生费用。'))return
+      notice('正在请求运行，请勿重复提交。')
+      const before=await readTaskList(t)
+      const status=await dispatch(t,{task:'run',expected:expected(),...(single?{single}:{})})
+      baseline=before&&status.ticket?{doc:before.doc,ticket:status.ticket,seen:new Set(before.items.map(item=>item.id))}:null
+      show(status)
+      notice(status.confirmed?'已收到任务编号，详见运行与反馈。':'尚未确认受理，请对照网页任务列表，勿重复提交。',!status.confirmed)
+      await observe(status)
     })
+    if(c.run)run=button(row,'运行一次',()=>runners.get(t)())
     if(c.stop){
       stop=button(row,'中断当前任务',async()=>{
         const {id,ticket}=active||{}
@@ -684,7 +760,8 @@ function preview(list){
   $('preview').scrollIntoView({block:'nearest'})
   notice(count?'请核对每页的新旧值。':'没有待应用的修改，请查看说明。')
 }
-async function generate(drive=false){
+async function generate(drive=false,runImage=false){
+  let single=null
   cancel()
   const instruction=$('instruction').value
   if(!instruction.trim())throw Error('请先输入指令。')
@@ -696,7 +773,19 @@ async function generate(drive=false){
     if(!allowed.size)throw Error('请先勾选本次允许自驾的参数。')
     if(!targets.every(t=>scoped(t).some(n=>n.fields.some(f=>allowed.has(f)))))throw Error('请为每个目标至少选择一项，或重新选择页面。')
     const scope=targets.map(t=>t.label+'\n'+scoped(t).flatMap(n=>n.fields.filter(f=>allowed.has(f)).map(f=>'#'+n.id+' '+f.name)).join('、')).join('\n')
-    if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 发送 '+targets.length+' 个请求并产生 API 用量。':'')+(targets[0].file?'仅写入文件副本。':'网页可能自动保存。')+'不会提交生成。\n'+scope))return
+    let action='不会提交生成。'
+    if(runImage){
+      const t=targets[0],ns=scoped(t)
+      const field=ns[0]?.fields.find(f=>f.name==='text')
+      if(targets.length!==1||!runners.has(t)||ns.length!==1||ns[0].type!=='CLIPTextEncode'||allowed.size!==1||!allowed.has(field))
+        throw Error('请选择单个正面 CLIP 节点，且只勾选 text。')
+      const id=ns[0].id
+      const {image}=await dispatch(t,{task:'review',expected:expectedGraph(t),single:{id}})
+      if(!image?.hash)throw Error('页面不支持单图核对。')
+      single={id,hash:image.hash}
+      action='将提交一次 RunningHub 生成，消耗算力。单张 '+image.width+'×'+image.height+'，'+image.steps+' 步。不会自动重试。'
+    }
+    if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 发送 '+targets.length+' 个请求并产生 API 用量。':'')+(targets[0].file?'仅写入文件副本。':'网页可能自动保存。')+action+'\n'+scope))return
     for(const b of boxes)b.checked=false
   }
   const list=[]
@@ -717,10 +806,17 @@ async function generate(drive=false){
     notice('有页面无改动、规划失败或超出授权范围。全部停在预览，未写入。',true)
     return
   }
-  await autopilot(list)
+  if(single&&(list[0].changes.length!==1||!list[0].changes[0].value?.trim()))
+    throw Error('单图模式需要一个非空的新提示词。')
+  const written=await autopilot(list)
+  if(single&&written){
+    const {t,changes}=list[0]
+    await runners.get(t)({...single,text:changes[0].value})
+  }
 }
 $('generate').onclick=job(()=>generate())
 $('auto').onclick=job(()=>generate(true))
+$('single').onclick=job(()=>generate(true,true))
 async function autopilot(list){
   const done=[]
   try{
@@ -760,6 +856,7 @@ async function autopilot(list){
   }
   records();render(true)
   notice('自驾完成，已回读核对 '+done.length+' 个工作流、'+done.reduce((a,p)=>a+p.changes.length,0)+' 项参数。未提交生成。')
+  return true
 }
 async function commit(batch){
   for(const p of batch)if(p.op?.action==='remove'&&!confirm('确认在「'+p.t.label+'」执行以下删除？\n'+p.changes[0].value))return

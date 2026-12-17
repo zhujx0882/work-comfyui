@@ -46,7 +46,7 @@ async function run(){
       return r.fulfill({json:{choices:[{message:{content:JSON.stringify({changes:[{id:'3',name:'steps',value:24}]})}}]}})
     }
     if(u.hostname!=='www.runninghub.cn')return r.abort()
-    return r.fulfill({contentType:'text/html',body:u.pathname==='/workflow/b'?'<iframe class="comfyUI-iframe" src="/editor"></iframe>':html(u.pathname==='/workflow/a'?21:32)})
+    return r.fulfill({contentType:'text/html',body:u.pathname==='/workflow/b'?'<title>QA-B</title><iframe class="comfyUI-iframe" src="/editor"></iframe>':html(u.pathname==='/workflow/a'?21:32)})
   })
   const page=async name=>{const tab=await c.newPage();await tab.goto('https://www.runninghub.cn/workflow/'+name);return tab}
   const a=await page('a'),b=await page('b')
@@ -175,6 +175,7 @@ async function run(){
   assert.equal(await submit(),0)
   p.once('dialog',d=>d.accept())
   await control('运行一次')
+  assert.match(await p.innerText('#notice'),/已收到任务编号/)
   assert.equal(await submit(),1)
   assert.equal(await b.frames()[1].evaluate(()=>window.submits),0)
   await a.evaluate(()=>{window.emit('progress',{max:4,value:3});window.emit('execution_start',{prompt_id:'other'});window.emit('execution_success',{prompt_id:'other'})})
@@ -216,6 +217,7 @@ async function run(){
   })
   p.once('dialog',d=>d.accept())
   await control('运行一次')
+  assert.match(await p.innerText('#notice'),/尚未确认受理/)
   assert.equal(await task.getByRole('button',{name:'匹配此回执'}).count(),2)
   assert(await task.getByRole('button',{name:'中断当前任务'}).isHidden())
   assert(await task.getByRole('button',{name:'运行一次'}).isDisabled())
@@ -232,6 +234,33 @@ async function run(){
   await control('结束跟踪')
   await checkStatus(/未向页面发送中断或重试/)
   console.log('PASS • early foreign events, boolean queue receipt, manual matching, timeout guard and release')
+  // The outer task list uses long integer IDs, not iframe prompt IDs.
+  const outer=p.locator('#tasks article').filter({hasText:'QA-B'})
+  const pressOuter=async name=>{await outer.getByRole('button',{name,exact:true}).click();await ready()}
+  await b.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<aside>任务列表<div>运行时长: 00:10 taskid: 9000000000000000001 <button>下载</button></div></aside>'))
+  await b.frames()[1].evaluate(()=>{window.app.queuePrompt=async()=>{window.submits++;return true}})
+  p.once('dialog',d=>d.accept())
+  await pressOuter('运行一次')
+  await b.evaluate(()=>document.querySelector('aside').insertAdjacentHTML('afterbegin',
+    '<div id="running">Standard private-title 生成中 00:02 <span>taskid: 9000000000000000002</span></div>'))
+  await pressOuter('刷新状态')
+  assert.match(await outer.innerText(),/9000000000000000002 · 生成中/)
+  assert.doesNotMatch(await outer.innerText(),/9000000000000000001|private-title/)
+  await b.evaluate(()=>{
+    document.querySelector('#running').innerHTML='<div>Standard private-title taskid: 9000000000000000002 运行模式: Standard 运行时长: 00:14 14 天后过期</div><button>下载</button>'
+    document.querySelector('aside').insertAdjacentHTML('beforeend','<div>排队中 taskid：9000000000000000003</div>')
+  })
+  await pressOuter('刷新状态')
+  assert.match(await outer.innerText(),/9000000000000000002 · 结果可下载 · 00:14/)
+  assert.match(await outer.innerText(),/9000000000000000003 · 排队中/)
+  assert(await outer.getByRole('button',{name:'运行一次'}).isDisabled())
+  assert(await outer.getByRole('button',{name:'中断当前任务'}).isHidden())
+  assert.equal(await outer.getByRole('button',{name:'匹配此回执'}).count(),0)
+  assert.equal(await b.frames()[1].evaluate(()=>window.submits),1)
+  p.once('dialog',d=>d.accept())
+  await pressOuter('结束跟踪')
+  assert.doesNotMatch(await outer.innerText(),/9000000000000000002/)
+  console.log('PASS • parent task cards, 19-digit IDs, completion, privacy, competing jobs and no retry')
   await a.evaluate(()=>{
     const graph=window.app.graph
     const image={name:'image',type:'combo',value:'original.png',options:{values:['original.png','sample.png']}}
@@ -352,6 +381,66 @@ async function run(){
   assert.match(await p.innerText('#notice'),/网页已跳转/)
   assert.deepEqual(await both(),[42,32])
   console.log('PASS • tab isolation, same-path replacement, duplicate filenames, dirty-state guard, explicit save, verified workflow switch, SPA navigation')
+  await a.evaluate(()=>{
+    history.replaceState({},'', '/workflow/a')
+    const field={name:'text',value:'start',type:'text',callback(){if(window.mutate)window.steps=21}}
+    const node=(class_type,inputs)=>({class_type,inputs})
+    window.steps=20
+    window.batch=1
+    window.singleRuns=[]
+    window.app.graph._nodes=[{id:10,type:'CLIPTextEncode',widgets:[field]}]
+    window.app.graphToPrompt=async()=>{
+      const output={
+        1:node('CheckpointLoaderSimple',{ckpt_name:'test.safetensors'}),
+        2:node('EmptyLatentImage',{width:512,height:704,batch_size:window.batch}),
+        3:node('KSampler',{steps:window.steps,model:['1',0],positive:['10',0],negative:['11',0],latent_image:['2',0]}),
+        4:node('VAEDecode',{samples:['3',0],vae:['1',2]}),
+        5:node('SaveImage',{images:['4',0]}),
+        10:node('CLIPTextEncode',{clip:['1',1],text:field.value}),
+        11:node('CLIPTextEncode',{clip:['1',1],text:'negative'})
+      }
+      if(window.advanced){
+        output[3]=node('SamplerCustomAdvanced',{guider:['6',0],sampler:['7',0],sigmas:['8',0],noise:['9',0],latent_image:['2',0]})
+        output[6]=node('CFGGuider',{model:['1',0],positive:['10',0],negative:['11',0]})
+        output[7]=node('KSamplerSelect',{sampler_name:'euler'})
+        output[8]=node('BasicScheduler',{model:['1',0],steps:window.steps})
+        output[9]=node('RandomNoise',{noise_seed:123})
+      }
+      return {output}
+    }
+    window.app.queuePrompt=async(pos,n)=>{
+      window.singleRuns.push([field.value,pos,n])
+      return {prompt_id:'qa-single-'+window.singleRuns.length}
+    }
+  })
+  await click('#read')
+  await p.selectOption('#scope','id:10')
+  const runOne=async (value,decision='accept')=>{
+    await p.fill('#instruction','#10 text='+value)
+    if(!await p.isVisible('#allowed input'))await click('#drive summary')
+    await p.locator('#allowed input').check()
+    let msg=''
+    const onDialog=async d=>{msg=d.message();await d[decision]()}
+    p.on('dialog',onDialog)
+    try{await click('#single')}finally{p.off('dialog',onDialog)}
+    return msg
+  }
+  const runs=()=>a.evaluate(()=>window.singleRuns)
+  assert.match(await runOne('cancel','dismiss'),/512×704/)
+  await a.evaluate(()=>{window.batch=2})
+  assert.equal(await runOne('batch'),'')
+  assert.match(await p.innerText('#notice'),/标准单张/)
+  await a.evaluate(()=>{window.batch=1;window.mutate=true})
+  await runOne('graph drift')
+  assert.match(await p.innerText('#notice'),/有变化，已阻止提交/)
+  assert.deepEqual(await runs(),[])
+  await a.evaluate(()=>{window.mutate=false;window.advanced=true})
+  assert.match(await runOne('one landscape'),/提交一次 RunningHub/)
+  assert.deepEqual(await runs(),[['one landscape',0,1]])
+  assert.match(await task.innerText(),/qa-single-1/)
+  assert.equal(await runOne('duplicate'),'')
+  assert.equal((await runs()).length,1)
+  console.log('PASS • opt-in one-image mode, cancel, batch guard, graph drift, advanced sampler and duplicate prevention')
   if(fixture){
     const initial=JSON.parse(fs.readFileSync(fixture,'utf8'))
     await p.setInputFiles('#file',fixture);await ready()
