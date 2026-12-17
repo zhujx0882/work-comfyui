@@ -326,6 +326,8 @@ function driveFields(){
   const cap=targets[0]?.snap.capabilities
   $('singleBox').hidden=targets.length!==1||!cap?.run||!cap.events||!cap.prompt||
     !targets[0].snap.nodes.some(n=>n.type==='CLIPTextEncode')
+  $('quickImage').hidden=$('singleBox').hidden
+  $('identified').textContent='按实际连线定位，只检查，不花费算力。'
   root.replaceChildren()
   for(const t of targets){
     const options=scoped(t).flatMap(n=>n.fields.filter(f=>!f.media&&/^(?:steps|cfg|guidance|denoise(?:_strength)?|(?:noise_)?seed|(?:generation_)?(?:width|height)|num_frames|frame_rate|text|(?:positive_|negative_)?prompt|clip_l|t5xxl)$/i.test(f.name)).map(f=>[n,f]))
@@ -497,9 +499,26 @@ async function readTaskList(t){
   finally{clearTimeout(timer)}
 }
 const expectedGraph=t=>JSON.stringify(t.snap.nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])]))
+$('identify').onclick=job(async()=>{
+  if(targets.length!==1||targets[0].file||plans.length)throw Error('请单独读取一个在线工作流并关闭已有预览。')
+  const t=targets[0]
+  const {image,positive}=await dispatch(t,{task:'review',expected:expectedGraph(t),identify:true})
+  const node=t.snap.nodes.find(n=>n.id===positive&&n.type==='CLIPTextEncode')
+  const text=node?.fields.find(f=>f.name==='text')
+  if(!text||!image)throw Error('没有找到可编辑的正面提示词。')
+  $('scope').value='id:'+positive
+  params()
+  const box=[...$('allowed').querySelectorAll('input')].find(b=>b.field===text)
+  if(!box)throw Error('该字段不可自驾。')
+  box.checked=true
+  $('drive').open=true
+  $('identified').textContent='已选 #'+positive+' text · '+image.width+'×'+image.height+' · '+image.steps+' 步 · 单张'
+  notice('正向连接已核对。输入指令，再选择只改参数或自驾并生成一张。')
+})
 const runners=new WeakMap()
 function taskRows(){
   const root=$('tasks')
+  $('single').disabled=false
   root.replaceChildren()
   $('execution').hidden=!targets.some(t=>!t.file)
   for(const t of targets.filter(t=>!t.file)){
@@ -527,9 +546,20 @@ function taskRows(){
     if(!c.events)continue
     let active,stop,run,seq=0
     const matches=el('div','',row)
-    const cards=el('div','',row)
+    const cards=el('div','',row,'observed')
+    const savedKey='receipt:'+t.tabId
+    async function forget(ticket){
+      const stored=(await chrome.storage.session.get(savedKey))[savedKey]
+      if(stored?.ticket===ticket)await chrome.storage.session.remove(savedKey)
+    }
     let baseline=null
     async function observe(status){
+      if(status.waiting&&status.ticket&&baseline?.ticket!==status.ticket){
+        const saved=(await chrome.storage.session.get(savedKey))[savedKey]
+        if(status!==active||!row.isConnected)return
+        if(saved?.ticket===status.ticket&&saved.frame===t.doc)
+          baseline={ticket:saved.ticket,doc:saved.doc,seen:new Set(saved.seen)}
+      }
       const prior=baseline
       if(!prior||status.ticket!==prior.ticket||!status.waiting||status.confirmed){
         cards.replaceChildren()
@@ -538,7 +568,10 @@ function taskRows(){
       const list=await readTaskList(t)
       if(prior!==baseline||status!==active||!row.isConnected)return
       cards.replaceChildren()
-      if(!list||list.doc!==prior.doc)return
+      if(!list||list.doc!==prior.doc){
+        el('p','暂时读不到原页面任务列表，请核对平台记录。',cards)
+        return
+      }
       const fresh=list.items.filter(item=>!prior.seen.has(item.id))
       if(!fresh.length)return
       el('b','平台新增记录 · 待核对',cards)
@@ -549,6 +582,8 @@ function taskRows(){
       const ticket=active?.ticket
       if(!ticket||!confirm('已在网页核对该任务已结束或未被接受？结束跟踪不会取消网页任务，若任务仍在运行，重新提交可能重复扣费。'))return
       show(await dispatch(t,{task:'release',ticket}))
+      await forget(ticket).catch(()=>{})
+      notice('已结束本次跟踪，没有发送新的运行请求。')
     })
     release.hidden=true
     const show=s=>{
@@ -558,6 +593,7 @@ function taskRows(){
       feedback.textContent=s.phase+(s.confirmed?' · '+s.id:'')+(s.time?' · '+new Date(s.time).toLocaleTimeString():'')
       if(stop)stop.hidden=!s.active||!s.confirmed||s.stopping
       if(run)run.disabled=s.active||s.waiting
+      if(targets.length===1&&row.isConnected)$('single').disabled=Boolean(s.active||s.waiting)
       release.hidden=s.sending||!(s.waiting||s.active)
       matches.replaceChildren()
       for(const item of s.candidates||[]){
@@ -582,6 +618,10 @@ function taskRows(){
       const status=await dispatch(t,{task:'run',expected:expected(),...(single?{single}:{})})
       baseline=before&&status.ticket?{doc:before.doc,ticket:status.ticket,seen:new Set(before.items.map(item=>item.id))}:null
       show(status)
+      if(baseline&&status.waiting){
+        const {ticket,doc,seen}=baseline
+        await chrome.storage.session.set({[savedKey]:{ticket,doc,frame:t.doc,seen:[...seen]}}).catch(()=>{})
+      }
       notice(status.confirmed?'已收到任务编号，详见运行与反馈。':'尚未确认受理，请对照网页任务列表，勿重复提交。',!status.confirmed)
       await observe(status)
     })

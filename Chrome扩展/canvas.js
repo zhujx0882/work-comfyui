@@ -291,15 +291,22 @@ export async function canvas(request = {}, offline = null) {
         if(normalized)mapped.push('#'+n.id+' '+field.name+' → '+inputs[field.name])
         else mismatches.push('#'+n.id+' '+field.name)
       }
-      const image=request.single?await singleImage(output,byId,request.single.id):null
-      return {count,compared,skipped,mismatches,mapped,warnings,blockers,image}
+      let positive=null
+      if(request.identify&&request.task==='review'){
+        const guides=Object.values(output).filter(n=>['CFGGuider','KSampler'].includes(n?.class_type))
+        const source=guides[0]?.inputs?.positive
+        if(guides.length!==1||!Array.isArray(source)||source[1]!==0)throw Error('找不到唯一的正向连接，请手动检查提交图。')
+        positive=String(source[0])
+      }
+      const image=positive||request.single?await singleImage(output,byId,positive||request.single.id):null
+      return {count,compared,skipped,mismatches,mapped,warnings,blockers,image,positive}
     }
     if(request.task==='review'||request.task==='run'){
       if(offline)throw Error('工作流文件不支持运行。')
       const current=nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])])
       if(request.expected!==JSON.stringify(current))throw Error('画布参数或连线已变化，请重新读取后再运行。')
       const report=await reviewPrompt(refs.values())
-      if(request.single&&(!report?.image||report.mismatches.length||report.blockers.length||report.warnings.length))
+      if((request.single||request.identify)&&(!report?.image||report.mismatches.length||report.blockers.length||report.warnings.length))
         throw Error('单图检查未通过，请先核对提交图。')
       if(request.task==='review'){
         if(!report)throw Error('此页未开放提交图接口。')

@@ -246,6 +246,10 @@ async function run(){
   await pressOuter('刷新状态')
   assert.match(await outer.innerText(),/9000000000000000002 · 生成中/)
   assert.doesNotMatch(await outer.innerText(),/9000000000000000001|private-title/)
+  await click('#read')
+  await pressOuter('刷新状态')
+  assert.match(await outer.innerText(),/9000000000000000002 · 生成中/)
+  assert.doesNotMatch(await outer.innerText(),/9000000000000000001|private-title/)
   await b.evaluate(()=>{
     document.querySelector('#running').innerHTML='<div>Standard private-title taskid: 9000000000000000002 运行模式: Standard 运行时长: 00:14 14 天后过期</div><button>下载</button>'
     document.querySelector('aside').insertAdjacentHTML('beforeend','<div>排队中 taskid：9000000000000000003</div>')
@@ -414,7 +418,11 @@ async function run(){
     }
   })
   await click('#read')
-  await p.selectOption('#scope','id:10')
+  await click('#identify')
+  assert.equal(await p.inputValue('#scope'),'id:10',await p.innerText('#notice'))
+  assert.match(await p.innerText('#identified'),/512×704/)
+  assert.equal(await p.locator('#allowed input:checked').count(),1)
+  assert.deepEqual(await a.evaluate(()=>window.singleRuns),[])
   const runOne=async (value,decision='accept')=>{
     await p.fill('#instruction','#10 text='+value)
     if(!await p.isVisible('#allowed input'))await click('#drive summary')
@@ -438,7 +446,8 @@ async function run(){
   assert.match(await runOne('one landscape'),/提交一次 RunningHub/)
   assert.deepEqual(await runs(),[['one landscape',0,1]])
   assert.match(await task.innerText(),/qa-single-1/)
-  assert.equal(await runOne('duplicate'),'')
+  assert(await p.isDisabled('#single'))
+  assert.match(await task.innerText(),/qa-single-1/)
   assert.equal((await runs()).length,1)
   console.log('PASS • opt-in one-image mode, cancel, batch guard, graph drift, advanced sampler and duplicate prevention')
   if(fixture){

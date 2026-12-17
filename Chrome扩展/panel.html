@@ -20,6 +20,10 @@
 <div class="line"><button id="import">导入 JSON</button><button id="export" hidden>下载副本</button><button id="demo">试用示例</button><input type="file" accept=".json" id="file" hidden></div>
 </section>
 <section id="editor" hidden>
+<div id="quickImage" hidden>
+<button id="identify">识别单图正面提示词</button>
+<p id="identified">按实际连线定位，只检查，不花费算力。</p>
+</div>
 <label for="scope">操作范围</label><select id="scope"></select>
 <details id="fields"><summary>查看与编辑参数</summary><div id="params"></div></details>
 <div class="switch"><button id="local" aria-pressed="true">本地指令</button><button id="ai" aria-pressed="false">DeepSeek 智驾</button></div>

@@ -45,3 +45,10 @@ article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{
 #allowed label{display:block;padding:4px;overflow-wrap:anywhere;font-weight:500}
 #allowed input{width:auto;accent-color:var(--green);margin-right:6px}
 #auto{width:100%;background:#e4f3ee;border-color:#90bcae}
+
+#quickImage,#singleBox{border-radius:10px;padding:11px;background:#eef7f3;margin:8px 0}
+#identify,#single{width:100%}
+#identified{margin:7px 0 0;font-size:12px}
+#single{background:var(--green);color:white}
+#single:disabled{opacity:.55;cursor:not-allowed}
+#tasks .observed:not(:empty){border-left:3px solid var(--green);padding:8px;background:#eef7f3}
