@@ -2,11 +2,11 @@
 
 接手开发请先看 [开发任务](开发任务.md)。文档包含 Windows 环境准备、17 条原版命令对照、待办优先级与验收步骤。
 
-在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.9.7。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.9.8。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
 
 新版可根据连线识别正面提示词，在标准单图工作流中只授权这个字段，确认一次后完成写入、回读与单次生成。使用前请阅读[单图操作与算力说明](使用说明.md#自驾并生成一张)。真实环境的验收范围见[验证记录](验证记录.md)。
 
-v0.9.7 支持手动刷新 DeepSeek 模型列表，选择后点保存。智驾界面显示当前模型 ID，单击即可更换。详见[模型和经验库](使用说明.md#模型和经验库)。获取本机最新版本请使用下方离线开发包，在线分支可能落后。
+v0.9.8 将指令框和发送按钮固定在侧栏底部。DeepSeek 智驾可选文件、拖入图片或粘贴截图。附件仅供当前指令参考。详见[输入框与附件](使用说明.md#输入框与附件)。获取本机最新版本请使用下方离线开发包，在线分支可能落后。
 
 ## 在 Windows 第二台电脑继续开发
 
@@ -21,17 +21,17 @@ node structure-test.mjs
 
 需要离线交接时可用以下步骤。
 
-1. 将 `RunningHub-Copilot-0.9.7.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
+1. 将 `RunningHub-Copilot-0.9.8.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
 
 ```powershell
-git clone -b main .\RunningHub-Copilot-0.9.7.bundle RunningHub-Copilot
+git clone -b main .\RunningHub-Copilot-0.9.8.bundle RunningHub-Copilot
 Set-Location .\RunningHub-Copilot
 git status
 git tag --list
 git switch -c windows-dev
 ```
 
-2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.9.7。
+2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.9.8。
 3. 在 Windows Chrome 里单独登录 RunningHub，打开两个工作流，勾选后点「只读检查」。先核对报告，勿直接用生产工作流做写入、上传、扣费测试。
 4. 如需 AI，请用新建的 DeepSeek 密钥在扩展内连接。浏览器会话、账号、密钥、私有工作流和本机经验不随 Git 传输。
 5. 首次提交前按需要用 `git config user.name` 和 `git config user.email` 设置本仓库的作者信息。检查 `git status` 与 `git diff` 后再提交。示例只暂存插件源码。
@@ -73,6 +73,7 @@ npm.cmd run test:all
 | Chrome扩展/manifest.json、worker.js | 访问域名、权限、侧栏入口 |
 | Chrome扩展/panel.html、panel.css、panel.js | 多页选择、预览、自驾、经验库、撤销和任务回执 |
 | Chrome扩展/canvas.js | 网页内执行的独立函数，读取和校验目标画布、处理写入和执行事件 |
+| Chrome扩展/attachments.js | 本地校验附件、转码图片及准备参考内容 |
 | Chrome扩展/plan.js | 本地指令与 DeepSeek 规划、字段和范围校验 |
 | Chrome扩展/file.js、structure.js、media.js | 文件适配、结构操作和素材引用 |
 | verify.mjs、verify-exports.mjs | 基础测试与普通 JSON / API JSON 参数比对 |

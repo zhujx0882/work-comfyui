@@ -6,6 +6,7 @@
 <link rel="stylesheet" href="panel.css">
 <header><img src="icon48.png" alt="" width="36" height="36"><div><h1>工作流智驾</h1><small>RUNNINGHUB  ·  <span id="version"></span></small></div><button id="setup">连接设置</button></header>
 <main>
+<div id="workspace">
 <section class="source">
 <div class="line"><strong id="title">工作流标签页</strong><button id="refresh">刷新列表</button></div>
 <div id="tabs"></div>
@@ -26,9 +27,6 @@
 </div>
 <label for="scope">操作范围</label><select id="scope"></select>
 <details id="fields"><summary>查看与编辑参数</summary><div id="params"></div></details>
-<div class="switch"><button id="local" aria-pressed="true">本地指令</button><button id="ai" aria-pressed="false">DeepSeek 智驾</button></div>
-<button id="currentModel" hidden></button>
-<textarea id="instruction" rows="4" maxlength="8000" placeholder="把步数改为 28&#10;或输入 #3 cfg=6.5"></textarea>
 <div class="line" id="chips"></div>
 <details id="library"><summary>经验库与常用指令</summary>
 <p>保存在本机。选择「填入」后可修改。选作参考的内容会随每次 AI 指令发送，直到取消参考或关闭侧栏。</p>
@@ -54,7 +52,6 @@
 </details>
 <details id="privacy" hidden><summary>查看将发给 DeepSeek 的内容</summary><pre id="data"></pre></details>
 <p id="hint"></p>
-<button class="primary" id="generate">预览修改</button>
 <details id="drive"><summary>参数自驾一次</summary>
 <p>选择允许直接改动的参数，确认后自动规划、写入并核对。只对本次指令有效。超出范围时只给预览。默认只改参数。</p>
 <div id="allowed"></div>
@@ -73,8 +70,28 @@
 <section id="execution" hidden><h2>运行与反馈</h2>
 <p>只跟踪本面板提交的任务。无编号时需对照网页匹配回执。提交将使用 RunningHub 算力，每次只发送一个任务。</p>
 <div id="tasks"></div></section>
+</div>
+<div id="composer" hidden>
+<div class="switch"><button id="local" aria-pressed="true">本地指令</button><button id="ai" aria-pressed="false">DeepSeek 智驾</button></div>
+<button id="currentModel" hidden></button>
+<div id="attachments" hidden>
+<div class="line"><span id="attachmentHint" role="status"></span><button id="clearAttachments">清空</button></div>
+<div id="attachmentList"></div>
+</div>
+<textarea id="instruction" rows="6" maxlength="8000" aria-label="智驾指令" placeholder="把步数改为 28&#10;或输入 #3 cfg=6.5"></textarea>
+<div class="line sendBar">
+<button id="attach" hidden title="添加文件、拖入图片或粘贴截图">＋ 添加附件</button>
+<input id="attachmentFiles" hidden type="file" multiple accept=".png,.jpg,.jpeg,.webp,.txt,.md,.json,.csv,.log">
+<button class="primary" id="generate">预览修改</button>
+</div>
+</div>
 </main>
 <footer><div id="notice" role="status">读取后可预览修改，不会自动提交生成任务。</div></footer>
+<dialog id="attachmentPreview" aria-labelledby="attachmentTitle">
+<h2 id="attachmentTitle"></h2>
+<div id="attachmentBody"></div>
+<div class="line"><button id="removeAttachment">移除此附件</button><button id="closeAttachment" class="primary">返回</button></div>
+</dialog>
 <dialog id="settings">
 <h2>连接 DeepSeek</h2>
 <p>密钥仅保留在本次 Chrome 会话。发送指令或确认 AI 自驾可能产生 API 费用。</p>

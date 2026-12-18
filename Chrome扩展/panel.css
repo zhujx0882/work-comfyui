@@ -1,8 +1,15 @@
 *{box-sizing:border-box}
 :root{font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#173933;background:#f3f6f4;--green:#10684f;--border:#dae4de}
-body{margin:0}header,.line,footer,.switch{display:flex;align-items:center;gap:8px}
+body{margin:0;display:flex;flex-direction:column;height:100dvh;overflow:hidden}header,.line,footer,.switch{display:flex;align-items:center;gap:8px}
 header{padding:18px 15px 12px}header button{margin-left:auto}h1,h2,p{margin:0}h1{font-size:17px;line-height:1.25}small{font-size:9px;letter-spacing:1.2px;color:#59716a}h2{font-size:16px}
-main{padding:0 12px 14px}section,dialog{background:white;border-radius:16px;border:1px solid var(--border);padding:14px;margin-bottom:10px;box-shadow:0 3px 12px #17393305}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+#workspace{flex:1;min-height:0;overflow:auto;padding:0 12px 4px;overscroll-behavior:contain}
+#composer{flex:none;background:white;border-top:1px solid var(--border);padding:8px 12px;box-shadow:0 -3px 14px #17393308}
+#composer .switch{margin:0}
+#composer .sendBar{margin-top:7px;flex-wrap:nowrap}
+#composer #generate{width:auto;min-width:0;padding:9px 4px}
+#instruction{font-size:15px;height:clamp(94px,20dvh,164px);min-height:min(86px,18dvh);max-height:32dvh;resize:vertical;padding:10px;line-height:1.5}
+section,dialog{background:white;border-radius:16px;border:1px solid var(--border);padding:14px;margin-bottom:10px;box-shadow:0 3px 12px #17393305}
 p,footer{color:#58716b;font-size:12px;overflow-wrap:anywhere}p{margin:9px 0}button,input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #cedcd5;border-radius:9px;padding:8px;max-width:100%}
 button{cursor:pointer;flex:none;font-size:13px;font-weight:550;padding:7px 10px}
 button:hover{background:#eff6f3;border-color:#72a99c}button:disabled{opacity:.5;cursor:wait}
@@ -17,7 +24,7 @@ details{margin:11px 0}input,select,textarea,#generate{width:100%}select,input,te
 #params button{margin-top:6px}.change div,pre,#summary{white-space:pre-wrap;overflow-wrap:anywhere}
 .change div{padding:7px;border-radius:7px;margin-top:5px;max-height:210px;overflow:auto;background:#fff2ef;color:#903822}
 .change div:last-child{background:#e5f7ed;color:#146046}pre{max-height:230px;overflow:auto;font-size:12px}
-footer{position:sticky;bottom:0;background:#fff;padding:12px 15px;border-top:1px solid var(--border);justify-content:space-between}#notice.error{color:#ad3724}
+footer{flex:none;height:48px;background:#fff;padding:5px 14px;border-top:1px solid var(--border)}#notice{max-height:100%;overflow:auto;width:100%;white-space:pre-wrap}#notice.error{color:#ad3724}
 dialog{width:92%;max-width:430px;color:inherit;margin:auto}dialog::backdrop{background:#102a2666}dialog label{display:block;margin-top:12px}
 [hidden]{display:none!important}
 #tabs{margin:8px 0;max-height:200px;overflow:auto}
@@ -53,8 +60,34 @@ article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{
 #single:disabled{opacity:.55;cursor:not-allowed}
 #tasks .observed:not(:empty){border-left:3px solid var(--green);padding:8px;background:#eef7f3}
 
-#currentModel{width:100%;color:var(--green);text-align:left;overflow-wrap:anywhere;background:#f5faf7;margin-bottom:6px}
+#currentModel{width:100%;color:var(--green);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:0;font-size:12px;padding:4px 6px;margin-top:3px}
 #settings label[for=model]{margin:0;flex:1}
 #modelState{color:var(--green)}
 #modelState.error{color:#a22e22}
 #settings .line{flex-wrap:wrap}
+
+#attachments{padding:2px 0 3px}
+#attachmentHint{flex:1;color:var(--green);font-size:12px}
+#attach,#clearAttachments,#attachmentList button{color:var(--green);font-size:12px}
+#clearAttachments{border:0;padding:3px 6px}
+#attachmentList{display:flex;gap:6px;overflow-x:auto;overscroll-behavior:contain;padding:3px 1px}
+#attachmentList button{padding:4px;display:flex;align-items:center;gap:6px;max-width:48%;background:#f5faf7}
+#attachmentList img,#attachmentList b{width:32px;height:32px;object-fit:contain;border-radius:5px}
+#attachmentList b{font-size:10px;background:#e2f2ea;line-height:32px}
+#attachmentList span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:3px}
+#attachmentTitle{overflow-wrap:anywhere}
+#attachmentBody img{display:block;max-width:100%;max-height:60dvh;object-fit:contain;margin:12px auto}
+#attachmentBody pre{max-height:55dvh}
+#attachmentHint.error{color:#a22e22}
+#composer.dragging{outline:2px dashed var(--green);outline-offset:3px;border-radius:9px}
+@media(max-height:600px){
+  header{padding:6px 12px}
+  #composer{padding:5px 10px}
+  #composer .switch button{padding:3px}
+  footer{height:32px}
+  #instruction{height:18dvh;max-height:23dvh}
+}
+@media(max-height:445px){
+  #composer{max-height:60dvh;overflow:auto}
+  header img,header small{display:none}
+}

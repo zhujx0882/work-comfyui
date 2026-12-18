@@ -14,7 +14,7 @@ out.mkdir(exist_ok=True, parents=True)
 archive = out/f'RunningHub-Copilot-{version}.zip'
 files = [ext/name for name in (
     'manifest.json','canvas.js','file.js','media.js','panel.css','panel.html',
-    'panel.js','plan.js','structure.js','worker.js','icon16.png','icon32.png',
+    'panel.js','attachments.js','plan.js','structure.js','worker.js','icon16.png','icon32.png',
     'icon48.png','icon128.png')] + [root/'使用说明.md']
 content = {p.name:p.read_bytes() for p in files}
 for name,data in content.items():

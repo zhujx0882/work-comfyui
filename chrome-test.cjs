@@ -38,7 +38,7 @@ async function run(){
   const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker',{timeout:12000})
   const id=new URL(worker.url()).hostname
   let mockedAI=0
-  const requested=[],lookups=[]
+  const requested=[],lookups=[],bodies=[]
   let catalog={json:{data:[
     {id:'deepseek-flash',name:'DeepSeek-V4.1-Flash'},
     {id:'deepseek-future',name:'New Model',input_modalities:['text'],output_modalities:['text']},
@@ -55,7 +55,9 @@ async function run(){
         if(catalog==='pending')return
         return r.fulfill(catalog)
       }
-      requested.push(r.request().postDataJSON().model)
+      const body=r.request().postDataJSON()
+      bodies.push(body)
+      requested.push(body.model)
       mockedAI++
       return r.fulfill({json:{choices:[{message:{content:JSON.stringify({changes:[{id:'3',name:'steps',value:24}]})}}]}})
     }
@@ -182,7 +184,85 @@ async function run(){
   assert.deepEqual(requested,['deepseek-future','deepseek-future'])
   assert.deepEqual(await both(),[24,24])
   await undo();await undo()
+  const selectFiles=async files=>{await p.setInputFiles('#attachmentFiles',files);await ready()}
+  const note={name:'画面要求.md',mimeType:'text/markdown',buffer:Buffer.from('水彩画参考')}
+  const pixels=fs.readFileSync(path.join(ext,'icon48.png'))
+  const pic={name:'参考图.png',mimeType:'image/png',buffer:Buffer.concat([pixels,Buffer.from('private metadata')])}
+  await selectFiles([{...note,buffer:Buffer.from('api_key=private-value')}])
+  assert.match(await p.innerText('#notice'),/疑似包含凭据/)
+  await selectFiles([{...pic,buffer:Buffer.from('bad')}])
+  assert.match(await p.innerText('#notice'),/图片内容/)
+  await selectFiles(Array(5).fill(note))
+  assert.match(await p.innerText('#notice'),/最多添加/)
+  assert(await p.isHidden('#attachments'))
+  await selectFiles([note,pic])
+  assert.equal(await p.locator('#attachmentList button').count(),2)
+  assert.match(await p.textContent('#data'),/水彩画参考/)
+  assert.doesNotMatch(await p.textContent('#data'),/画面要求|参考图.png|base64/)
+  await click('#generate')
+  assert.match(await p.innerText('#notice'),/支持图片/)
+  assert.equal(mockedAI,2)
+  await click('#currentModel')
+  await p.selectOption('#model','deepseek-flash')
+  await click('#save')
+  await p.fill('#instruction','参考图片和文档调整这个工作流')
+  for(const [width,height] of [[320,550],[360,780],[450,950]]){
+    await p.setViewportSize({width,height})
+    const measure=async end=>p.evaluate(end=>{
+      const area=document.querySelector('#workspace')
+      area.scrollTop=end?area.scrollHeight:0
+      const box=id=>document.getElementById(id).getBoundingClientRect()
+      return [box('instruction').top,box('instruction').height,box('generate').bottom,
+        area.scrollTop,area.clientHeight,document.documentElement.scrollWidth]
+    },end)
+    const top=await measure(false),bottom=await measure(true)
+    assert.deepEqual(top.slice(0,3),bottom.slice(0,3))
+    assert(top[0]>0&&top[1]>=(height>600?136:90)&&top[2]<=height&&top[4]>=90&&top[5]<=width,JSON.stringify(top))
+    assert(bottom[3]>0)
+    if(process.env.PANEL_SHOT)await p.screenshot({path:process.env.PANEL_SHOT+'-'+width+'.png'})
+  }
+  await p.setViewportSize({width:360,height:780})
+  p.once('dialog',d=>d.dismiss())
+  await click('#generate')
+  assert.equal(mockedAI,2)
+  assert(await p.isVisible('#attachments'))
+  p.once('dialog',d=>d.accept())
+  await click('#generate')
+  assert.equal(mockedAI,4)
+  assert(await p.isHidden('#attachments'))
+  assert.doesNotMatch(await p.textContent('#data'),/水彩画参考/)
+  for(const b of bodies.slice(2)){
+    assert.equal(b.model,'deepseek-flash')
+    const [label,img]=b.messages.at(-1).content
+    assert.equal(JSON.parse(label.text).attachments[0].text,'水彩画参考')
+    assert.doesNotMatch(label.text,/画面要求|参考图.png/)
+    assert.equal(img.type,'image_url')
+    assert.match(img.image_url.url,/^data:image\/jpeg;base64,/)
+    assert(!Buffer.from(img.image_url.url.split(',')[1],'base64').includes('private metadata'))
+  }
+  assert.doesNotMatch(await p.evaluate(async()=>JSON.stringify([await chrome.storage.local.get(),await chrome.storage.session.get()])),/水彩画参考|参考图.png|base64,/)
+  await click('#cancel')
+  await p.evaluate(encoded=>{
+    const dt=new DataTransfer()
+    dt.items.add(new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],'paste.png',{type:'image/png'}))
+    document.querySelector('#instruction').dispatchEvent(new ClipboardEvent('paste',{clipboardData:dt,bubbles:true,cancelable:true}))
+  },pixels.toString('base64'))
+  await ready()
+  assert.equal(await p.locator('#attachmentList button').count(),1)
+  await p.evaluate(()=>{
+    const dt=new DataTransfer()
+    dt.items.add(new File(['{}'],'dropped.json',{type:'application/json'}))
+    document.querySelector('#composer').dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}))
+  })
+  await ready()
+  assert.equal(await p.locator('#attachmentList button').count(),2)
+  await click('#attachmentList button')
+  assert(await p.isVisible('#attachmentBody img'))
+  await click('#removeAttachment')
+  assert.equal(await p.locator('#attachmentList button').count(),1)
   await click('#local')
+  assert.equal(await p.locator('#attachmentList button').count(),0)
+  console.log('PASS • fixed composer at three sizes, paste, drop, image + text payloads, consent and attachment cleanup')
   assert.deepEqual(await both(),[21,32])
   console.log('PASS • one-shot local + mocked AI driving, authorization guard, readback, second-page failure rolls back first')
   await preview('把步数改为 28')
@@ -582,7 +662,7 @@ async function run(){
       console.log('PASS • '+(idx===3?'Flux':'SeedVR2')+' offline parameter + media edit, export and full undo')
     }
   }
-  assert.equal(mockedAI,2)
+  assert.equal(mockedAI,4)
   await click('#setup')
   await click('#clear')
   assert.deepEqual(await p.evaluate(()=>chrome.storage.session.get(['model','key','modelList'])),{})

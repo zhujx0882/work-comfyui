@@ -1,5 +1,6 @@
+import {addFiles,attachedData} from './attachments.js'
 import {canvas} from './canvas.js'
-import {localPlan,validate,payload,ask,fieldsFor,defaultModel,builtins,listModels} from './plan.js'
+import {localPlan,validate,payload,ask,fieldsFor,defaultModel,builtins,listModels,supportsImages} from './plan.js'
 import {fileGraph} from './file.js'
 import {editGraph,parseOperation} from './structure.js'
 import {mediaTypes,collectMedia,mediaValue,parseMedia,validName} from './media.js'
@@ -46,7 +47,8 @@ function reset(){
   $('execution').hidden=true
   $('tasks').replaceChildren()
   targets=[]
-  $('editor').hidden=$('export').hidden=true
+  $('composer').hidden=$('editor').hidden=$('export').hidden=true
+  setFiles([])
   $('data').textContent=''
   $('params').replaceChildren()
   $('status').textContent='请勾选目标页面，再读取画布。'
@@ -187,8 +189,85 @@ function scoped(t){
 let memos=[]
 const pinned=new Set()
 const references=()=>memos.filter(m=>pinned.has(m.id)).map(({title,body})=>({title,body}))
+let attachments=[]
+function previewFile(item){
+  $('attachmentTitle').textContent=item.name
+  const body=$('attachmentBody')
+  body.replaceChildren()
+  if(item.url){
+    el('img','',body).src=item.url
+    el('p',item.width+' × '+item.height+' · JPEG',body)
+  }else el('pre',item.text,body)
+  $('removeAttachment').onclick=()=>{
+    $('attachmentPreview').close()
+    cancel()
+    setFiles(attachments.filter(a=>a!==item))
+  }
+  $('attachmentPreview').showModal()
+}
+$('closeAttachment').onclick=()=>$('attachmentPreview').close()
+$('attachmentPreview').onclose=()=>{
+  $('attachmentBody').replaceChildren()
+  $('attachmentTitle').textContent=''
+  $('removeAttachment').onclick=null
+}
+function setFiles(items){
+  attachments=items
+  $('attachments').hidden=!items.length
+  $('attachmentList').replaceChildren()
+  for(const item of items){
+    const card=button($('attachmentList'),'',()=>previewFile(item))
+    card.title=item.name+' · 预览或移除'
+    if(item.url)el('img','',card).src=item.url
+    else el('b',item.format.toUpperCase(),card)
+    el('span',item.name,card)
+  }
+  $('attachmentList').scrollLeft=0
+  updateData()
+}
+const addToPrompt=files=>job(async()=>{
+  if(!ai||$('composer').hidden)return
+  notice('正在本机读取附件…')
+  const items=await addFiles(attachments,files)
+  cancel()
+  setFiles(items)
+  notice('已添加到本次指令。点击文件名检查内容，确认后再发送。')
+})()
+$('attach').onclick=()=>$('attachmentFiles').click()
+$('attachmentFiles').onchange=()=>{
+  const files=Array.from($('attachmentFiles').files)
+  $('attachmentFiles').value=''
+  if(files.length)addToPrompt(files)
+}
+$('clearAttachments').onclick=()=>{cancel();setFiles([])}
+$('instruction').onpaste=e=>{
+  const files=Array.from(e.clipboardData?.files||[])
+  if(!ai||!files.length)return
+  e.preventDefault()
+  addToPrompt(files)
+}
+$('composer').ondragover=e=>{
+  if(!e.dataTransfer.types.includes('Files'))return
+  e.preventDefault()
+  e.dataTransfer.dropEffect=ai?'copy':'none'
+  if(ai)$('composer').classList.add('dragging')
+}
+$('composer').ondragleave=e=>{
+  if(!$('composer').contains(e.relatedTarget))$('composer').classList.remove('dragging')
+}
+$('composer').ondrop=e=>{
+  $('composer').classList.remove('dragging')
+  if(!e.dataTransfer.types.includes('Files'))return
+  e.preventDefault()
+  if(ai)addToPrompt(Array.from(e.dataTransfer.files))
+  else notice('请切换至 DeepSeek 智驾后添加附件。',true)
+}
 function updateData(){
-  $('data').textContent=ai?targets.map(t=>t.label+'\n'+payload(scoped(t),$('instruction').value,references())).join('\n\n'):''
+  const incompatible=attachments.some(a=>a.url)&&!shownVision
+  $('attachmentHint').textContent=incompatible?'图片需切换至图文模型，如 Flash。':
+    attachments.length+' 个附件 · 点击预览 · 仅本次发送'
+  $('attachmentHint').className=incompatible?'error':''
+  $('data').textContent=ai?targets.map(t=>t.label+'\n'+payload(scoped(t),$('instruction').value,references(),attachedData(attachments))).join('\n\n'):''
 }
 function renderMemos(){
   const root=$('memos')
@@ -385,7 +464,7 @@ function params(){
 function render(preserve=false){
   const previous=$('scope').value
   if(!preserve)cancel()
-  $('editor').hidden=!targets.length
+  $('composer').hidden=$('editor').hidden=!targets.length
   $('export').hidden=!targets[0]?.file
   if(!targets.length)return
   const s=$('scope')
@@ -738,7 +817,8 @@ $('export').onclick=()=>{
 
 function mode(enabled){
   ai=enabled
-  $('currentModel').hidden=!ai
+  $('attach').hidden=$('currentModel').hidden=!ai
+  if(!ai&&attachments.length)setFiles([])
   cancel()
   $('local').setAttribute('aria-pressed',String(!ai))
   $('ai').setAttribute('aria-pressed',String(ai))
@@ -746,7 +826,7 @@ function mode(enabled){
   $('generate').textContent=ai?'发送给 DeepSeek · '+targets.length+' 个请求':'预览修改'
   $('auto').textContent=ai?'发送给 DeepSeek 并自驾一次':'本地自驾一次'
   $('hint').textContent=ai?'每个工作流单独发送指令、节点信息、连线和可编辑值（含提示词），按 API 用量计费。':'无需密钥。每行一条指令，支持节点编号。'
-  $('instruction').placeholder=ai?'例：保留主体，把正向提示词改成水彩风格':'把步数改为 28\n或输入 #3 cfg=6.5'
+  $('instruction').placeholder=ai?'可拖入文件或粘贴截图。例：参考这张图，改写正向提示词。':'把步数改为 28\n或输入 #3 cfg=6.5'
   $('chips').replaceChildren()
   for(const cmd of ai?['解释工作流','优化正向提示词','调整为竖图 9:16']:['步数=28','宽度=1024','cfg=6.5']){
     button($('chips'),cmd,()=>{$('instruction').value=cmd;cancel();updateData()})
@@ -837,9 +917,14 @@ async function generate(drive=false,runImage=false){
   cancel()
   const instruction=$('instruction').value
   if(!instruction.trim())throw Error('请先输入指令。')
-  const {key,model=defaultModel}=await chrome.storage.session.get(['key','model'])
+  const {key,model=defaultModel,modelList}=await chrome.storage.session.get(['key','model','modelList'])
   if(ai && !key){settings();throw Error('先设置密钥，再点击发送。')}
   if(ai&&model!==shownModel)throw Error('智驾模型已在其他窗口更改，请核对后重新发送。')
+  const images=ai?attachments.filter(a=>a.url).map(a=>a.url):[]
+  if(images.length&&!supportsImages(model,modelList))throw Error('当前模型未声明支持图片，请切换到 Flash 或移除图片。')
+  const requests=ai?targets.map(t=>payload(scoped(t),instruction,references(),attachedData(attachments))):[]
+  if(requests.some(data=>data.length>90000))throw Error('文字和节点合计过长，请减少附件或缩小节点范围。')
+  const attachmentNote=attachments.length?'本次将把 '+attachments.length+' 个附件发给 DeepSeek，每个工作流各收到一份。':''
   const boxes=[...$('allowed').querySelectorAll('input:checked')]
   const allowed=new Set(boxes.map(b=>b.field))
   if(drive){
@@ -858,16 +943,18 @@ async function generate(drive=false,runImage=false){
       single={id,hash:image.hash}
       action='将提交一次 RunningHub 生成，消耗算力。单张 '+image.width+'×'+image.height+'，'+image.steps+' 步。不会自动重试。'
     }
-    if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 的 '+model+' 发送 '+targets.length+' 个请求并产生 API 用量。':'')+(targets[0].file?'仅写入文件副本。':'网页可能自动保存。')+action+'\n'+scope))return
+    if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 的 '+model+' 发送 '+targets.length+' 个请求并产生 API 用量。':'')+attachmentNote+(targets[0].file?'仅写入文件副本。':'网页可能自动保存。')+action+'\n'+scope))return
     for(const b of boxes)b.checked=false
   }
+  if(!drive&&attachmentNote&&!confirm(attachmentNote+'共 '+targets.length+' 个请求，可能产生 API 费用。确认发送？'))return
+  if(attachmentNote)setFiles([])
   const list=[]
-  for(const t of targets){
+  for(const [index,t] of targets.entries()){
     notice('正在生成方案 '+(list.length+1)+' / '+targets.length)
     try {
       const nodes=scoped(t)
       const op=!ai && parseOperation(instruction)
-      const plan=op?{op}:ai?await ask(key,model,payload(nodes,instruction,references())):localPlan(nodes,instruction)
+      const plan=op?{op}:ai?await ask(key,model,requests[index],images):localPlan(nodes,instruction)
       if(ai&&plan.op&&!['connect','disconnect','note','group'].includes(plan.op.action))throw Error('AI 不能执行此结构操作。')
       if(plan.op && plan.changes?.length)throw Error('请将结构和参数操作分开发送。')
       list.push(plan.op?await structurePlan(t,plan.op):build(t,plan))
@@ -982,15 +1069,21 @@ function records(){
     })
   }
 }
-let shownModel=defaultModel, draftList, pendingLookup
-function showModel(id=defaultModel){
+let shownModel=defaultModel, shownVision=true, draftList, pendingLookup
+function showModel(id=defaultModel,list){
   shownModel=id
-  $('currentModel').textContent='智驾模型 · '+id+'　更换'
+  shownVision=supportsImages(id,list)
+  $('currentModel').textContent=id+' · '+(shownVision?'图文':'文本')+' · 更换'
+  updateData()
+}
+async function syncModel(){
+  const {model,modelList}=await chrome.storage.session.get(['model','modelList'])
+  showModel(model,modelList)
 }
 chrome.storage.onChanged.addListener((changes,area)=>{
-  if(area==='session'&&changes.model)showModel(changes.model.newValue)
+  if(area==='session'&&(changes.model||changes.modelList))syncModel()
 })
-chrome.storage.session.get('model').then(({model})=>showModel(model))
+syncModel()
 
 function modelNotice(message,error=false){
   $('modelState').textContent=message
@@ -1001,7 +1094,7 @@ function renderModels(list,selected){
   const options=list?.items||builtins
   const menu=$('model')
   menu.replaceChildren()
-  for(const {id,name} of options)menu.add(new Option(name&&name!==id?name+' · '+id:id,id))
+  for(const {id,name} of options)menu.add(new Option((name&&name!==id?name+' · '+id:id)+(supportsImages(id,list)?' · 图文':''),id))
   const missing=!options.some(m=>m.id===selected)
   if(missing){
     const empty=new Option('请选择模型','')
@@ -1052,7 +1145,7 @@ $('save').onclick=async()=>{
   if(key&&!validKey(key))return modelNotice('请检查密钥格式。',true)
   if(!model)return modelNotice('请先选择智驾模型。',true)
   await chrome.storage.session.set({model,modelList:draftList||null,...(key?{key}:{})})
-  showModel(model)
+  showModel(model,draftList)
   $('settings').close()
   notice('已保存本次会话设置 · '+model)
 }
