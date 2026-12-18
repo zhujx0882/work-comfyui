@@ -12,9 +12,12 @@ try{
  const saved=()=>p.evaluate(async()=> (await (await import('./library.js')).allItems()).filter(x=>x.type==='long').map(x=>({
    id:x.id,receipt:x.shots[0].receipt,states:x.shots.map(s=>s.state),draft:x.optimized?.length
  })))
- const requests=[]
+ const requests=[],payloads=[]
  await p.route('https://api.deepseek.com/chat/completions',async route=>{
-   const {rows}=JSON.parse(route.request().postDataJSON().messages[1].content)
+   const body=route.request().postDataJSON()
+   const data=JSON.parse(body.messages[1].content)
+   payloads.push({model:body.model,data})
+   const {rows}=data
    requests.push(rows)
    const content=JSON.stringify({rows:rows.map(({id,video})=>({id,video:'清晰光影，'+video}))})
    await route.fulfill({json:{choices:[{message:{content}}]}})
@@ -42,7 +45,16 @@ try{
  assert.equal(old.task,undefined)
  assert.ok(await p.isHidden('#longStart'))
  await worker.evaluate(()=>chrome.storage.session.clear())
+ // Match the visible H3 placeholder with a widget that cannot safely be read.
+ await writerTab.evaluate(()=>{
+   const n=window.app.graph._nodes[0]
+   n.widgets[0].options={readOnly:true}
+   n.widgets.push({name:'prompt_optimizer_scene_guide',value:'private-guide'})
+   document.body.innerHTML='<div class="h3-prompt-editor-wrap"><div class="h3-prompt-editor" contenteditable="true">Prompt...</div></div>'
+ })
+ await p.evaluate(async()=>{const {saveConnection}=await import('./connection.js');await saveConnection({remember:true,model:'deepseek-v4-pro'})})
  await plan('新项目小船')
+ assert.match(await p.innerText('#longWriter'),/跳过全部画布文字/)
  assert.match(await p.innerText('#longGuide'),/待核对/)
  assert.equal(await p.innerText('#longStart'),'优化并预览全部 6 段')
  assert.ok(await p.isEnabled('#longStart'),await p.innerText('#longRoutes'))
@@ -52,7 +64,9 @@ try{
  await click('#longCheckPrior')
  assert.equal(await p.evaluate(()=>document.activeElement.id),'alert')
  await p.click('#longStart');await p.waitForSelector('#writerReview[open]')
- assert.match(await p.innerText('#writerNote'),/仅预览/)
+ assert.match(await p.innerText('#writerNote'),/deepseek-v4-pro.*跳过全部画布文字.*仅预览/s)
+ assert.doesNotMatch(await p.textContent('#writerText'),/private-guide|自然光|Prompt\.\.\.|do-not-forward/)
+ assert.match(await p.textContent('#writerText'),/第 6 项/)
  await click('#writerReview [value=cancel]')
  assert.equal(requests.length,1)
  await p.locator('#longShots details').first().getByText('单段预览').click()
@@ -81,6 +95,13 @@ try{
  assert.deepEqual(draft.states,Array(6).fill('waiting'))
  assert.equal(draft.draft,6)
  assert.deepEqual(requests.map(r=>r.length),[6,1,6])
+ for(const {model,data} of payloads.slice(1)){
+   assert.equal(model,'deepseek-v4-pro')
+   assert.deepEqual(Object.keys(data).sort(),['rows','task'])
+   assert.equal(data.task,'writer')
+   assert.doesNotMatch(JSON.stringify(data),/private-guide|自然光|Prompt\.\.\.|do-not-forward|旧项目湖面/)
+ }
+ console.log('PASS • unreadable H3 reference, selected DeepSeek model receives only reviewed plan rows after consent')
  console.log('PASS • waiting H3, new six-shot project, writer consent, isolated preview and receipt navigation without writes')
  await p.getByText('账单确认未受理，恢复预览').click();await click('#approve')
  assert.equal(await ledger(),undefined,await p.innerText('#message'))

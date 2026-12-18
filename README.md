@@ -2,7 +2,9 @@
 
 接手开发请先看 [开发任务](开发任务.md)。文档包含 Windows 环境准备、17 条原版命令对照、待办优先级与验收步骤。
 
-在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.22.1 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.22.2 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+
+v0.22.2 写作助手沿用连接设置中的 DeepSeek。画布风格为空、显示占位符或无法安全读取时，预览会说明仅发送计划文字。
 
 v0.22.1 允许旧任务待核对时先优化并预览新计划，保留原回执。恢复生成前重新核对画布并单独确认。
 
@@ -59,17 +61,17 @@ node structure-test.mjs
 
 需要离线交接时可用以下步骤。
 
-1. 将 `RunningHub-Copilot-0.22.1.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
+1. 将 `RunningHub-Copilot-0.22.2.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
 
 ```powershell
-git clone -b main .\RunningHub-Copilot-0.22.1.bundle RunningHub-Copilot
+git clone -b main .\RunningHub-Copilot-0.22.2.bundle RunningHub-Copilot
 Set-Location .\RunningHub-Copilot
 git status
 git tag --list
 git switch -c windows-dev
 ```
 
-2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.22.1。
+2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.22.2。
 3. 在 Windows Chrome 里单独登录 RunningHub，打开两个工作流，勾选后点「只读检查」。先核对报告，勿直接用生产工作流做写入、上传、扣费测试。
 4. 如需 AI，请用新建的 DeepSeek 密钥在扩展内连接。浏览器会话、账号、密钥、私有工作流和本机经验不随 Git 传输。
 5. 首次提交前按需要用 `git config user.name` 和 `git config user.email` 设置本仓库的作者信息。检查 `git status` 与 `git diff` 后再提交。示例只暂存插件源码。

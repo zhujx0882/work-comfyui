@@ -64,7 +64,7 @@ dialog::backdrop{background:#102d2755}dialog #details{overflow-wrap:anywhere;whi
 #longReference{max-width:100%;max-height:126px;object-fit:contain;display:block;margin:10px auto;border-radius:9px}
 #longProgress{accent-color:var(--green)}
 #review[open]{display:flex;flex-direction:column}#review #details{overflow:auto;min-height:0}#review form{flex-shrink:0}
-#writerStage,#longWriter,#writerText{white-space:pre-wrap;overflow-wrap:anywhere}
+#writerStage,#longWriter,#writerText,#writerNote{white-space:pre-wrap;overflow-wrap:anywhere}
 #writerStage,#longWriter{margin:8px 0;border-left:3px solid var(--green)}
 #writerText{font:inherit;max-height:42dvh;overflow:auto}
 #writerReview{overflow:auto}

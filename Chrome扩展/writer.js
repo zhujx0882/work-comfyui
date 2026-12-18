@@ -50,10 +50,25 @@ export function validateWritten(rows,data){
   })
 }
 
-function permission(model,profile,groups,held){
+// Only an unambiguous plain-text style can be shared. An empty or unsafe
+// reference never blocks writing from the plan, nor contributes any H3 data.
+export function writerReference(node){
+  const raw=node.fields.find(f=>f.name==='prompt')?.value
+  const style=typeof raw==='string'?raw.trim():''
+  if(node.promptIssue||typeof raw!=='string'||style.length>3000||sensitive(style))
+    return {note:'无法安全读取画布风格，已跳过全部画布文字。'}
+  if(!style||/^prompt(?:\.{3}|…+)?$/i.test(style))return {note:'画布未填写风格参考。'}
+  const profile={type:node.type,style}
+  const guide=node.fields.find(f=>f.name==='prompt_optimizer_scene_guide')?.value
+  if(typeof guide==='string'&&guide.trim()&&guide.length<=100&&!sensitive(guide))profile.guide=guide.trim()
+  return {profile,note:'已包含画布风格参考。'}
+}
+
+function permission(model,{profile,note},groups,held){
   const dialog=$('writerReview')
-  $('writerNote').textContent='将把下列提示词及写作助手的风格参考发送给 DeepSeek（'+model+'），共 '+groups.length+' 次请求，可能消耗 API 额度。仅发送文字，不传图，不运行写作画布。'+(held?'上一笔任务待核对，本次仅预览优化稿。':'优化完成后另行确认生成。')
-  $('writerText').textContent=[profile.guide?'场景指导 · '+profile.guide:'',profile.style?'画布风格参考\n'+profile.style:'',...groups.flatMap(g=>g.rows.map(r=>
+  const source=profile?'将发送本次提示词和风格参考。':'仅发送本次提示词和分段信息。'
+  $('writerNote').textContent='DeepSeek · '+model+'\n'+note+source+'共 '+groups.length+' 次请求，可能消耗 API 额度。不传图，不运行写作画布。'+(held?'上一笔任务待核对，本次仅预览优化稿。':'优化完成后另行确认生成。')
+  $('writerText').textContent=[profile?.guide?'场景指导 · '+profile.guide:'',profile?.style?'画布风格参考\n'+profile.style:'',...groups.flatMap(g=>g.rows.map(r=>
     '第 '+r.id+' 项'+(r.seconds?' · '+r.seconds+' 秒':'')+'\n'+[r.image&&'画面 · '+r.image,r.negative&&'负面 · '+r.negative,r.video&&'视频 · '+r.video].filter(Boolean).join('\n')))].filter(Boolean).join('\n\n')
   dialog.returnValue=''
   return new Promise(resolve=>{
@@ -66,7 +81,7 @@ export function writerStage(id,live,say){
   const root=$(id),matches=live.filter(named)
   let selected=matches.length===1&&eligible(matches[0])?matches[0]:null
   const show=()=>{root.textContent='第一步 · 写作助手 → DeepSeek\n'+(selected?
-    '已选标签 '+String(selected.tabId).slice(-5)+' · H3 #'+selected.snap.nodes[0].id+' · 只读，优化后再确认':
+    '已选标签 '+String(selected.tabId).slice(-5)+' · H3 #'+selected.snap.nodes[0].id+' · 只读\n'+writerReference(selected.snap.nodes[0]).note:
     matches.length?'请核对同名标签与 H3 节点。未匹配前不会生成。':'预览时自动打开同名工作流。也可从「我的工作流」先打开。')}
   show()
   return async rows=>{
@@ -81,15 +96,12 @@ export function writerStage(id,live,say){
       const pages=await tabs()
       if(pages.length!==1||pages[0].id!==t.tabId||pages[0].url!==t.url)throw Error('写作助手已切换或存在多个同名标签，请刷新。')
       await fresh(t)
+      const settings=await connection(true)
+      if(settings.key!==key||(settings.model||defaultModel)!==model)throw Error('DeepSeek 设置已改变，请重新预览。')
     }
     await verify()
-    const node=t.snap.nodes[0]
-    const field=node.fields.find(f=>f.name==='prompt')
-    if(typeof field?.value!=='string'||node.promptIssue)throw Error('写作助手的 prompt 不能安全读取，请检查 H3 文本框。')
-    const profile={type:node.type,style:field.value.trim()}
-    const guide=node.fields.find(f=>f.name==='prompt_optimizer_scene_guide')?.value
-    if(typeof guide==='string'&&guide.trim()&&guide.length<=100&&!sensitive(guide))profile.guide=guide
-    if(profile.style.length>3000||sensitive(profile.style))throw Error('写作助手画布中的参考文字过长或包含敏感内容，请检查。')
+    const reference=writerReference(t.snap.nodes[0])
+    const {profile}=reference
     // Reuse identical reviewed batches while this sidebar is open. Identity,
     // source text, clip durations and model are all part of the key.
     const groups=[]
@@ -103,11 +115,9 @@ export function writerStage(id,live,say){
       g.output=cache.get(g.cacheKey)
     }
     const pending=groups.filter(g=>!g.output)
-    if(pending.length&&!await permission(model,profile,pending,held)){say('已取消优化，未写入或提交。');return null}
+    if(pending.length&&!await permission(model,reference,pending,held)){say('已取消优化，未写入或提交。');return null}
     for(const [i,g] of pending.entries()){
       await verify()
-      const settings=await connection(true)
-      if(settings.key!==key||(settings.model||defaultModel)!==model)throw Error('DeepSeek 设置已改变，请重新预览。')
       say('写作助手正在优化 '+(i+1)+' / '+pending.length+'…')
       let data
       try{data=await ask(key,model,JSON.stringify({task:'writer',profile,rows:g.rows}),[],'writer')}

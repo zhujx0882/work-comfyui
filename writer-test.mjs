@@ -1,7 +1,18 @@
 // Real extension code, synthetic canvas, fake model endpoint, no live account.
 import assert from 'node:assert/strict'
 import {fixture} from './fixture.mjs'
-import {validateWritten} from './Chrome扩展/writer.js'
+import {validateWritten,writerReference} from './Chrome扩展/writer.js'
+const reference=(value,promptIssue='')=>writerReference({type:'MiniMaxH3Easy',promptIssue,fields:[
+ {name:'prompt',value},{name:'prompt_optimizer_scene_guide',value:'private-guide'}
+]})
+for(const text of [undefined,null,0,'','  ',' Prompt... ','PROMPT…','x'.repeat(3001),'password=invalid']){
+ const result=reference(text)
+ assert.equal(result.profile,undefined)
+ assert.doesNotMatch(JSON.stringify(result),/private-guide|invalid/)
+}
+assert.equal(reference('文字存在','不一致').profile,undefined)
+assert.equal(reference('日出').profile.guide,'private-guide')
+console.log('PASS • absent, placeholder, unsafe and ambiguous references contribute no H3 data')
 const rows=[{id:'1',image:'山峰',negative:'大雾'},{id:'2',video:'近景',seconds:5}]
 const valid=[{id:'1',image:'积雪山峰',negative:'浓密的大雾'},{id:'2',video:'缓慢推进至近景'}]
 assert.deepEqual(validateWritten(rows,{rows:valid}),valid)
@@ -117,4 +128,26 @@ try{
  assert.deepEqual(await counts(),[1,1,1,0])
  assert.deepEqual(errors,[])
  console.log('PASS • unique workspace card selected automatically on preview, conflicting editor titles block sending')
+ // A writer with an actual placeholder and a valid guide must forward neither.
+ await b.evaluate(()=>document.title='QA')
+ await w.evaluate(()=>{
+   const n=window.app.graph._nodes[0]
+   n.widgets[0].value='Prompt...'
+   n.widgets.push({name:'prompt_optimizer_scene_guide',value:'private-guide'})
+ })
+ await click('#scan')
+ await p.click('#start')
+ await p.waitForSelector('#writerReview[open]')
+ assert.match(await p.innerText('#writerNote'),/未填写风格参考/)
+ assert.doesNotMatch(await p.textContent('#writerText'),/private-guide|Prompt\.\.\./)
+ await p.click('#polish');await p.waitForSelector('#review[open]')
+ assert.ok(!('profile' in calls.at(-1)))
+ const beforeModelChange=calls.length
+ await p.evaluate(async()=>{const {saveConnection}=await import('./connection.js');await saveConnection({remember:true,model:'deepseek-v4-pro'})})
+ await click('#approve')
+ assert.match(await p.innerText('#message'),/DeepSeek 设置已改变/)
+ assert.equal(calls.length,beforeModelChange)
+ assert.deepEqual(await counts(),[1,1,1,0])
+ assert.deepEqual(errors,[])
+ console.log('PASS • visible placeholder omitted and changing models after draft approval blocks all writes')
 }finally{await c.close()}
