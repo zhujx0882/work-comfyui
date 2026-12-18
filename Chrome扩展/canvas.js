@@ -44,16 +44,17 @@ export async function canvas(request = {}, offline = null) {
     const activeJob=offline?null:window[slot]
     if(request.task==='status' && token===request.token && activeJob?.graph===graph && activeJob.api===api && activeJob.flow===flow)
       return activeJob.status()
-    if(request.task==='original'){
+    if(request.task==='original'||request.task==='clip'){
+      const video=request.task==='clip'
       const j=activeJob
       if(token!==request.token||j?.graph!==graph||j.api!==api||j.flow!==flow||!j.confirmed||
-        j.ticket!==request.ticket||j.id!==request.id||!j.terminal||j.phase!=='执行完成'||j.picture?.node!==request.node)
-        throw Error('未收到已确认任务的唯一 SaveImage 原件，请到网页核对原图。')
+        j.ticket!==request.ticket||j.id!==request.id||!j.terminal||j.phase!=='执行完成'||j.picture?.node!==request.node||!!j.video!==video)
+        throw Error(video?'未收到该视频任务的唯一原件，请按任务号导入短片。':'未收到已确认任务的唯一 SaveImage 原件，请到网页核对原图。')
       const {filename,subfolder}=j.picture
       const params=new URLSearchParams({filename,subfolder,type:'output'})
       const url=new URL(api.apiURL('/view?'+params),location.href)
       if(url.origin!==location.origin||!url.pathname.endsWith('/view')||url.username||url.password)throw Error('原图地址不在当前编辑器。')
-      const res=await fetch(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(30000)})
+      const res=await fetch(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(video?90000:30000)})
       if(!res.ok||!res.body)throw Error('无法读取平台原图。')
       const reader=res.body.getReader(),parts=[]
       let size=0
@@ -61,7 +62,7 @@ export async function canvas(request = {}, offline = null) {
         const {done,value}=await reader.read()
         if(done)break
         size+=value.length
-        if(size>18*1024*1024){await reader.cancel();throw Error('原图超过 18 MiB。')}
+        if(size>(video?32:18)*1024*1024){await reader.cancel();throw Error(video?'视频超过 32 MiB，请手动导入。':'原图超过 18 MiB。')}
         parts.push(value)
       }
       if(j!==window[slot]||j.ticket!==request.ticket||fingerprint()!==token)throw Error('取图期间页面或任务已更换。')
@@ -71,7 +72,7 @@ export async function canvas(request = {}, offline = null) {
         r.onerror=()=>reject(Error('无法读取原图。'))
         r.readAsDataURL(new Blob(parts))
       })
-      return {ok:true,encoded}
+      return {ok:true,encoded,...(video?{webm:/\.webm$/i.test(filename)}:{})}
     }
     const secret = /api.?key|secret|password|passphrase|access.?key|token|authorization|cookie|密钥|密码|令牌|凭证/i
     const valueOK = v => typeof v === 'boolean' ||
@@ -503,7 +504,7 @@ export async function canvas(request = {}, offline = null) {
       let job=window[slot]
       // An editor can outlive an extension reload. Refresh obsolete listeners
       // only when starting a new, unlocked job. Never discard pending tickets.
-      const obsolete=request.task==='run'&&job&&job.version!==5&&!job.active&&!job.waiting&&!job.sending
+      const obsolete=request.task==='run'&&job&&job.version!==6&&!job.active&&!job.waiting&&!job.sending
       if(!job||obsolete||job.graph!==graph||job.api!==api||job.flow!==flow){
         if(request.task!=='status'&&request.task!=='run')throw Error('执行环境已变更。')
         job?.clear?.()
@@ -514,7 +515,7 @@ export async function canvas(request = {}, offline = null) {
         const candidates=new Map()
         const empty=()=>({id:'',phase:'尚未提交任务',time:0,active:false,waiting:false,stopping:false,
           sending:false,confirmed:false,ticket:'',terminal:false,failure:null,picture:undefined})
-        job={version:5,api,graph,flow,...empty(),
+        job={version:6,api,graph,flow,...empty(),
           status(){
             const {phase,time,active,id,stopping,confirmed,ticket,sending,waiting,failure}=this
             return {ok:true,phase,time,active,id,stopping,confirmed,ticket,sending,waiting:waiting||sending,failure,
@@ -529,7 +530,8 @@ export async function canvas(request = {}, offline = null) {
             Object.assign(this,{id,confirmed:true,phase:'已排队，等待执行'},candidates.get(id))
             candidates.clear()
           },
-          async submit(runKey,saveNode){
+          async submit(runKey,saveNode,video){
+            this.video=video
             this.begin()
             this.runKey=runKey
             this.saveNode=saveNode
@@ -564,11 +566,11 @@ export async function canvas(request = {}, offline = null) {
             const s=job.confirmed?job:candidates.get(id)||{id,active:false,waiting:true}
             if(s.terminal||s.stopping&&['execution_start','executing','progress'].includes(k))return
             if(k==='executed'){
-              const files=d.output?.images
+              const files=job.video?['videos','gifs','images'].flatMap(key=>Array.isArray(d.output?.[key])?d.output[key]:[]):d.output?.images
               if(!job.saveNode||String(d.node)!==job.saveNode||!Array.isArray(files))return
               const file=files[0],name=file?.filename,folder=file?.subfolder??''
               const clean=x=>typeof x==='string'&&x.length<512&&!/[\\:%?#\x00-\x1f]/.test(x)&&!x.split('/').some(p=>!p||p==='.'||p==='..')
-              const valid=files.length===1&&file?.type==='output'&&clean(name)&&!name.includes('/')&&/\.png$/i.test(name)&&
+              const valid=files.length===1&&file?.type==='output'&&clean(name)&&!name.includes('/')&&(job.video?/\.(mp4|webm)$/i:/\.png$/i).test(name)&&
                 (folder===''||clean(folder))
               s.picture=valid&&s.picture===undefined?{node:job.saveNode,filename:name,subfolder:folder}:null
               if(!job.confirmed){
@@ -632,7 +634,7 @@ export async function canvas(request = {}, offline = null) {
       if(request.task!=='run'||!capabilities.run||!capabilities.events)throw Error('页面未开放完整提交与事件接口。')
       if(app.processingQueue)throw Error('网页已有提交请求正在处理，请稍后核对任务列表。')
       if(job.active||job.sending||job.waiting)throw Error('已有任务或请求等待确认，未重复提交。')
-      await Promise.race([job.submit(recoveryKey(),request.chain?.save),new Promise(resolve=>setTimeout(resolve,2500))])
+      await Promise.race([job.submit(recoveryKey(),request.chain?.save||request.videoSave,!!request.videoSave),new Promise(resolve=>setTimeout(resolve,2500))])
       return job.status()
     }
     if(request.upload){

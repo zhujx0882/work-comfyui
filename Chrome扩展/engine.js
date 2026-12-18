@@ -148,6 +148,7 @@ export async function submit(item,meta,request,output,options){
   if(meta.shot)record.shot=meta.shot
   if(kind==='video'&&meta.sourcePNG)record.sourcePNG=meta.sourcePNG
   const save=()=>chrome.storage.local.set({[ledgerKey]:record})
+  if(options.beforeSubmit)await options.beforeSubmit(record)
   await save()
   check()
   const initial=await dispatch(t,{task:'run',expected:expectedGraph(t),...request})
@@ -208,7 +209,12 @@ export async function videoStage(item,file,meta,options,imageTask){
     if(typeof imageTask==='string'&&/^[\w.:-]{1,180}$/.test(imageTask))sourcePNG.task=imageTask
   }
   const {guard}=await preflight(item,false)
-  const {record}=await submit(item,{...meta,sourcePNG},guard,null,options)
+  const {record,done}=await submit(item,{...meta,sourcePNG},guard,null,options)
   await archive(record,'视频完成')
+  if(options.onVideo)await options.onVideo(record,async()=>{
+    const {encoded,webm}=await dispatch(t,{task:'clip',ticket:done.ticket,id:done.id,node:plan.save})
+    const type=webm?'video/webm':'video/mp4'
+    return new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],webm?'clip.webm':'clip.mp4',{type})
+  })
   return record
 }

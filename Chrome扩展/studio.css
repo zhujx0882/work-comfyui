@@ -47,3 +47,14 @@ dialog{border:1px solid var(--line);border-radius:15px;color:var(--ink);padding:
 dialog::backdrop{background:#102d2755}dialog #details{overflow-wrap:anywhere;white-space:pre-line;line-height:1.7;margin:10px 0 14px}
 @media(max-width:345px){main{padding:10px}.row{gap:5px}header{padding:10px}footer{padding:9px}button,.button{padding:7px}.tile{font-size:12px;padding:10px 7px}}
 @media(max-height:540px){#idea{min-height:48px;height:15vh}header{padding-block:6px}}
+#long progress,#long canvas,#long video,#longStart{width:100%}
+#long video,#long canvas{max-height:42vh;object-fit:contain}
+#longPresets{margin:7px 0}#longPresets button{flex:1}
+#longAuto{width:auto;margin:0}#longStart{margin:10px 0}
+#longShots summary{font-weight:600}#longShots .row{margin-top:8px}
+#longControls{margin-bottom:6px}#longRoutes label{font-weight:bold}
+#longBill{color:var(--green);font-size:13px;font-weight:600}
+#longShots .card[open]{border-color:#86bda7}
+#longReference{max-width:100%;max-height:126px;object-fit:contain;display:block;margin:10px auto;border-radius:9px}
+#longProgress{accent-color:var(--green)}
+#review[open]{display:flex;flex-direction:column}#review #details{overflow:auto;min-height:0}#review form{flex-shrink:0}

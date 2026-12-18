@@ -20,13 +20,13 @@ try{
   11:node('CLIPTextEncode',{clip:['1',1],text:'negative'})
  }
  const original=readFileSync(ext+'/icon16.png')
- function png(){
+ function png(source=original){
   const bytes=Buffer.from('tEXtprompt\0'+JSON.stringify(output))
   const chunk=Buffer.alloc(bytes.length+8)
   chunk.writeUInt32BE(bytes.length-4)
   bytes.copy(chunk,4)
   chunk.writeUInt32BE(crc32(bytes),bytes.length+4)
-  return Buffer.concat([original.subarray(0,-12),chunk,original.subarray(-12)])
+  return Buffer.concat([source.subarray(0,-12),chunk,source.subarray(-12)])
  }
  const errors=[]
  let requests=0
@@ -38,7 +38,17 @@ try{
    if(url.pathname==='/view'&&url.searchParams.get('filename')==='test.png'&&url.searchParams.get('type')==='output'){
     if(syncImage)Object.assign(output,await a.evaluate(async()=>(await window.app.graphToPrompt()).output))
     requests++
-    return route.fulfill({contentType:'image/png',body:png()})
+    // Follow the requested latent size in aspect-ratio tests. Use a real
+    // resized PNG rather than weakening width or execution-graph checks.
+    const {width,height}=output[2].inputs
+    const source=syncImage&&(width!==16||height!==16)?Buffer.from(await a.evaluate(([width,height])=>{
+      const image=document.createElement('canvas')
+      image.width=width;image.height=height
+      const ctx=image.getContext('2d')
+      ctx.fillStyle='#347858';ctx.fillRect(0,0,width,height)
+      return image.toDataURL().split(',')[1]
+    },[width,height]),'base64'):original
+    return route.fulfill({contentType:'image/png',body:png(source)})
    }
   }
   errors.push(url.pathname)

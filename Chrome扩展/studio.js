@@ -9,6 +9,7 @@ import {addFiles} from './attachments.js'
 import {checkOriginal} from './chain.js'
 import {pngDigest} from './media.js'
 import {allItems,saveItem,removeItem,download,projectData} from './library.js'
+import {longEditor} from './long.js'
 import {sample,compose} from './film.js'
 
 const $=id=>document.getElementById(id)
@@ -27,12 +28,12 @@ function act(fn){
   return async e=>{
     if(busy)return
     busy=true
-    for(const id of ['composer','planActions','plan','shortcuts','workflows','alert','projects','shots','filePreview'])$(id).inert=true
+    for(const id of ['composer','planActions','plan','shortcuts','workflows','alert','projects','shots','filePreview','longBody','longBack'])$(id).inert=true
     try{await fn(e)}
     catch(error){say(error.name==='AbortError'?'已停止，未继续后面的操作。':error.message,true)}
     finally{
       busy=false
-      for(const id of ['composer','planActions','plan','shortcuts','workflows','alert','projects','shots','filePreview'])$(id).inert=false
+      for(const id of ['composer','planActions','plan','shortcuts','workflows','alert','projects','shots','filePreview','longBody','longBack'])$(id).inert=false
     }
   }
 }
@@ -71,7 +72,8 @@ function fill(values){
   for(const k of formIds)if(values[k]!==undefined)$(k).value=values[k]
 }
 function page(name){
-  for(const id of ['home','projects','board'])$(id).hidden=id!==name
+  for(const id of ['home','projects','board','long'])$(id).hidden=id!==name
+  $('filePreview').hidden=name!=='home'||!reference&&!frames.length
   $('composer').hidden=name!=='home'||!$('plan').hidden
   $('planActions').hidden=name!=='home'||$('plan').hidden
   main.scrollTop=0
@@ -199,6 +201,18 @@ async function aiDraft(text,images=[],task='plan'){
   say('正在生成可编辑的草稿…')
   return validateCreative(await ask(key,model,JSON.stringify({task,text}),images,true))
 }
+const long=longEditor({act,el,button,page,say,askUser,aiDraft,home:()=>page('home'),displayReceipt:displayPending})
+function openLong(text,values){
+  long.setup(text,values,reference,imageTasks.get(reference),referenceTarget)
+}
+$('newLong').onclick=act(()=>{
+  const text=$('idea').value.trim()
+  openLong(text,draft(text,'video'))
+})
+$('asLong').onclick=act(()=>{
+  const data=form()
+  openLong([kind==='both'?data.scene:'',data.motion,data.continuity].filter(Boolean).join('。'),data)
+})
 async function createPlan(){
   const idea=$('idea').value.trim()
   if(secret(idea))fail('请先移除密钥或令牌。')
@@ -206,6 +220,11 @@ async function createPlan(){
   const mode=selected||(!frames.length&&spec.explicit&&!/模仿|复刻|拆解视频|视频.*提取分镜/.test(spec.request)?'story':'')
   const d=draft(spec.copy?spec.request:idea,mode,last,reference?'image':frames.length?'video':'')
   if(spec.copy&&!spec.explicit&&d.kind!=='imitate')d.scene=spec.copy
+  const minutes=Number(spec.request.match(/(\d+)\s*分钟/)?.[1]||0)
+  const total=minutes?minutes*60+(spec.total||0):spec.total||Number(spec.count)*Number(spec.per)
+  const shortBoard=spec.count&&spec.count<=24&&spec.explicit&&total<=120&&!reference
+  if(total>10&&!shortBoard&&!frames.length&&d.kind!=='imitate'&&(reference||spec.output==='both'||['video','both'].includes(d.kind)))
+    return openLong(idea,{...d,seconds:total})
   if(!d.kind)fail('请选择文生图、图生视频或一键成片，或说明想要图片还是视频。')
   if(d.kind==='imitate'&&!frames.length)fail('请先添加要分析的本机视频。')
   if(d.kind==='story'||d.kind==='imitate'||d.seconds>10){
@@ -254,6 +273,7 @@ async function present(d,batch=null){
   }
   for(const id of ['countLabel','variantsLabel','modeBlock'])$(id).hidden=!!batch
   $('plan').hidden=false;$('guide').hidden=true;$('shortcuts').hidden=true
+  $('asLong').hidden=!!batch||kind==='image'
   $('styleLabel').hidden=kind==='video'
   $('imagePrompt').hidden=!!batch||kind==='video'
   $('qualityLabel').hidden=kind==='image'
@@ -390,13 +410,16 @@ function budget(){
   const valid=stages.length&&stages.every(s=>s.choices[s.index]&&!s.choices[s.index].why.length)
   const chosen=stages.map(s=>s.choices[s.index])
   const incompatible=valid&&kind==='both'&&(chosen[0].key===chosen[1].key||new URL(chosen[0].t.url).origin!==new URL(chosen[1].t.url).origin)
-  $('start').disabled=!valid||!!incompatible||sequenceStarted
+  const longDuration=!sequence&&kind!=='image'&&+$('seconds').value>10
+  $('start').textContent=longDuration?'规划分段':'预览并确认'
+  $('start').disabled=!longDuration&&(!valid||!!incompatible||sequenceStarted)
+  if(longDuration){$('budget').textContent='将按每段最多 10 秒规划，暂不提交生成。';return}
   if(sequenceStarted){$('budget').textContent='本组已经启动。请核对作品与回执，避免重复生成。';return}
   if(incompatible){$('budget').textContent='请在同一站点打开两个不同的工作流，再刷新。';return}
   $('budget').textContent=!valid?'工作流尚未就绪，先解决上面的提示。':strategy==='manual'?'仅写入参数，不提交生成。':
     '本次最多 '+(kind==='both'&&strategy==='auto'?2*n:n)+' 次生成。'+(kind==='both'&&strategy==='review'?'选中成图后再单独确认视频。':'')+'积分以平台账单为准。'
 }
-$('count').oninput=$('strategy').onchange=budget
+$('seconds').oninput=$('count').oninput=$('strategy').onchange=budget
 
 const stopCheck=()=>{if(stop)fail('已停止后续步骤，平台上已提交的任务仍需核对。')}
 const status=text=>{$('stage').textContent=text;say(text)}
@@ -466,6 +489,8 @@ function imageCard(container,item){
 }
 async function runPlan(){
   const base=form(),n=sequence?.length||+base.count,manual=$('strategy').value==='manual'
+  if(!sequence&&kind!=='image'&&+base.seconds>10)
+    return openLong([kind==='both'?base.scene:'',base.motion,base.continuity].filter(Boolean).join('。'),base)
   const automatic=kind==='both'&&$('strategy').value==='auto'
   if(sequence&&(sequenceStarted||!n||manual||kind==='both'&&!automatic))fail('请返回分镜，重新核对未完成的镜头。')
   if(!sequence&&(!Number.isInteger(n)||n<1||n>6||((automatic||manual)&&n!==1)))fail('自动接力和仅写入均限一项，其他模式支持 1 至 6 项。')
@@ -714,6 +739,7 @@ async function library(){
   for(const item of items){
     if(item.type==='image'){imageCard($('gallery'),item);continue}
     const card=el('article',$('saved'))
+    if(item.type==='long'){long.list(card,item,library);continue}
     el('h3',card,item.title);el('p',card,fmt(item.time)+' · '+item.shots.length+' 镜')
     button(card,'打开',async()=>{
       clearFile();activeProject=item.id;shots=structuredClone(item.shots);kind=selected=item.kind

@@ -36,3 +36,24 @@ export function download(file,name){
   anchor.href=url;anchor.download=name;anchor.click()
   setTimeout(()=>URL.revokeObjectURL(url),60000)
 }
+
+// Reject stale sidebars atomically, including after a project has been removed.
+export async function saveLong(item){
+  const dbHandle=await db()
+  const rev=item.rev||0
+  await new Promise((resolve,reject)=>{
+    const tx=dbHandle.transaction('items','readwrite'),items=tx.objectStore('items')
+    const current=items.get(item.id)
+    current.onsuccess=()=>{
+      if((current.result?.rev||0)!==rev){
+        reject(Error('该项目已被删除或在其他侧栏更新，请从我的作品重新打开。'))
+        tx.abort()
+        return
+      }
+      items.put({...item,rev:rev+1})
+    }
+    tx.oncomplete=resolve
+    tx.onabort=()=>reject(Error('本机保存失败，请检查剩余空间。'))
+  })
+  item.rev=rev+1
+}

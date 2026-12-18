@@ -1,0 +1,438 @@
+import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
+import {changesFor,scan,preflight,noPending,imageStage,videoStage,writePlan,fail} from './engine.js'
+import {locked,archive} from './recovery.js'
+import {download,saveLong,allItems,removeItem} from './library.js'
+import {sample,tailFrame,compose} from './film.js'
+import {fullPicker,pageInfo} from './picker.js'
+
+const $=id=>document.getElementById(id)
+const modes={continuous:'连续拍摄',story:'智能分镜',mixed:'混合模式'}
+const labels={ref:'原始参考图',tail:'上一段尾帧',fresh:'重新出图'}
+const status={waiting:'待制作',image:'图片回执待核对',video:'视频回执待核对',missing:'待导入短片',done:'已完成',ready:'已备图'}
+export function splitDuration(n){
+  if(!Number.isInteger(n)||n<1||n>600)fail('总时长请填 1 至 600 的整数。')
+  return Array.from({length:Math.ceil(n/10)},(_,i)=>Math.min(10,n-i*10))
+}
+export function longDraft(idea,seconds,mode,ref,ai=[]){
+  const parts=splitDuration(seconds)
+  const copy=storySpec(idea).copy
+  const script=copy||idea.replace(/(?:制作|生成|做)?\s*\d+\s*(?:秒|分钟)(?:的)?/g,'').replace(/(?:16:9|9:16|1:1|720p|480p|参考图|视频|短片)/gi,'').replace(/^[，,。\s]+/,'')||'保持原场景'
+  const lines=script.split(/[。；\n]+/).map(x=>x.trim()).filter(Boolean)
+  const verbs=['交代环境，缓慢推近','平稳跟随主体，保持光线和动作连贯','侧向平移，突出细节','缓慢拉远，保留自然余韵']
+  if(ai.length&&ai.length!==parts.length)fail('分镜数量不符，请按计划镜数重新规划。')
+  return parts.map((seconds,i)=>{
+    const scene=ai[i]?.scene||(lines.length<parts.length?lines[Math.floor(i*lines.length/parts.length)]:
+      lines.slice(Math.floor(i*lines.length/parts.length),Math.floor((i+1)*lines.length/parts.length)).join('。'))||script
+    const cut=mode==='story'||mode==='mixed'&&(i%3===0||/转场|换景|切换场景/.test(scene))
+    const source=i===0?(ref?'ref':'fresh'):cut?'fresh':'tail'
+    const direction=verbs[i===0?0:i===parts.length-1?3:1+(i-1)%2]
+    const motion=ai[i]?.motion||[scene,direction].join('，')
+    const caption=ai[i]?.caption||(copy&&lines.length===parts.length?scene:'')
+    return {scene:source==='fresh'&&!ai[i]?scene+'，'+direction:scene,motion,seconds,source,caption:caption.slice(0,51),state:'waiting'}
+  })
+}
+const todo=s=>['waiting','ready'].includes(s.state)
+const needsImage=s=>s.source==='fresh'&&!s.png
+export function estimate(shots,pic,sec){
+  const work=shots.filter(todo)
+  const images=work.filter(needsImage).length
+  const seconds=work.reduce((n,s)=>n+s.seconds,0)
+  const amount=(!images||pic!=='')&&(!seconds||sec!=='')?images*Number(pic)+seconds*Number(sec):null
+  return {images,videos:work.length,seconds,amount}
+}
+function subtitles(shots){
+  const stamp=n=>new Date(n*1000).toISOString().slice(11,19)+',000'
+  let t=0,count=0
+  return shots.map(s=>{
+    const start=t;t+=s.seconds
+    return s.caption?[++count,stamp(start)+' --> '+stamp(t),s.caption,''].join('\n'):''
+  }).filter(Boolean).join('\n')
+}
+
+export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayReceipt}){
+  let project,targets={},paused=false,stop=false,editor,url='',refURL=''
+  const running=active=>{
+    $('longControls').hidden=!active
+    $('longPause').hidden=!!editor
+    if(active){stop=paused=false;$('longPause').textContent='暂停后续'}
+  }
+  const check=()=>{if(stop)fail('已停止后续操作，已提交的任务请核对回执。')}
+  const next=async()=>{
+    while(paused&&!stop)await new Promise(r=>setTimeout(r,300))
+    check()
+  }
+  $('longStop').onclick=()=>{stop=true;editor?.abort();say('已要求停止，不会撤回已提交的任务。')}
+  $('longPause').onclick=()=>{paused=!paused;$('longPause').textContent=paused?'继续':'暂停后续';say(paused?'当前步骤完成后暂停。':'继续。')}
+  function clearMovie(){
+    if(url)URL.revokeObjectURL(url)
+    url=''
+    $('longMovie').hidden=true
+    $('longCanvas').hidden=true
+    $('longResult').replaceChildren()
+  }
+  function hint(){
+    const n=+$('totalSeconds').value
+    const mode=$('longMode').value
+    $('longHint').textContent=(Number.isInteger(n)&&n>0&&n<=600?splitDuration(n).length+' 段，每段最多 10 秒。':'请输入 1 至 600 秒。')+
+      ({continuous:'按裁切点提取尾帧，无法保证人物全程一致。',story:'逐镜独立出图，首镜优先使用参考图。',mixed:'默认每三段换景，拆分后可逐段调整。'})[mode]
+  }
+  $('totalSeconds').oninput=$('longMode').onchange=hint
+  for(const b of $('longPresets').children)b.onclick=()=>{$('totalSeconds').value=b.textContent;hint()}
+  const save=async()=>{
+    if(secret(project.idea)||secret(project.title)||project.shots.some(s=>secret(s.scene+s.motion+s.caption)))fail('请先移除密钥或令牌。')
+    project.time=Date.now()
+    await saveLong(project)
+  }
+  function showReference(){
+    if(refURL)URL.revokeObjectURL(refURL)
+    const image=$('longReference')
+    image.hidden=!project.ref
+    if(project.ref)image.src=refURL=URL.createObjectURL(project.ref)
+    else image.removeAttribute('src')
+  }
+  $('longBack').onclick=act(async()=>{
+    if(project.shots.length){
+      try{await save()}
+      catch(e){if(!await askUser('无法保存当前更改',e.message+' 仍然返回首页吗？','放弃未保存更改'))return}
+    }
+    if(refURL)URL.revokeObjectURL(refURL)
+    clearMovie()
+    home()
+  })
+  function setup(idea,values,reference,task,destination){
+    clearMovie()
+    project={id:crypto.randomUUID(),type:'long',ref:reference,refTask:task,shots:[],destinations:destination?{video:destination}:{},auto:true}
+    targets={}
+    page('long')
+    $('longSetup').hidden=false;$('longPlan').hidden=true
+    $('longIdea').value=idea
+    $('longTitle').value='长视频 '+new Date().toLocaleString()
+    $('totalSeconds').value=values.seconds>10?values.seconds:60
+    $('longMode').value=/混合/.test(idea)?'mixed':/智能分镜|独立分镜/.test(idea)?'story':'continuous'
+    $('longRatio').value=values.ratio||'16:9'
+    $('longQuality').value=values.quality||'720P'
+    $('longSource').textContent=reference?'首镜已带入参考图。图片留在本机，确认生成后才交给视频画布。':'未带入图片，第一镜需要文生图画布。'
+    showReference();hint();say('先选总时长和拍摄方式，再拆分镜头。')
+  }
+  async function build(ai){
+    const idea=$('longIdea').value.trim(),seconds=+$('totalSeconds').value,mode=$('longMode').value
+    const parts=splitDuration(seconds)
+    if(!idea||secret(idea))fail('请填写拍摄要求，移除密钥或令牌。')
+    const shots=[]
+    const brief=storySpec(idea).copy||idea.replace(/\d+\s*(?:秒|分钟)/g,'')
+    if(ai){
+      for(let offset=0;offset<parts.length;offset+=12){
+        const durations=parts.slice(offset,offset+12)
+        const result=await aiDraft(brief+'\n全片 '+seconds+' 秒，共 '+parts.length+' 镜。'+modes[mode]+'。只输出第 '+(offset+1)+' 至 '+(offset+durations.length)+' 镜，共 '+durations.length+' 镜。各镜秒数 '+durations.join('、')+'。保持主体一致，每镜提供画面、运镜及简短字幕。'+(offset?'前镜画面 '+shots.at(-1).scene:''),[],'story')
+        if(!result)return
+        if(result.shots.length!==durations.length)fail('返回镜数不符，未提交生成。可改用本地拆分。')
+        shots.push(...result.shots)
+      }
+    }
+    Object.assign(project,{idea,seconds,mode,title:$('longTitle').value.trim()||'长视频',ratio:$('longRatio').value,quality:$('longQuality').value,
+      shots:longDraft(idea,seconds,mode,project.ref,shots),pic:'',sec:''})
+    await open(project)
+  }
+  $('longBuild').onclick=act(()=>build(false))
+  $('longAI').onclick=act(()=>build(true))
+  $('longRedraft').onclick=act(async()=>{
+    if(!await askUser('另建一个计划？','当前镜头和进度保存在本机，新计划单独制作。','保存并另建'))return
+    await save()
+    const prior=project
+    setup(prior.idea,prior,prior.ref,prior.refTask,prior.destinations.video)
+    $('longMode').value=prior.mode;hint()
+  })
+  $('longSave').onclick=act(async()=>{await save();say('已保存，重新打开「我的作品」可以继续。')})
+  for(const [id,key] of [['longPicPrice','pic'],['longSecPrice','sec']]){
+    $(id).oninput=()=>{project[key]=$(id).value;budget()}
+  }
+  $('longVoice').onchange=act(async e=>{
+    const file=e.target.files[0];e.target.value=''
+    if(!file)return
+    project.voice=file;clearMovie();budget()
+  })
+  $('longMute').onclick=()=>{delete project.voice;clearMovie();budget()}
+  $('longAuto').onchange=()=>{project.auto=$('longAuto').checked}
+  $('longSrt').onclick=act(()=>{
+    const data=subtitles(project.shots)
+    if(!data)fail('请先在镜头中填写字幕。')
+    download(new Blob([data],{type:'text/plain;charset=utf-8'}),'subtitles.srt')
+  })
+  const input=(s,kind)=>kind==='image'?{scene:s.scene,ratio:project.ratio}:
+    {motion:s.motion,seconds:s.seconds,ratio:project.ratio,quality:project.quality}
+  const step=(target,s)=>({...target,changes:changesFor(target,input(s,target.kind))})
+  async function routes(){
+    const container=$('longRoutes')
+    container.replaceChildren();targets={}
+    const work=project.shots.filter(todo)
+    if(!work.length){budget();return}
+    say('正在核对已打开的画布…')
+    const {live}=await scan()
+    const {preferred}=await chrome.storage.local.get('preferred')
+    const stages=prepare(live,work.some(needsImage)?'both':'video',preferred,true)
+    for(const stage of stages){
+      const dest=project.destinations[stage.kind]
+      for(const c of stage.choices){
+        if(c.why.length)continue
+        try{
+          for(const s of work)if(c.kind==='video'||needsImage(s))step(c,s)
+          await preflight(c,true)
+        }catch(e){c.why.push(e.message)}
+      }
+      if(dest){
+        const i=routeIndex(stage.choices,dest)
+        if(i>=0)stage.choices[i].rank-=1000
+      }
+    }
+    const suggested=bestRoute(stages)
+    for(const [i,stage] of stages.entries()){
+      const key=stage.kind,dest=project.destinations[key]
+      const label=key==='video'?'图生视频':'文生图'
+      const wrap=el('div',container)
+      el('label',wrap,label)
+      const select=el('select',wrap)
+      select.setAttribute('aria-label','长视频'+label)
+      select.add(new Option('请选择可用画布',''))
+      stage.choices.forEach((c,j)=>select.add(new Option(c.t.label,j)))
+      const selected=dest?routeIndex(stage.choices,dest):stage.choices.indexOf(suggested[i]||stage.choices.find(c=>!c.why.length)||stage.choices[0])
+      select.value=selected<0?'':String(selected)
+      const note=el('p',wrap)
+      const choose=()=>{
+        const item=select.value===''?null:stage.choices[+select.value]
+        targets[key]=item
+        note.textContent=!item?(dest?'原定画布未连接，请核对后重新选择。':'请打开可用的'+label+'工作流并刷新。'):item.why.join(' ')||'已通过检查'
+        note.className=!item||item.why.length?'error':''
+        if(item&&!item.why.length)project.destinations[key]={key:item.key,tabId:item.t.tabId}
+        budget()
+      }
+      select.onchange=choose;choose()
+      fullPicker(select,{title:label,describe:o=>{
+        const c=stage.choices[+o.value]
+        return {...pageInfo(c.t),group:c.key}
+      }})
+    }
+    say('请核对画布、各段来源和提交次数。')
+  }
+  $('longScan').onclick=act(routes)
+
+  const unresolved=s=>!todo(s)&&s.state!=='done'
+  const allDone=()=>project.shots.every(s=>s.state==='done'&&s.file)
+  function cost(list){
+    const {images,videos,amount}=estimate(list,project.pic,project.sec)
+    return '剩余最多 '+(images+videos)+' 次生成（'+images+' 图、'+videos+' 视频）。'+
+      (amount===null?'可填单价估算，实际以平台账单为准。':'约 '+amount.toFixed(2)+' 积分，以账单为准。')
+  }
+  function issue(work){
+    if(!work.length)return '没有待执行镜头。'
+    if([project.pic,project.sec].some(x=>x!==''&&(!Number.isFinite(+x)||+x<0)))return '请检查估算单价。'
+    const {image,video}=targets
+    if(!video||video.why.length)return '请检查图生视频画布。'
+    if(work.some(needsImage)){
+      if(!image||image.why.length)return '请检查文生图画布。'
+      if(image.key===video.key||new URL(image.t.url).origin!==new URL(video.t.url).origin)return '请选同一站点的两个不同画布。'
+    }
+    for(const s of work){
+      const i=project.shots.indexOf(s)
+      if(!s.motion.trim()||needsImage(s)&&!s.scene.trim())return '请补全第 '+(i+1)+' 段的画面与运镜。'
+      if(s.source==='ref'&&!project.ref)return '请先添加参考图。'
+      if(s.source==='tail'&&!project.shots[i-1]?.file&&!work.includes(project.shots[i-1]))return '第 '+(i+1)+' 段需要上一段视频。'
+    }
+    return ''
+  }
+  function budget(){
+    const shots=project.shots,finished=shots.filter(s=>s.state==='done').length
+    $('longProgress').max=shots.length;$('longProgress').value=finished
+    $('longName').textContent=project.title
+    $('longInfo').textContent=modes[project.mode]+' · '+project.seconds+' 秒 · '+project.ratio+' · '+project.quality+' · 完成 '+finished+' / '+shots.length+' 段'
+    const waiting=shots.findIndex(unresolved)
+    const message=waiting>=0?'请先处理第 '+(waiting+1)+' 段的回执或短片。':allDone()?'':issue(shots.filter(todo))
+    $('longBill').textContent=allDone()?'全部短片已就绪。':cost(shots)+' '+message
+    $('longStart').disabled=!!message||allDone()
+    $('longStart').textContent=finished?'核对并继续未完成片段':'预览并确认'
+    $('longCompose').disabled=!allDone()
+    $('longVoiceName').textContent=project.voice?.name||'未添加旁白，保留原声。'
+    $('longMute').hidden=!project.voice
+  }
+  async function attach(s,file,manual){
+    const report=await sample(file,5)
+    if(report.duration<s.seconds-.3||report.duration>s.seconds+1)fail('片长与计划不符，请核对任务和文件。')
+    const ratio=project.ratio.split(':').map(Number)
+    const wrong=Math.abs(report.width/report.height/(ratio[0]/ratio[1])-1)>.06
+    if(!manual&&(wrong||!report.changes||report.black))fail('片段尺寸或运动检查有疑问，请核对后手动导入。')
+    if(manual&&!await askUser('核对第 '+(project.shots.indexOf(s)+1)+' 段',file.name+'\n'+report.summary+
+      (wrong?'\n画幅不同，合成时会保留黑边。':'')+'\n请确认文件对应任务 '+(s.videoTask||'（手动提供）')+'，将仅保存在本机。','采用此片段'))return
+    Object.assign(s,{file,summary:report.summary,end:Math.min(report.duration,s.seconds),state:'done',manual})
+    clearMovie()
+    await save()
+  }
+  function draw(){
+    const root=$('longShots')
+    root.replaceChildren()
+    let t=0
+    for(const [i,s] of project.shots.entries()){
+      const row=el('details',root,'','card')
+      row.open=unresolved(s)||i===project.shots.findIndex(todo)
+      const title=el('summary',row,'第 '+(i+1)+' 段 · '+t+'–'+(t+s.seconds)+' 秒 · '+status[s.state])
+      t+=s.seconds
+      const source=el('select',el('label',row,'起始画面'))
+      for(const [key,name] of Object.entries(labels))if(!(key==='tail'&&!i||key==='ref'&&!project.ref))source.add(new Option(name,key))
+      source.value=s.source;source.disabled=s.state!=='waiting'
+      const fields={}
+      for(const [key,title] of [['scene','画面'],['motion','运镜与动作'],['caption','字幕']]){
+        const label=el('label',row,title)
+        const f=el(key==='caption'?'input':'textarea',label)
+        fields[key]=label
+        f.value=s[key];f.maxLength=key==='caption'?51:5000
+        f.disabled=key==='scene'?s.state!=='waiting':key==='motion'&&!todo(s)
+        f.oninput=()=>{s[key]=f.value;clearMovie();budget()}
+      }
+      fields.scene.hidden=s.source!=='fresh'
+      source.onchange=act(async()=>{
+        s.source=source.value;fields.scene.hidden=s.source!=='fresh'
+        await routes()
+      })
+      if(s.imageTask)el('p',row,'图片任务 '+s.imageTask)
+      if(s.videoTask)el('p',row,'视频任务 '+s.videoTask)
+      if(s.summary)el('p',row,s.summary)
+      const actions=el('div',row,'','row')
+      if(s.file)button(actions,'下载分段',()=>download(s.file,'shot-'+String(i+1).padStart(3,'0')+(s.file.type.includes('webm')?'.webm':'.mp4')))
+      if(s.state==='waiting'||s.state==='ready'){
+        button(actions,'只生成这段',()=>run(i))
+      }
+      if(!['image','video'].includes(s.state)){
+        const upload=el('input',el('label',actions,'导入本段视频','button'))
+        upload.type='file';upload.accept='video/*';upload.hidden=true
+        upload.onchange=act(async()=>{
+          const file=upload.files[0];upload.value=''
+          if(!file)return
+          await noPending()
+          await attach(s,file,true)
+          draw();await routes()
+        })
+      }
+      if(s.state!=='waiting'){
+        button(actions,s.state==='done'?'重做本段':'核对后重置本段',async()=>{
+          await noPending()
+          if(!await askUser('重置第 '+(i+1)+' 段？','请先核对平台任务与账单。重做可能再次扣费，将移除本段短片，保留已核实的图片及后续短片。后续尾帧衔接可能需要单独重做。','只重置，不提交'))return
+          for(const k of ['file','videoTask','summary','receipt','end','manual'])delete s[k]
+          s.state=s.png?'ready':'waiting'
+          clearMovie();await save();draw();await routes()
+        },'link')
+      }
+    }
+    budget()
+  }
+  async function open(item){
+    clearMovie()
+    project=item;targets={};showReference()
+    page('long')
+    $('longSetup').hidden=true;$('longPlan').hidden=false
+    $('longPicPrice').value=item.pic;$('longSecPrice').value=item.sec
+    $('longAuto').checked=item.auto
+    const {studioLog=[]}=await chrome.storage.local.get('studioLog')
+    for(const s of item.shots.filter(x=>['image','video'].includes(x.state))){
+      const receipt=studioLog.find(e=>e.id===s.receipt&&e.project===item.id&&e.kind===s.state)
+      if(!receipt?.task)continue
+      if(s.state==='video'){
+        s.state='missing';s.videoTask=receipt.task
+      }else{
+        const image=(await allItems()).find(x=>x.type==='image'&&x.id===s.receipt&&x.task===receipt.task)
+        if(image){s.png=image.file;s.imageTask=image.task;s.state='ready'}
+      }
+    }
+    draw();await routes()
+  }
+  async function render(){
+    if(!allDone())fail('请先补齐全部短片。')
+    clearMovie()
+    await save()
+    editor=new AbortController();running(true)
+    $('longMovie').hidden=false
+    $('longMovie').scrollIntoView({block:'nearest'})
+    try{
+      const movie=await compose({clips:project.shots.map(s=>({file:s.file,start:0,end:s.end,caption:s.caption})),
+        voice:project.voice,ratio:project.ratio,canvas:$('longCanvas'),progress:say,signal:editor.signal})
+      const report=await sample(movie,6,{ratio:project.ratio,seconds:project.seconds})
+      $('longCanvas').hidden=true
+      const root=$('longResult')
+      el('p',root,report.summary)
+      const video=el('video',root)
+      video.src=url=URL.createObjectURL(movie);video.controls=true;video.muted=true
+      button(root,'下载成片',()=>download(movie,'film-'+Date.now()+(movie.type.includes('mp4')?'.mp4':'.webm')),'primary')
+      $('longMovie').scrollIntoView({block:'nearest'})
+      say('本机合成完成，请预览后下载。')
+    }finally{editor=null;running(false)}
+  }
+  $('longCompose').onclick=act(render)
+  $('longStart').onclick=act(()=>run())
+  async function run(index){
+    if(project.shots.some(unresolved))fail('请先处理待核对的任务或补齐短片。')
+    const work=index===undefined?project.shots.filter(todo):[project.shots[index]]
+    const reason=issue(work)
+    if(reason)fail(reason)
+    const {video,image}=targets
+    await noPending()
+    const preview=work.map(s=>{
+      if(needsImage(s))step(image,s)
+      step(video,s)
+      return '第 '+(project.shots.indexOf(s)+1)+' 段 · '+s.seconds+' 秒 · '+(s.png?'沿用已核实原图':labels[s.source])+'\n'+(needsImage(s)?s.scene+'\n':'')+s.motion
+    })
+    const pageNames=[work.some(needsImage)&&image.t.label,video.t.label].filter(Boolean)
+    if(!await askUser('核对 '+work.length+' 段 · '+project.quality+' · '+project.ratio,
+      pageNames.join(' → ')+'\n'+cost(work)+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。遇到异常停止，不重试。\n\n'+preview.join('\n\n'),'确认生成'))return
+    running(true)
+    try{
+      await locked(async()=>{
+        await noPending();await save()
+        await preflight(video,true)
+        if(work.some(needsImage))await preflight(image,false)
+        for(const s of work){
+          const i=project.shots.indexOf(s)
+          const status=msg=>say('第 '+(i+1)+' / '+project.shots.length+' 段 · '+msg)
+          const meta={from:needsImage(s)?image.key:video.key,to:video.key,project:project.id,shot:{index:i+1,total:project.shots.length}}
+          const options={status,check,beforeSubmit:async record=>{
+            s.state=record.kind;s.receipt=record.id;await save()
+          }}
+          await next()
+          if(needsImage(s)){
+            const part=step(image,s)
+            await writePlan([part],()=>preflight(part,false))
+            const result=await imageStage(part,meta,options)
+            s.png=result.file;s.imageTask=result.record.task;s.state='ready'
+            await save()
+            await archive(result.record,'已核实 PNG')
+          }
+          await next()
+          const png=s.png||(s.source==='ref'?project.ref:await tailFrame(project.shots[i-1].file,project.shots[i-1].end))
+          const part=step(video,s)
+          await writePlan([part],()=>preflight(part,true))
+          options.onVideo=async(record,fetchClip)=>{
+            s.state='missing';s.videoTask=record.task;await save()
+            status('核对视频原件')
+            const file=await fetchClip()
+            await attach(s,file,false)
+          }
+          await videoStage(part,png,meta,options,s.imageTask||(s.source==='ref'?project.refTask:undefined))
+          budget()
+        }
+      })
+      say('已完成本次选择的片段。')
+    }finally{
+      running(false)
+      draw()
+      if(project.shots.some(unresolved))await displayReceipt()
+    }
+    if(allDone()&&project.auto)await render()
+  }
+  function list(card,item,refresh){
+    el('h3',card,item.title)
+    el('p',card,'长视频 · '+item.seconds+' 秒 · 已完成 '+item.shots.filter(s=>s.state==='done').length+' / '+item.shots.length+' 段')
+    button(card,'打开长视频',()=>open(item))
+    button(card,'删除',async()=>{
+      if(!await askUser('删除本机长视频项目？','将移除保存的脚本、原图和分段视频。请提前下载需要的文件。','删除本机项目'))return
+      await locked(async()=>{await noPending();await removeItem(item.id)})
+      await refresh()
+    },'link')
+  }
+  return {setup,list}
+}

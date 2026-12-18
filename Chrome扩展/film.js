@@ -71,7 +71,7 @@ export async function sample(file,n=6,expected={}){
     if(expected.ratio&&Math.abs(w/h-expected.ratio.split(':').reduce((a,b)=>a/b))>.015)issues.push('宽高比不同')
     const audio=v.webkitAudioDecodedByteCount>0?'已解码音轨':'音轨未确认'
     const summary=[w+'×'+h,v.duration.toFixed(2)+' 秒',changes+'/'+(n-1)+' 处变化',audio,...issues].join(' · ')
-    return {frames,summary,duration:v.duration}
+    return {frames,summary,duration:v.duration,changes,black,width:w,height:h}
   }finally{release(v)}
 }
 export async function compose({clips,voice,ratio,canvas,progress,signal}){
@@ -86,7 +86,7 @@ export async function compose({clips,voice,ratio,canvas,progress,signal}){
   const rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:4800000})
   const chunks=[],videos=[]
   rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)}
-  let track
+  let track,closing=false
   try{
     await audio.resume()
     if(voice){
@@ -94,10 +94,13 @@ export async function compose({clips,voice,ratio,canvas,progress,signal}){
       track=audio.createBufferSource()
       track.buffer=buffer;track.connect(mix)
     }
-    for(const clip of clips){
+    // Keep only the current and next decoder alive for long timelines.
+    const prepare=async index=>{
+      const clip=clips[index]
       signal.throwIfAborted()
       const v=await openVideo(clip.file)
-      videos.push(v)
+      if(closing||signal.aborted){release(v);throw Error('合成已经停止。')}
+      videos[index]=v
       if(!Number.isFinite(clip.start)||!Number.isFinite(clip.end)||clip.start<0||clip.end<=clip.start||clip.end>v.duration+.02)
         throw Error('请检查片段起止秒数。')
       const src=audio.createMediaElementSource(v),gain=audio.createGain()
@@ -105,10 +108,15 @@ export async function compose({clips,voice,ratio,canvas,progress,signal}){
       src.connect(gain);gain.connect(mix)
       await seek(v,clip.start)
       v.muted=false
+      return v
     }
+    let prepared=await prepare(0)
     const ended=once(rec,'stop',Math.ceil(clips.reduce((sum,c)=>sum+c.end-c.start,0)*2000)+30000)
+    ended.catch(()=>{})
     rec.start(1000);track?.start()
-    for(const [i,v] of videos.entries()){
+    for(const [i,clip] of clips.entries()){
+      const v=prepared
+      const next=i+1<clips.length?prepare(i+1).catch(error=>({error})):null
       const {end,caption}=clips[i]
       progress('正在合成 '+(i+1)+' / '+clips.length)
       signal.throwIfAborted()
@@ -130,14 +138,35 @@ export async function compose({clips,voice,ratio,canvas,progress,signal}){
         await new Promise(r=>setTimeout(r,25))
       }while(v.currentTime<end&&!v.ended)
       v.pause()
+      release(v);delete videos[i]
+      if(next){
+        prepared=await next
+        if(prepared.error)throw prepared.error
+      }
     }
     rec.stop();await ended
     if(!chunks.length)throw Error('未产生视频数据。')
     return new Blob(chunks,{type:rec.mimeType})
   }finally{
+    closing=true
     if(rec.state!=='inactive')rec.stop()
     videos.forEach(release)
     stream.getTracks().forEach(t=>t.stop())
     await audio.close()
   }
+}
+
+// Decode the last frame actually included in the cut, at native resolution.
+export async function tailFrame(file,end){
+  const v=await openVideo(file)
+  try{
+    const until=Math.min(v.duration,end||v.duration)
+    await seek(v,Math.max(0,until-.01))
+    const c=document.createElement('canvas')
+    c.width=v.videoWidth;c.height=v.videoHeight
+    c.getContext('2d').drawImage(v,0,0)
+    const png=await new Promise(ok=>c.toBlob(ok,'image/png'))
+    if(!png||png.size>18*1024*1024)throw Error('不能提取可上传的尾帧，请检查素材。')
+    return png
+  }finally{release(v)}
 }
