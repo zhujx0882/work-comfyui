@@ -1,5 +1,6 @@
 import {pageInfo} from './picker.js'
 import {probe,dispatch,execute,reread,handoffKey,expectedGraph,withHandoff,readTaskList} from './bridge.js'
+import {videoFile} from './clip.js'
 import {validate} from './plan.js'
 import {checkOriginal,videoPlan,transferOriginal,waitForTask} from './chain.js'
 import {pending,watch,ledgerKey,archive,baseline,recentCard} from './recovery.js'
@@ -214,7 +215,7 @@ export async function submit(item,meta,request,output,options){
     }
     if(card&&!next.confirmed&&!next.sending&&next.waiting&&next.ticket===initial.ticket){
       // An active card alone is never a receipt. Require an event on this
-      // ticket, the exact number, and explicit confirmation before binding.
+      // ticket, the exact number and the caller's approved matching policy.
       const events=next.candidates.filter(c=>!seen.includes(c.id))
       if(events.length===1&&events[0].id===card.id){
         check()
@@ -298,13 +299,8 @@ export async function videoStage(item,file,meta,options,imageTask){
   const {guard}=await preflight(item,false)
   const {record,done}=await submit(item,{...meta,sourcePNG},guard,null,options)
   await archive(record,'视频完成')
-  if(options.onVideo)await options.onVideo(record,()=>videoFile(t,done,plan.save))
+  if(options.onVideo)await options.onVideo(record,()=>videoFile(t,done,plan.save,{...options,continuous:true}))
   return record
-}
-async function videoFile(t,done,node){
-  const {encoded,webm}=await dispatch(t,{task:'clip',ticket:done.ticket,id:done.id,node})
-  const type=webm?'video/webm':'video/mp4'
-  return new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],webm?'clip.webm':'clip.mp4',{type})
 }
 export async function recoverVideo(item,record){
   const {t}=item

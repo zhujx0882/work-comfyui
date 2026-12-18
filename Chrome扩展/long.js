@@ -61,7 +61,7 @@ function subtitles(shots){
 
 export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,resolvePrior,previewOnly,home,displayReceipt}){
   let writePrompts,project,targets={},paused=false,stop=false,editor,url='',refURL=''
-  let stage='',holding=false,joined=0
+  let stage='',holding=false,joined=0,reading
   const active=()=>!$('longControls').hidden
   function progress(label){
     stage=label
@@ -102,7 +102,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     check()
   }
   $('longStop').onclick=()=>{
-    stop=true;editor?.abort();progress(stage)
+    stop=true;editor?.abort();reading?.abort();progress(stage)
     $('longPause').hidden=true;$('longStop').disabled=true
     say(editor?'正在停止本机合成。':'不会撤回已提交的任务。')
   }
@@ -604,8 +604,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     if(await previewOnly(written,scope+' · '+project.quality+' · '+project.ratio+'\n'+preview.join('\n\n')))return
     await noPending()
     if(!await askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
-      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。遇到异常停止，不重试。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
+      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一新任务与本次唯一执行事件编号一致时自动接续。成片按任务号从任务卡或编辑器取回，网络异常时自动重试读取，不重复提交。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
     await written.verify()
+    reading=new AbortController()
     running(true)
     try{
       await locked(async()=>{
@@ -619,14 +620,20 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
           const status=msg=>{
             row.classList.add('current')
             badge.textContent='制作中'
-            progress('正在制作第 '+(i+1)+' 段')
+            progress('第 '+(i+1)+' 段 · '+(msg.includes('取回重试')?'正在自动取回短片':'正在制作'))
             if(!stop)say(msg)
           }
           const meta={from:needsImage(s)?image.key:video.key,to:video.key,project:project.id,shot:{index:i+1,total:project.shots.length}}
-          const confirmReceipt=(card,record)=>askUser('\u6838\u5bf9\u7b2c '+(i+1)+' \u6bb5'+(record.kind==='image'?'\u56fe\u7247':'\u89c6\u9891')+'\u4efb\u52a1\u53f7',
-            '\u63d0\u4ea4\u65f6\u95f4 '+new Date(record.time).toLocaleString()+'\n\u539f\u9875\u4efb\u52a1 '+card.id+' \u00b7 '+card.phase+
-            '\n\u8bf7\u5bf9\u7167\u5e73\u53f0\u7684\u4efb\u52a1\u7f16\u53f7\u3001\u5de5\u4f5c\u6d41\u548c\u65f6\u95f4\u3002\u786e\u8ba4\u540e\u5c06\u6309\u539f\u8ba1\u5212\u7ee7\u7eed\u3002\u53d6\u6d88\u5c06\u6682\u505c\u540e\u7eed\u6b65\u9aa4\uff0c\u5df2\u63d0\u4ea4\u7684\u4efb\u52a1\u4ecd\u53ef\u80fd\u6263\u8d39\u3002','\u7f16\u53f7\u4e00\u81f4\uff0c\u7ee7\u7eed\u8ddf\u8e2a')
-          const options={status,check,confirmReceipt,beforeQueueStop:async record=>{
+          // The batch approval covers a single matching pair on the original
+          // page. submit() checks the card and event again before binding.
+          const confirmReceipt=async(card,record)=>{
+            check()
+            if(record.project!==project.id||record.shot?.index!==i+1||record.id!==s.receipt||
+               !card.named||card.other||!/^\d{15,24}$/.test(card.id)||record.seen.includes(card.id))return false
+            status('正在复核原页任务号 '+card.id)
+            return true
+          }
+          const options={status,check,signal:reading.signal,confirmReceipt,beforeQueueStop:async record=>{
             if(s.receipt!==record.id)return
             delete s.receipt
             s.state=s.png?'ready':'waiting'
@@ -674,6 +681,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
       try{await save()}catch{throw Error(message+' 最新状态未能保存，请核对任务后再继续。')}
       throw Error(message)
     }finally{
+      reading=null
       running(false)
       draw()
       if(project.shots.some(unresolved))await displayReceipt()

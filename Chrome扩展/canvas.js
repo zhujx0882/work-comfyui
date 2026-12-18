@@ -54,21 +54,32 @@ export async function canvas(request = {}, offline = null) {
       const params=new URLSearchParams({filename,subfolder,type:'output'})
       const url=new URL(api.apiURL('/view?'+params),location.href)
       if(url.origin!==location.origin||!url.pathname.endsWith('/view')||url.username||url.password)throw Error(video?'视频地址不在当前编辑器，请按任务号下载后导入。':'原图地址不在当前编辑器。')
+      const unavailable=()=>({ok:true,retryClip:true,notice:'平台已完成，视频暂时无法读取。请保留原页，按任务号取回，勿重复生成。'})
       let res
-      try{res=await fetch(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(video?90000:30000)})}
+      try{res=await fetch(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(video?20000:30000)})}
       catch(e){
-        if(video)throw Error('平台已完成，视频读取超时或连接失败。可按任务号下载后导入，无需重新生成。')
+        if(video)return unavailable()
         throw e
       }
+      if(video&&(!res.body||[404,408,425,429].includes(res.status)||res.status>=500))return unavailable()
       if(!res.ok||!res.body)throw Error(video?'平台已完成，视频读取失败（HTTP '+res.status+'）。请按任务号下载并导入，勿重做。':'无法读取平台原图。')
       const reader=res.body.getReader(),parts=[]
       let size=0
       while(true){
-        const {done,value}=await reader.read()
+        let chunk
+        try{chunk=await reader.read()}catch(e){if(video)return unavailable();throw e}
+        const {done,value}=chunk
         if(done)break
         size+=value.length
         if(size>(video?32:18)*1024*1024){await reader.cancel();throw Error(video?'视频超过 32 MiB，请手动导入。':'原图超过 18 MiB。')}
         parts.push(value)
+      }
+      if(video){
+        const body=new Blob(parts)
+        if(!size||Number(res.headers.get('content-length'))>size)return unavailable()
+        const bytes=new Uint8Array(await body.slice(0,12).arrayBuffer())
+        if(/\.webm$/i.test(filename)?![26,69,223,163].every((b,i)=>bytes[i]===b):
+          String.fromCharCode(...bytes.slice(4,8))!=='ftyp')return unavailable()
       }
       if(j!==window[slot]||j.ticket!==request.ticket||fingerprint()!==token)throw Error('取图期间页面或任务已更换。')
       const encoded=await new Promise((resolve,reject)=>{
