@@ -266,12 +266,22 @@ export async function canvas(request = {}, offline = null) {
       // editable snapshot or inside a subgraph. Never send model names back.
       const byId=new Map(graph._nodes.map(n=>[String(n.id),n]))
       const placeholder=key=>/^UNKNOWN(?:_\d+)?$/i.test(key)
+      const selfLift=Object.values(output).some(n=>n?.class_type==='SelfLiftAvatarH3Sampler')
       for(const [id,node] of Object.entries(output)){
         const inputs=node?.inputs||{}
         const label='#'+text(id)
         const live=byId.get(id)
         if(Object.keys(inputs).some(placeholder)||live?.widgets?.some(w=>placeholder(w?.name)))
           blockers.push(label+' 含 UNKNOWN 占位参数，请检查缺失节点')
+        if(node?.class_type==='SelfLiftAvatarH3Sampler'){
+          // The server validates this enum even while its control is hidden.
+          const key='highres_tiling_mode'
+          const widget=live?.widgets?.find(w=>w.name===key)
+          const mode=inputs[key]
+          if((Object.hasOwn(inputs,key)||widget)&&
+            (!String(mode??'').trim()||Array.isArray(widget?.options?.values)&&!widget.options.values.includes(mode)))
+            blockers.push(label+' 请展开 highres_tiling，选择有效的 highres_tiling_mode（如 Global stream）')
+        }
         if(node?.class_type==='MiniMaxH3Easy'&&['reference','参考生视频','image','图生或首尾帧'].includes(inputs.mode)){
           // Inspect only this generator's connected loader. Other H3 loaders
           // in a combined graph may intentionally have no local media.
@@ -301,6 +311,13 @@ export async function canvas(request = {}, offline = null) {
           if(loader?.class_type==='MiniMaxH3EasyMediaLoader'){
             for(const [key,link] of Object.entries(loader.inputs||{})){
               if(!/^images(?:_[2-9])?$/.test(key))continue
+              // This hosted loader advertises IMAGE sockets but rejects the
+              // keyword at runtime. Only block the observed SelfLift family.
+              if(source(link)){
+                const message='#'+text(inputs.media[0])+' 的 '+key+' 直连可能被 H3 后端拒绝。请断开该线并使用媒体加载器的“上传媒体”'
+                if(selfLift&&key==='images')blockers.push(message)
+                else warnings.push(message)
+              }
               const origin=source(link)
               if(origin?.class_type!=='LoadImage')continue
               const file=origin.inputs?.image
@@ -365,7 +382,8 @@ export async function canvas(request = {}, offline = null) {
     // Bind recovery to the submitted topology, even after a fresh read.
     // Retain no text fields or raw error messages in this comparison.
     const recoveryKey=()=>JSON.stringify([token,nodes.map(n=>[n.id,n.type,n.inputs,
-      n.meta.find(f=>f.name==='@模式')?.value,n.fields.find(f=>f.name==='batch_size'&&typeof f.value==='number')?.value])])
+      n.meta.find(f=>f.name==='@模式')?.value,n.fields.find(f=>f.name==='batch_size'&&typeof f.value==='number')?.value,
+      n.fields.find(f=>f.name==='highres_tiling'&&typeof f.value==='boolean')?.value])])
     if(request.diagnosis){
       const d=request.diagnosis
       if(!activeJob?.confirmed||!activeJob.terminal||!activeJob.failure||activeJob.api!==api||
@@ -396,7 +414,10 @@ export async function canvas(request = {}, offline = null) {
     if(request.task){
       if(offline)throw Error('工作流文件不支持运行。')
       let job=window[slot]
-      if(!job||job.graph!==graph||job.api!==api||job.flow!==flow){
+      // An editor can outlive an extension reload. Refresh obsolete listeners
+      // only when starting a new, unlocked job. Never discard pending tickets.
+      const obsolete=request.task==='run'&&job&&job.version!==4&&!job.active&&!job.waiting&&!job.sending
+      if(!job||obsolete||job.graph!==graph||job.api!==api||job.flow!==flow){
         if(request.task!=='status'&&request.task!=='run')throw Error('执行环境已变更。')
         job?.clear?.()
         const listeners=[]
@@ -406,7 +427,7 @@ export async function canvas(request = {}, offline = null) {
         const candidates=new Map()
         const empty=()=>({id:'',phase:'尚未提交任务',time:0,active:false,waiting:false,stopping:false,
           sending:false,confirmed:false,ticket:'',terminal:false,failure:null})
-        job={api,graph,flow,...empty(),
+        job={version:4,api,graph,flow,...empty(),
           status(){
             const {phase,time,active,id,stopping,confirmed,ticket,sending,waiting,failure}=this
             return {ok:true,phase,time,active,id,stopping,confirmed,ticket,sending,waiting:waiting||sending,failure,
@@ -471,7 +492,9 @@ export async function canvas(request = {}, offline = null) {
               if(k==='execution_error'){
                 // Keep raw exceptions (paths, prompts or keys) inside the page.
                 const reason=[d.exception_type,d.exception_message,d.message].filter(v=>typeof v==='string').map(v=>v.slice(0,2048)).join(' ')
-                const [kind,message]=/OutOfMemoryError|out of memory|显存不足|显存溢出/i.test(reason)?['memory','内存或显存不足']:
+                const [kind,message]=/unsupported H3 block patch/i.test(reason)?['h3patch','H3 全局分块与模型补丁不兼容']:
+                  /MiniMaxH3EasyMediaLoader.*unexpected keyword argument ['"]images['"]/i.test(reason)?['h3media','H3 媒体加载器拒绝 images 直连']:
+                  /OutOfMemoryError|out of memory|显存不足|显存溢出/i.test(reason)?['memory','内存或显存不足']:
                   /FileNotFoundError|no such file|file not found|找不到文件/i.test(reason)?['file','找不到文件']:
                   /shape mismatch|shapes cannot be multiplied|size mismatch|尺寸不匹配/i.test(reason)?['shape','输入尺寸或模型不匹配']:
                   /missing required input|required input is missing|缺少必需输入/i.test(reason)?['input','缺少必需输入']:

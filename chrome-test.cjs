@@ -441,6 +441,31 @@ async function run(){
   assert.match(await outer.locator('.observed details').textContent(),/9000000000000000006 · 结果可下载 · 00:11 · 2026-05-01 07:32:01/)
   assert(await outer.getByRole('button',{name:'运行一次'}).isDisabled())
   assert.equal(await outer.getByRole('button',{name:'匹配此回执'}).count(),0)
+  const ledger=outer.getByRole('link',{name:/打开任务与账单/})
+  assert.equal(await ledger.getAttribute('href'),'https://www.runninghub.cn/call-api/bill-task')
+  assert.equal(await ledger.getAttribute('rel'),'noopener noreferrer')
+  const peer=await page('b?source=workbench')
+  const alternate=await page('b?source=other')
+  const unrelated=await page('b2')
+  const template=await b.evaluate(()=>document.querySelector('aside').outerHTML)
+  for(const other of [peer,alternate,unrelated]){
+    await other.evaluate(html=>document.body.insertAdjacentHTML('beforeend',html),template)
+  }
+  await unrelated.evaluate(()=>document.querySelectorAll('.history-id')[1].textContent='taskid: 9000000000000000009')
+  await pressOuter('核对同工作流其他页')
+  const evidence=outer.locator('.siblings')
+  assert.match(await evidence.innerText(),/9000000000000000006 · 2026-05-01 07:32:01.*结果可下载/)
+  assert.match(await evidence.innerText(),/已查 2 页.*发现 1 条待核对/)
+  assert.doesNotMatch(await evidence.innerText(),/private-|900000000000000000[159]/)
+  assert(await outer.getByRole('button',{name:'运行一次'}).isDisabled())
+  await peer.close()
+  await alternate.close()
+  await unrelated.close()
+  await pressOuter('核对同工作流其他页')
+  assert.match(await evidence.innerText(),/复制原标签页/)
+  assert.doesNotMatch(await evidence.innerText(),/9000000000000000006/)
+  assert.equal(await b.frames()[1].evaluate(()=>window.submits),1)
+  console.log('PASS • read-only sibling receipt check, exact workflow path, deduplication, privacy, no retries')
   // A missing name may arrive after the first active observation. Drop
   // the stale candidate from both the row and the restored session.
   await b.evaluate(()=>document.querySelector('#history-test .history-name__title').hidden=true)
@@ -459,6 +484,10 @@ async function run(){
   await pressOuter('刷新状态')
   assert.match(await outer.innerText(),/9000000000000000002 · 生成中/)
   assert.doesNotMatch(await outer.innerText(),/9000000000000000001|private-title|只有提交前的记录|网页提示重新加载|任务列表为空/)
+  const activeMarkup=await b.evaluate(()=>document.querySelector('#running').innerHTML)
+  await b.evaluate(()=>document.querySelector('#running').innerHTML='<div>taskid: 9000000000000000002 运行时长: 00:44 任务失败</div><button>重试</button>')
+  await pressOuter('刷新状态')
+  assert.match(await outer.innerText(),/9000000000000000002 · 失败/)
   await b.evaluate(()=>{
     document.querySelector('#running').hidden=true
     document.querySelector('aside').insertAdjacentHTML('beforeend','<div>taskid: 9000000000000000004 运行时长: 00:15 <button>下载</button></div>')
@@ -471,7 +500,11 @@ async function run(){
   await click('#read')
   await pressOuter('刷新状态')
   assert.match(await outer.innerText(),/9000000000000000002 · 任务卡暂时不可见/)
-  await b.evaluate(()=>document.querySelector('#running').hidden=false)
+  await b.evaluate(markup=>{
+    const card=document.querySelector('#running')
+    card.innerHTML=markup
+    card.hidden=false
+  },activeMarkup)
   await pressOuter('刷新状态')
   assert.match(await outer.innerText(),/9000000000000000002 · 生成中/)
   assert.doesNotMatch(await outer.innerText(),/9000000000000000001|private-title/)
@@ -489,6 +522,8 @@ async function run(){
   p.once('dialog',d=>d.accept())
   await pressOuter('结束跟踪')
   assert.doesNotMatch(await outer.innerText(),/9000000000000000002/)
+  assert.equal(await ledger.count(),0)
+  assert.equal(await outer.getByRole('button',{name:'核对同工作流其他页'}).count(),0)
   console.log('PASS • parent task cards, 19-digit IDs, completion, privacy, competing jobs and no retry')
   await a.evaluate(()=>{
     const graph=window.app.graph
@@ -729,6 +764,34 @@ async function run(){
   assert.equal(await submit(),initialSubmits+1)
   assert.equal(mockedAI,aiBeforeFailure)
   console.log('PASS • scoped failure hints, private errors, node focus, guarded batch preview, apply and undo without retry')
+  await a.evaluate(()=>{
+    const graph=window.app.graph
+    graph._nodes=[{id:989,type:'SelfLiftAvatarH3Sampler',widgets:[
+      {name:'highres_tiling',value:true},{name:'highres_tiling_mode',value:'global_stream'}]}]
+    graph.links={}
+    window.app.graphToPrompt=async()=>({output:{
+      989:{class_type:'SelfLiftAvatarH3Sampler',inputs:Object.fromEntries(graph._nodes[0].widgets.map(w=>[w.name,w.value]))}
+    }})
+    window.app.queuePrompt=async()=>{
+      window.submits++
+      window.emit('execution_error',{prompt_id:'patch-test',node_id:989,exception_message:'selflift-Avatar global: unsupported H3 block patch; private-failure'})
+      return {prompt_id:'patch-test'}
+    }
+  })
+  await click('#read')
+  p.once('dialog',d=>d.accept())
+  await control('运行一次')
+  await checkStatus(/节点 #989 失败.*模型补丁/)
+  assert.doesNotMatch(await task.innerText(),/private-failure/)
+  await control('预览关闭高分辨率分块')
+  assert.match(await p.innerText('#diff'),/#989 · highres_tiling/)
+  const flags=()=>a.evaluate(()=>window.app.graph._nodes[0].widgets.map(w=>w.value))
+  assert.deepEqual(await flags(),[true,'global_stream'])
+  await click('#diff .primary')
+  assert.deepEqual(await flags(),[false,'global_stream'])
+  const afterRepair=await submit()
+  assert.equal(afterRepair,initialSubmits+2)
+  console.log('PASS • H3 sampler patch failure, scoped opt-out preview, retained combo and no retry')
   // Planning is local even in AI mode. One tab has an image pipeline,
   // the other an embedded video graph with overlapping numeric node IDs.
   const makeRoute=(video)=>{
@@ -782,7 +845,7 @@ async function run(){
   assert.equal(await p.inputValue('#instruction'),goal)
   assert.equal(await p.locator('#allowed input:checked').count(),0)
   assert.equal(await b.frames()[1].evaluate(()=>window.submits),1)
-  assert.equal(await submit(),initialSubmits+1)
+  assert.equal(await submit(),afterRepair)
   assert.equal(mockedAI,aiBeforeFailure)
   await click('#local')
   await p.fill('#instruction','模仿这个视频')

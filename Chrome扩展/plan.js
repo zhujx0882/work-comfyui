@@ -105,6 +105,8 @@ export function failureAdvice(nodes,failure){
   const node=nodes.find(n=>n.id===failure.node)
   if(!node)return {hint:'无法唯一定位失败节点，请先在网页核对任务详情和子图。'}
   const hint=({
+    h3patch:'请保留有效的 highres_tiling_mode，并尝试关闭 highres_tiling。核对分辨率、时长和显存需求后再决定是否运行。',
+    h3media:'在媒体加载器断开 images 直连，使用“上传媒体”并核对缩略图和启用数量。',
     memory:'先检查批量和分辨率。视频还需检查帧数与模型的显存要求。',
     file:'检查加载节点中的文件是否存在。重新选择平台已有模型或上传缺失素材后，再核对提交图。',
     shape:'检查上游模型、编码器和 VAE 是否配套，再核对各路输入的宽高。',
@@ -112,6 +114,9 @@ export function failureAdvice(nodes,failure){
   })[failure.kind]||'请对照网页报错检查节点参数和上游连线。'
   const result={node,hint}
   const enabled=n=>n?.meta?.find(f=>f.name==='@模式')?.value==='正常'
+  if(failure.kind==='h3patch'&&enabled(node)&&node.type==='SelfLiftAvatarH3Sampler'&&
+    node.fields.some(f=>f.name==='highres_tiling'&&f.value===true))
+    return {...result,change:{id:node.id,name:'highres_tiling',value:false}}
   if(failure.kind!=='memory'||!enabled(node))return result
   let source=node
   if(['KSampler','KSamplerAdvanced','SamplerCustomAdvanced'].includes(node.type)){

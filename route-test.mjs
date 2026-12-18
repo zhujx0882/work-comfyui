@@ -40,3 +40,12 @@ assert.deepEqual(plan.combined.options.map(o=>o.index),[3])
 assert.equal(JSON.stringify(source),before)
 assert.doesNotMatch(JSON.stringify(plan),/private-/)
 console.log('PASS • local intent, live output paths, tied tabs, mixed graphs, missing media, disabled outputs, cycles and privacy')
+
+const direct=await tab({...video,12:node('SelfLiftAvatarH3Sampler',{positive:['9',0]}),10:node('CreateVideo',{images:['12',0]})})
+const native=await tab({...video,8:node('MiniMaxH3EasyMediaLoader',{media_state:JSON.stringify({images:[{filename:'private.png'}]})})})
+const mediaPlan=routePlan([direct,native],'图生视频').stages[0].options
+assert.deepEqual(mediaPlan.map(o=>o.index),[1,0])
+assert.match(mediaPlan[0].hints.join(''),/媒体列表有 1 张图片/)
+assert.match(mediaPlan[1].hints.join(''),/断开 #8.images/)
+assert.doesNotMatch(JSON.stringify(mediaPlan),/private/)
+console.log('PASS • prioritize internal H3 media and flag the incompatible direct input without leaking filenames')

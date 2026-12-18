@@ -1,3 +1,4 @@
+import {parseMedia} from './media.js'
 // Pure, local planner. Never use tab titles or prompt contents to infer graph capabilities.
 const labels={image:'文生图',video:'图生视频',both:'先出图，再做视频',imitate:'视频模仿 · 提取分镜',story:'分镜出图'}
 export function intentOf(text){
@@ -80,9 +81,23 @@ function inspect(nodes){
     if(!enabled(media)||media.type!=='MiniMaxH3EasyMediaLoader')continue
     const image=images.find(i=>i.source&&i.source===source&&enabled(source))
     const hints=['在 #'+gen.id+' 核对参考模式、时长、比例和帧率，并检查模型、编码器和 VAE。']
+    const hosted=path.some(n=>n.type==='SelfLiftAvatarH3Sampler')
+    if(hosted&&source)hints.unshift('此 H3 后端曾拒绝 images 直连。先断开 #'+media.id+'.images，在该节点点“上传媒体”并检查缩略图。')
     if(image){
-      add('both',out,image.focus,[...image.hints,'图像 #'+source.id+' 已接至 #'+media.id+'。检查图像和视频两套提示词。',...hints],1)
+      add('both',out,image.focus,[...image.hints,'图像 #'+source.id+' 已接至 #'+media.id+'。检查图像和视频两套提示词。',...hints],hosted?3:1)
     }else if(!imageSaves.length){
+      if(!source){
+        let count=0
+        try{count=parseMedia(field(media,'media_state')?.value).images.filter(x=>!empty(x?.filename??x)).length}catch{}
+        hints.unshift(count?'#'+media.id+' 媒体列表有 '+count+' 张图片，请核对启用数量、顺序和缩略图。':
+          '未核实参考图。请在 #'+media.id+' 选择“上传媒体”并核对启用数量。')
+        add('video',out,gen,hints,count===1?0:count?1:2)
+        continue
+      }
+      if(hosted){
+        add('video',out,gen,hints,3)
+        continue
+      }
       const loader=enabled(source)&&source.type==='LoadImage'
       const ready=loader&&!empty(field(source,'image')?.value)
       hints.unshift(loader?(ready?'核实 #'+source.id+' 的参考图，确认是目标素材。':'请先在 #'+source.id+' 替换空白或示例图片。'):

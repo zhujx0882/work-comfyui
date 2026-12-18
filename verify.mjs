@@ -117,3 +117,13 @@ console.log('PASS • delayed custom widget serialization settles before success
     assert(!suggest([{...source,fields:[{name:'batch_size',...field}]},sampler]))
   console.log('PASS • memory advice skips shared, bypassed, unsupported or constrained sources')
 }
+
+{
+  const n={id:'989',type:'SelfLiftAvatarH3Sampler',fields:[{name:'highres_tiling',value:true}],meta:[{name:'@模式',value:'正常'}]}
+  const advise=n=>failureAdvice([n],{kind:'h3patch',node:'989'})
+  assert.deepEqual(advise(n).change,{id:'989',name:'highres_tiling',value:false})
+  assert(!advise({...n,fields:[{name:'highres_tiling',value:false}]}).change)
+  assert(!advise({...n,type:'Unrelated'}).change)
+  assert(!advise({...n,meta:[]}).change)
+  console.log('PASS • H3 patch recovery only for enabled SelfLift samplers with tiling turned on')
+}

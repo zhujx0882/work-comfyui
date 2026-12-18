@@ -632,10 +632,10 @@ function readTaskCards(url){
         const created=visibleText(card,'.history-create-time')
         const stamp=/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(created)?created:''
         // A name mismatch is a warning. Equal names never prove ownership.
-        metadata.set(id,{other:Boolean(workflow&&title&&workflow!==title),stamp})
+        metadata.set(id,{other:Boolean(workflow&&title&&workflow!==title),named:Boolean(workflow&&title),stamp})
       }
       const time=body.match(/运行时长\s*[:：]\s*(\d{1,3}:\d{2}(?::\d{2})?)/)?.[1]
-      const state=/生成失败|运行失败|执行失败/.test(body)?'失败':
+      const state=/任务失败|生成失败|运行失败|执行失败/.test(body)?'失败':
         /已取消|已中断/.test(body)?'已取消或中断':
         time&&/下载/.test(body)?'结果可下载 · '+time:
         /生成中/.test(body)?'生成中':/排队中/.test(body)?'排队中':''
@@ -726,6 +726,7 @@ function taskRows(){
           baseline={ticket:saved.ticket,doc:saved.doc,seen:new Set(saved.seen),running:new Set(saved.running)}
       }
       const prior=baseline
+      compare.hidden=!(prior&&status.ticket===prior.ticket&&status.waiting&&!status.sending&&!status.confirmed)
       if(!prior||status.ticket!==prior.ticket||!status.waiting||status.confirmed){
         cards.replaceChildren()
         return
@@ -782,6 +783,57 @@ function taskRows(){
       if(prior.running.size||uncertain.length)
         el('p','可能包含其他会话的任务。请核对网页编号和成品，勿重复提交。',cards)
     }
+    // Recover evidence from an already-open sibling without replacing the
+    // source document, authorizing a retry or claiming an outer task ID.
+    const siblings=el('div','',row,'siblings')
+    const compare=button(row,'核对同工作流其他页',async()=>{
+      const ticket=active?.ticket,prior=baseline
+      siblings.replaceChildren()
+      if(!ticket||ticket!==prior?.ticket||active.confirmed||!active.waiting)return
+      const source=await chrome.tabs.get(t.tabId)
+      if(source.url!==t.url)throw Error('原页面已变化，请先核对网页任务列表。')
+      const path=new URL(t.url)
+      const same=tab=>{
+        if(!tab.url||tab.id===t.tabId||tab.windowId!==source.windowId||tab.discarded)return false
+        const u=new URL(tab.url)
+        return u.origin===path.origin&&u.pathname===path.pathname
+      }
+      const peers=(await chrome.tabs.query({windowId:source.windowId})).filter(same)
+      if(!peers.length){
+        el('p','未找到同一工作流的其他活动页。可用 Chrome 复制原标签页，等待任务列表加载后再核对。',siblings)
+        return
+      }
+      const records=await Promise.all(peers.map(tab=>readTaskList({tabId:tab.id,url:tab.url,embedded:true})))
+      if(!row.isConnected||active?.ticket!==ticket||!active.waiting||active.confirmed||baseline!==prior)return
+      const found=new Set()
+      let missing=0
+      records.forEach((record,i)=>{
+        if(!record||!record.items.length||record.hint)missing++
+        for(const item of record?.items||[]){
+          if(!item.named||item.other||!item.stamp||prior.seen.has(item.id)||found.has(item.id))continue
+          found.add(item.id)
+          if(found.size>8)continue
+          const tab=peers[i]
+          el('p',item.id+' · '+item.stamp+' · '+item.phase,siblings)
+          button(siblings,'查看核对页 '+String(tab.id).slice(-5),async()=>{
+            const current=await chrome.tabs.get(tab.id)
+            if(!same(current)||current.url!==tab.url)throw Error('核对页已变化，请重新核对。')
+            await chrome.tabs.update(tab.id,{active:true})
+          })
+        }
+      })
+      el('p','已查 '+peers.length+' 页，其中 '+missing+' 页列表不完整。'+
+        (found.size?'发现 '+found.size+' 条待核对记录，最多展示 8 条。可能包含旧任务，请对照提交时间、编号和原图。':'未发现可核对的新记录。')+
+        '未认领任务，勿重复提交。',siblings)
+    })
+    compare.hidden=true
+    const ledger=el('a','打开任务与账单 ↗',row)
+    ledger.href='https://www.runninghub.cn/call-api/bill-task'
+    ledger.target='_blank'
+    ledger.rel='noopener noreferrer'
+    ledger.hidden=true
+    const guidance=el('p','按发起时间、工作流和任务号核对。账单可能早于成品卡片，响应失败也可能已扣积分。',row)
+    guidance.hidden=true
     const release=button(row,'结束跟踪',async()=>{
       const ticket=active?.ticket
       if(!ticket||!confirm('已在网页核对该任务已结束或未被接受？结束跟踪不会取消网页任务，若任务仍在运行，重新提交可能重复扣费。'))return
@@ -792,6 +844,11 @@ function taskRows(){
     release.hidden=true
     const show=s=>{
       seq++
+      if(s.ticket!==active?.ticket||!s.waiting||s.confirmed){
+        siblings.replaceChildren()
+        compare.hidden=true
+      }
+      ledger.hidden=guidance.hidden=!(s.waiting&&!s.confirmed&&new URL(t.url).origin==='https://www.runninghub.cn')
       active=s
       if(!s.waiting||s.confirmed)cards.replaceChildren()
       feedback.textContent=s.phase+(s.confirmed?' · '+s.id:'')+(s.time?' · '+new Date(s.time).toLocaleTimeString():'')
@@ -815,10 +872,11 @@ function taskRows(){
           render(true)
           notice('已选中失败节点 #'+node.id+'，未修改参数。')
         })
-        if(change)button(matches,'预览批量降为 1',async()=>{
+        const tiling=change?.name==='highres_tiling'
+        if(change)button(matches,tiling?'预览关闭高分辨率分块':'预览批量降为 1',async()=>{
           if(!scoped(t).some(n=>n.id===change.id))throw Error('请先将 #'+change.id+' 纳入操作范围。')
           await check()
-          const plan=build(t,{summary:'尝试降低 #'+change.id+' 的内存占用，每批只生成一张。应用后不会自动运行。',changes:[change]})
+          const plan=build(t,{summary:tiling?'仅关闭分块开关，保留模式值。可能增加显存占用，应用后不会自动运行。':'尝试降低 #'+change.id+' 的内存占用，每批只生成一张。应用后不会自动运行。',changes:[change]})
           preview([{...plan,diagnosis}])
         })
       }

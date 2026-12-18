@@ -48,9 +48,13 @@ if(image){
     return node.inputs
   }
   const media=source(output[generated[0].id].inputs.media,'MiniMaxH3EasyMediaLoader')
-  const loader=source(media.images,'LoadImage')
   const hash=createHash('sha256').update(readFileSync(image)).digest('hex')
-  assert(typeof loader.image==='string'&&loader.image.split('.')[0]===hash,'云端图片名与本地文件 SHA-256 不匹配')
+  const list=typeof media.media_state==='string'?JSON.parse(media.media_state||'{}'):media.media_state
+  const files=(list?.images??[]).map(item=>typeof item==='string'?item:item?.filename)
+  for(const [key,link] of Object.entries(media))if(/^images(?:_[2-9])?$/.test(key))
+    files.push(source(link,'LoadImage').image)
+  assert(files.length===1&&!(list?.videos?.length),'需要唯一参考图片，不可混合其他图片或视频')
+  assert(typeof files[0]==='string'&&files[0].split('.')[0]===hash,'云端图片名与本地文件 SHA-256 不匹配')
 }
 console.log(JSON.stringify({offline:true,generators:generated.length,matchedImage:Boolean(image),blockers:review.blockers}))
 if(review.blockers.length)process.exitCode=1

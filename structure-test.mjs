@@ -150,14 +150,15 @@ assert.equal((await checkEnum('Writer','text','UNKNOWN','UNKNOWN')).blockers.len
 console.log('PASS • missing checkpoints and UNKNOWN widget names block queueing without disclosing values')
 
 // A local H3 mock with an unrelated media loader to catch graph-wide guesses.
-async function videoCheck(media,mode='reference',models={ref2va_model:'r',fl2va_model:'i'},origin={class_type:'VAEDecode',inputs:{}}){
+async function videoCheck(media,mode='reference',models={ref2va_model:'r',fl2va_model:'i'},origin={class_type:'VAEDecode',inputs:{}},sampler){
   let calls=0
   const output={
     1:{class_type:'MiniMaxH3EasyLoader',inputs:models},
     2:{class_type:h3,inputs:{mode,h3_bundle:['1',0],media:['3',0]}},
     3:{class_type:'MiniMaxH3EasyMediaLoader',inputs:media},
     4:{class_type:'MiniMaxH3EasyMediaLoader',inputs:{media_state:'{"images":["unrelated.png"]}'}},
-    5:origin
+    5:origin,
+    ...(sampler?{989:{class_type:'SelfLiftAvatarH3Sampler',inputs:sampler}}:{})
   }
   const app={graph:{_nodes:[{id:2,type:h3,inputs:[],widgets:[]}]},api:new EventTarget(),
     graphToPrompt:async()=>({output}),queuePrompt:async()=>{calls++}}
@@ -200,3 +201,11 @@ assert.match(await videoCheck(linkedImage,'reference',badDefaults),/text_encoder
 assert.equal(await videoCheck(linkedImage,'reference',{ref2va_model:'r',fl2va_model:'无'}),'')
 assert.match(await videoCheck(linkedImage,'image',{ref2va_model:'r',fl2va_model:'无'}),/H3 模型/)
 console.log('PASS • localized unset choices, mode-specific H3 weights, incompatible encoder and VAE defaults')
+
+const builtIn={media_state:'{"images":[{"filename":"private.png"}]}'}
+const h3Check=(media,mode)=>videoCheck(media,'reference',undefined,undefined,{highres_tiling:false,highres_tiling_mode:mode})
+assert.match(await h3Check(builtIn,''),/#989 .*highres_tiling_mode/)
+assert.match(await h3Check(linkedImage,'global_stream'),/#3 .*images .*上传媒体/)
+assert.match(await h3Check({...builtIn,...linkedImage},'global_stream'),/#3 .*上传媒体/)
+assert.equal(await h3Check(builtIn,'global_stream'),'')
+console.log('PASS • reject empty hidden tiling mode and incompatible SelfLift direct images before queueing')
