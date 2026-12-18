@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import {fixture} from './fixture.mjs'
 const {a,b,c,p,id,errors,png,worker}=await fixture({syncImage:true})
 const counts=async()=>[await a.evaluate(()=>window.calls),...await b.evaluate(()=>[window.uploads,window.calls])]
@@ -40,6 +41,29 @@ try{
  assert.deepEqual(await counts(),[2,1,2],await message())
  assert.equal(await b.evaluate(()=>window.app.graph._nodes.find(n=>n.id===6).widgets[0].value),'主体保持一致，镜头平稳推进')
  console.log('PASS • approved automatic relay and verified motion write, no repeated upload')
+ const logs=await worker.evaluate(async()=>(await chrome.storage.local.get('studioLog')).studioLog)
+ const videos=logs.filter(r=>r.kind==='video')
+ const digest=createHash('sha256').update(png()).digest('hex')
+ assert.deepEqual(videos.map(r=>[r.task,r.sourcePNG]),[
+  ['9100000000000000002',{digest,task:'9000000000000000002'}],
+  ['9100000000000000001',{digest,task:'9000000000000000001'}]
+ ])
+ assert.ok(logs.filter(r=>r.kind==='image').every(r=>!r.sourcePNG))
+ await p.reload();await ready()
+ await p.click('[data-kind=projects]');await idle()
+ const receipt=p.locator('#log .sourcePNG').first()
+ assert.match(await receipt.innerText(),/9000000000000000002/)
+ const verifyFile=async buffer=>{
+  await receipt.locator('input[type=file]').setInputFiles({name:'source.png',mimeType:'image/png',buffer})
+  await idle()
+  return receipt.innerText()
+ }
+ const other=Buffer.from(png());other[64]^=1
+ assert.match(await verifyFile(other),/不一致/)
+ assert.match(await verifyFile(png()),/完全一致/)
+ assert.deepEqual(await counts(),[2,1,2])
+ assert.deepEqual(await worker.evaluate(async()=>(await chrome.storage.local.get('studioLog')).studioLog),logs)
+ console.log('PASS • source PNG receipt for both reviewed and automatic transfer, local comparison leaves ledger and queue unchanged')
  await p.reload();await ready()
  await p.click('[data-kind=both]');await idle()
  await a.evaluate(()=>window.missing=true)
@@ -254,5 +278,59 @@ try{
   assert.deepEqual(await b.evaluate(()=>[window.uploads,window.calls]),[0,0])
   assert.deepEqual(errors,[])
   console.log('PASS • manual receipt persists through missing PNG and session loss, verified image resumes without upload or submission')
+
+  // A lost video acknowledgement must retain the original image evidence
+  // even when the sidebar and extension session are both gone.
+  await b.evaluate(()=>{window.app.queuePrompt=async()=>{window.calls++;return true}})
+  await p.fill('#motion','缓慢向前')
+  await p.click('#start');await p.click('#approve')
+  await p.waitForFunction(()=>document.querySelector('#stage').textContent.includes('未返回任务编号'))
+  const pendingVideo=await record()
+  assert.equal(pendingVideo.kind,'video')
+  assert.equal(pendingVideo.task,undefined)
+  assert.deepEqual(pendingVideo.sourcePNG,{digest:createHash('sha256').update(png()).digest('hex'),task:number})
+  assert.doesNotMatch(JSON.stringify(pendingVideo),/source\.png|缓慢向前|private-positive|data:image/)
+  await worker.evaluate(()=>chrome.storage.session.clear())
+  await p.reload()
+  const proof=p.locator('#alert .sourcePNG')
+  await proof.waitFor()
+  assert.ok((await proof.innerText()).includes(number))
+  await proof.locator('input').setInputFiles({name:'compare.png',mimeType:'image/png',buffer:png()})
+  await idle()
+  assert.match(await proof.innerText(),/完全一致/)
+  assert.match(await p.innerText('#alert h2'),/回执待核对/)
+  assert.deepEqual(await record(),pendingVideo)
+  assert.deepEqual(await b.evaluate(()=>[window.uploads,window.calls]),[1,1])
+  assert.deepEqual(errors,[])
+  console.log('PASS • lost video receipt preserves recovered PNG evidence across restart without confirming video or retrying')
+ }finally{await c.close()}
+}
+
+// An identical local file has no proven link to a previous task. A reference
+// already present on the canvas has no locally verified file at all.
+{
+ const {a,b,c,p,id,errors,worker,png}=await fixture()
+ try{
+  p.setDefaultTimeout(5000)
+  const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
+  const local=png()
+  for(const upload of [true,false]){
+   await p.goto('chrome-extension://'+id+'/studio.html')
+   await p.waitForFunction(()=>document.querySelector('#connect').innerText.includes('已连接'))
+   if(upload){
+    await p.locator('#file').setInputFiles({name:'unrelated.png',mimeType:'image/png',buffer:local})
+    await idle()
+   }
+   await p.click(upload?'#go':'[data-kind=video]');await idle()
+   await p.fill('#motion','缓慢推进')
+   await p.click('#start');await p.click('#approve');await idle()
+   const entry=await worker.evaluate(async()=>(await chrome.storage.local.get('studioLog')).studioLog?.[0])
+   assert.equal(entry?.kind,'video',await p.innerText('#message'))
+   assert.deepEqual(entry.sourcePNG,upload?{digest:createHash('sha256').update(local).digest('hex')}:undefined)
+  }
+  assert.equal(await a.evaluate(()=>window.calls),0)
+  assert.deepEqual(await b.evaluate(()=>[window.uploads,window.calls]),[1,2])
+  assert.deepEqual(errors,[])
+  console.log('PASS • local PNG has no inferred image task and existing canvas references receive no false proof')
  }finally{await c.close()}
 }

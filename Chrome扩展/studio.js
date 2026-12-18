@@ -7,6 +7,7 @@ import {handoffKey,dispatch} from './bridge.js'
 import {defaultModel,supportsImages,ask} from './plan.js'
 import {addFiles} from './attachments.js'
 import {checkOriginal} from './chain.js'
+import {pngDigest} from './media.js'
 import {allItems,saveItem,removeItem,download,projectData} from './library.js'
 import {sample,compose} from './film.js'
 
@@ -58,6 +59,7 @@ const fmt=time=>new Date(time).toLocaleString()
 let live=[],kind='',selected='',reference=null,frames=[],shots=[],stages=[],last={},paused=false,stop=false
 let activeProject='',editorController,clips=[],voice,referenceTarget
 const urls=new Map()
+const imageTasks=new WeakMap()
 function urlOf(file){
   if(!urls.has(file))urls.set(file,URL.createObjectURL(file))
   return urls.get(file)
@@ -123,8 +125,9 @@ function clearFile(){
   reference=null;referenceTarget=null;frames=[]
   $('filePreview').hidden=true;$('source').replaceChildren();$('frames').replaceChildren()
 }
-function setImage(file,label,destination){
+function setImage(file,label,destination,task){
   clearFile()
+  if(task)imageTasks.set(file,task)
   referenceTarget=destination
   reference=file
   const img=el('img',$('source'))
@@ -210,7 +213,7 @@ async function createPlan(){
   if(/沿用|上一张|刚才那张|上次的图/.test(idea)&&!reference&&kind==='video'){
     const image=(await allItems()).find(item=>item.type==='image')
     if(!image)fail('作品库尚无可核实的原图，请添加参考图片。')
-    setImage(image.file,'复用 '+fmt(image.time)+' 的原图',image.destination)
+    setImage(image.file,'复用 '+fmt(image.time)+' 的原图',image.destination,image.task)
   }
   if(reference&&kind==='image'&&$('brain').value!=='ai')fail('本地文生图不会读取参考图。请移除图片或选择图生视频。')
   if(reference&&kind==='both')fail('已有参考图。请选择「图生视频」跳过出图，或移除参考图。')
@@ -370,6 +373,7 @@ async function resumeImage(file,record){
 async function rememberImage(file,record,values){
   const image={type:'image',destination:videoDestination(record),id:record.id,time:Date.now(),file,task:record.task,project:record.project,form:values}
   await saveItem(image)
+  imageTasks.set(file,record.task)
   await archive(record,'已核实 PNG')
   return image
 }
@@ -383,7 +387,7 @@ function imageCard(container,item){
     last=item.form||current
     kind=selected='video'
     const currentTarget=container===$('results')?routeTarget(stages.find(s=>s.kind==='video')):null
-    setImage(item.file,'已核实原图',currentTarget||item.destination)
+    setImage(item.file,'已核实原图',currentTarget||item.destination,item.task)
     const edits=container===$('results')?current:{}
     activeProject=item.project||''
     await present({...last,motion:edits.motion||last.motion||'',quality:edits.quality||last.quality||'',seconds:edits.seconds||last.seconds||'',count:1,variants:''})
@@ -450,7 +454,7 @@ async function runPlan(){
             imageCard($('results'),entry)
             status(automatic?'原图已核实。':'图片已保存到本机作品库。')
           }else{
-            const record=await videoStage(item,image,meta,options)
+            const record=await videoStage(item,image,meta,options,imageTasks.get(image))
             status('视频执行完成 · '+record.task)
             button($('results'),'查看视频页',()=>openTab(item.t.tabId))
           }
@@ -473,6 +477,32 @@ async function runPlan(){
 }
 $('start').onclick=act(runPlan)
 
+function sourceReceipt(parent,record){
+  const source=record.sourcePNG
+  if(record.kind!=='video'||!source||!/^[a-f0-9]{64}$/.test(source.digest))return
+  const box=el('div',parent,'','sourcePNG')
+  el('p',box,source.task?'来源图片任务 · '+source.task:'本机参考图 · 无图片任务号')
+  const picker=el('input',box)
+  picker.type='file';picker.accept='image/png';picker.hidden=true
+  button(box,'核对参考图 PNG',()=>picker.click(),'link')
+  const result=el('p',box,'仅在本机核对文件，不上传。')
+  result.setAttribute('role','status')
+  picker.onchange=act(async()=>{
+    const file=picker.files[0]
+    picker.value=''
+    if(!file)return
+    result.textContent='正在核对…'
+    try{
+      const same=await pngDigest(file)===source.digest
+      result.textContent=same?'与交接时的 PNG 完全一致。':'与交接时的 PNG 不一致，请核对下载来源。'
+      result.className=same?'':'error'
+    }catch(e){
+      result.textContent=e.message
+      result.className='error'
+    }
+  })
+}
+
 let renderVersion=0
 async function displayPending(){
   const version=++renderVersion
@@ -490,6 +520,7 @@ async function displayPending(){
   const task=record.task||evidence?.status?.id
   el('h2',box,titles[record.kind]+' · '+(task||'回执待核对'))
   el('p',box,fmt(record.time)+' · '+(evidence?.status?.complete?'平台已完成':record.phase)+'。先核对网页和费用，避免重复提交。')
+  sourceReceipt(box,record)
   const target=record.kind==='video'?record.to:record.from
   const t=w?.id===record.id?live.find(t=>t.tabId===w.tabId&&t.doc===w.doc&&handoffKey(t)===target):null
   const origin=t||live.find(t=>handoffKey(t)===target)
@@ -630,6 +661,7 @@ async function library(){
     const card=el('article',$('log'))
     el('h3',card,titles[entry.kind]+' · '+entry.result)
     el('p',card,fmt(entry.time)+' · '+(entry.task||'无编号'))
+    sourceReceipt(card,entry)
     const cost=el('input',card)
     cost.type='number';cost.min='0';cost.step='.01';cost.placeholder='按账单填实际积分';cost.value=entry.cost??''
     button(card,'记录积分',async()=>{

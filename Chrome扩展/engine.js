@@ -142,6 +142,7 @@ export async function submit(item,meta,request,output,options){
   check()
   const record={id:crypto.randomUUID(),kind,from:meta.from,to:meta.to,project:meta.project,
     time:Date.now(),seen,proof:output,phase:'等待回执'}
+  if(kind==='video'&&meta.sourcePNG)record.sourcePNG=meta.sourcePNG
   const save=()=>chrome.storage.local.set({[ledgerKey]:record})
   await save()
   check()
@@ -181,10 +182,11 @@ export async function originalFor(t,done,image){
   await checkOriginal(file,image)
   return file
 }
-export async function videoStage(item,file,meta,options){
+export async function videoStage(item,file,meta,options,imageTask){
   const {t}=item
   await noPending()
   const {plan}=await preflight(item,!!file)
+  let sourcePNG
   if(file){
     options.status('核对参考图并交给视频页')
     if(file.size>18*1024*1024)fail('原图超过 18 MiB，未上传。')
@@ -196,9 +198,13 @@ export async function videoStage(item,file,meta,options){
         upload:upload=>dispatch(t,{upload}),
         write:change=>execute(t,[change],false,null,expectedGraph(t))})
     })
+    // Only retain the verified file digest and an explicitly linked task.
+    // The same file can be produced by several different image requests.
+    sourcePNG={digest}
+    if(typeof imageTask==='string'&&/^[\w.:-]{1,180}$/.test(imageTask))sourcePNG.task=imageTask
   }
   const {guard}=await preflight(item,false)
-  const {record}=await submit(item,meta,guard,null,options)
+  const {record}=await submit(item,{...meta,sourcePNG},guard,null,options)
   await archive(record,'视频完成')
   return record
 }
