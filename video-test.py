@@ -154,3 +154,30 @@ with TemporaryDirectory() as folder:
     gap = scan.report(1.12)
     assert gap["warnings"] == ["时间戳间隔异常"] and gap["gap"]["seconds"] == 1
 print("PASS • retained span catches internal freezes and blackouts, skips discarded padding and separates PTS gaps")
+
+# Six continuous shots with three surplus frames each. The following shot
+# begins close to the intended cut, not the black frames beyond that cut.
+with TemporaryDirectory() as folder:
+    clips = []
+    for index in range(6):
+        colors = [(36 + index * 24 + i,) * 3 for i in range(24)]
+        clips.append(write_clip(f"镜头{index+1}.mp4", colors + [(0, 0, 0)] * 3))
+    cli = [sys.executable, "-B", str(Path(module.__file__)), str(clips[0]),
+           "--seconds", "1.125", "--width", "90", "--height", "160"]
+    opts = ["--cut", "1", "--sequence"]
+    report = run_check(cli, opts + list(map(str, clips[1:])), 0)
+    assert report["planned_seconds"] == 6 and report["checked_joins"] == 5
+    assert not report["review_shots"] and len(report["shots"]) == 6
+    assert "transition" not in report["shots"][-1]
+    assert all(shot["relay"]["frame_number"] == 24 for shot in report["shots"])
+    copy = Path(folder) / "新文件名.mp4"
+    copy.write_bytes(clips[0].read_bytes())
+    report = run_check(cli, opts + [str(copy), str(clips[-1])], 1)
+    assert report["shots"][1]["duplicate_of"] == 1
+    assert report["shots"][1]["transition"]["warnings"]
+    assert report["review_shots"] == [2]
+    run_check(cli, ["--sequence", str(copy)], 2)
+    run_check(cli, opts + [str(copy), "--next", str(copy)], 2)
+    run_check(cli, opts + [str(copy)] * 60, 2)
+    run_check(cli, opts + [str(copy), str(Path(folder) / "missing.mp4")], 2)
+print("PASS • six-shot sequence, five joins, planned trims, duplicate bytes, missing and conflicting inputs")

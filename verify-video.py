@@ -1,5 +1,6 @@
 """Decode a downloaded local clip, check timing and report frame changes."""
 import argparse
+import hashlib
 import json
 import math
 from contextlib import contextmanager
@@ -186,6 +187,37 @@ def check_video(path, fps, seconds, width, height, *, cut=None, next_path=None, 
         return result
 
 
+def needs_review(report):
+    return bool(report["issues"] or any((report.get(key) or {}).get("warnings")
+                                        for key in ("relay", "transition", "scan")))
+
+
+def check_sequence(paths, fps, seconds, width, height, cut):
+    """Inspect equal-length continuous shots in the supplied order, including all joins."""
+    if not 2 <= len(paths) <= 60 or cut is None:
+        raise ValueError("请按顺序提供 2 至 60 段原片及每段剪切时间")
+    shots, review, seen = [], [], {}
+    for number, path in enumerate(paths, 1):
+        following = paths[number] if number < len(paths) else None
+        result = check_video(path, fps, seconds, width, height, cut=cut, next_path=following, scan=True)
+        digest = hashlib.sha256()
+        with Path(path).open("rb") as src:
+            for block in iter(lambda: src.read(1024 * 1024), b""):
+                digest.update(block)
+        original = seen.setdefault(digest.digest(), number)
+        if original != number:
+            result["duplicate_of"] = original
+            result["issues"].append("与前面片段文件完全相同，请核对任务编号")
+        result["shot"] = number
+        if following is not None:
+            result["next_shot"] = number + 1
+        if needs_review(result):
+            review.append(number)
+        shots.append(result)
+    return dict(shots=shots, review_shots=review, planned_seconds=round(cut * len(paths), 6),
+                checked_joins=sum("transition" in shot for shot in shots))
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("video", type=Path)
@@ -193,17 +225,25 @@ if __name__ == "__main__":
         cli.add_argument("--" + k, default=default, type=type(default))
     cli.add_argument("--cut", type=float, help="计划衔接下一段的剪切时间（秒），检查该处尾帧")
     cli.add_argument("--next", dest="next_path", type=Path, help="连续拍摄的下一段原片，仅检查首帧，需搭配 --cut")
+    cli.add_argument("--sequence", nargs="+", type=Path, metavar="VIDEO",
+                     help="按顺序列出首段之后的连续原片，需 --cut，自动逐段扫描并核对每处衔接")
     cli.add_argument("--scan", action="store_true", help="定位片段内的黑场、静止及时间戳间隔，排除剪切点之后的余量")
     args = cli.parse_args()
+    if args.sequence and (args.cut is None or args.next_path is not None or len(args.sequence) > 59):
+        cli.error("--sequence 需要 --cut，不能同时指定 --next，含首段最多 60 段")
     if args.next_path is not None and args.cut is None:
         cli.error("--next 需要同时指定 --cut")
-    if not all(math.isfinite(v) and v > 0 for k, v in vars(args).items() if k not in ("video", "next_path", "scan") and v is not None):
+    if not all(math.isfinite(v) and v > 0 for k, v in vars(args).items() if k not in ("video", "next_path", "scan", "sequence") and v is not None):
         cli.error("期望参数必须为正数")
     try:
-        result = check_video(args.video, args.fps, args.seconds, args.width, args.height,
-                             cut=args.cut, next_path=args.next_path, scan=args.scan)
+        if args.sequence:
+            result = check_sequence([args.video, *args.sequence], args.fps, args.seconds,
+                                    args.width, args.height, args.cut)
+        else:
+            result = check_video(args.video, args.fps, args.seconds, args.width, args.height,
+                                 cut=args.cut, next_path=args.next_path, scan=args.scan)
     except (ValueError, OSError, av.error.FFmpegError):
         cli.error("无法验证本地视频，请确认原件完整且含有效视频流和时间戳。")
     print(json.dumps(result, ensure_ascii=False))
-    flagged = result["issues"] or any((result.get(key) or {}).get("warnings") for key in ("relay", "transition", "scan"))
+    flagged = result["review_shots"] if args.sequence else needs_review(result)
     raise SystemExit(int(bool(flagged)))
