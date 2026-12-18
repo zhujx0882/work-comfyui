@@ -2,11 +2,11 @@
 
 接手开发请先看 [开发任务](开发任务.md)。文档包含 Windows 环境准备、17 条原版命令对照、待办优先级与验收步骤。
 
-在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.9.8。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.10.0。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
 
 新版可根据连线识别正面提示词，在标准单图工作流中只授权这个字段，确认一次后完成写入、回读与单次生成。使用前请阅读[单图操作与算力说明](使用说明.md#自驾并生成一张)。真实环境的验收范围见[验证记录](验证记录.md)。
 
-v0.9.8 将指令框和发送按钮固定在侧栏底部。DeepSeek 智驾可选文件、拖入图片或粘贴截图。附件仅供当前指令参考。详见[输入框与附件](使用说明.md#输入框与附件)。获取本机最新版本请使用下方离线开发包，在线分支可能落后。
+v0.10.0 点击工具栏图标先打开十章操作手册，再点「打开智驾侧栏」。侧栏左上角图标可打开独立阅读页。支持关键词筛选、复制指令及打印整本。可在解压目录直接打开 [manual.html](Chrome扩展/manual.html)。获取本机最新版本请使用下方离线开发包，在线分支可能落后。
 
 ## 在 Windows 第二台电脑继续开发
 
@@ -21,17 +21,17 @@ node structure-test.mjs
 
 需要离线交接时可用以下步骤。
 
-1. 将 `RunningHub-Copilot-0.9.8.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
+1. 将 `RunningHub-Copilot-0.10.0.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
 
 ```powershell
-git clone -b main .\RunningHub-Copilot-0.9.8.bundle RunningHub-Copilot
+git clone -b main .\RunningHub-Copilot-0.10.0.bundle RunningHub-Copilot
 Set-Location .\RunningHub-Copilot
 git status
 git tag --list
 git switch -c windows-dev
 ```
 
-2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.9.8。
+2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.10.0。
 3. 在 Windows Chrome 里单独登录 RunningHub，打开两个工作流，勾选后点「只读检查」。先核对报告，勿直接用生产工作流做写入、上传、扣费测试。
 4. 如需 AI，请用新建的 DeepSeek 密钥在扩展内连接。浏览器会话、账号、密钥、私有工作流和本机经验不随 Git 传输。
 5. 首次提交前按需要用 `git config user.name` 和 `git config user.email` 设置本仓库的作者信息。检查 `git status` 与 `git diff` 后再提交。示例只暂存插件源码。
@@ -66,11 +66,14 @@ npm.cmd run test:all
 
 使用 Python 3 打包可执行 `py -3 package.py dist`，macOS 对应 `python3 package.py dist`。先同步更新 manifest、package.json、package-lock.json 和说明中的版本号。打包工具不会覆盖已有的同名文件。新增运行时脚本或资源时记得更新 package.py 白名单。无需打包即可在 Chrome 加载开发目录。
 
+手册入口回归运行 `node manual-test.cjs`。要生成同版 PDF 和弹窗预览，先创建一个空目录，将环境变量 `MANUAL_OUT` 设为其路径后运行该测试。测试使用隔离的 Chromium，不访问在线工作流。发布前核对手册页眉、打印页眉及清单版本。
+
 ## 仓库导览
 
 | 文件 | 用途 |
 | --- | --- |
 | Chrome扩展/manifest.json、worker.js | 访问域名、权限、侧栏入口 |
+| Chrome扩展/manual.html、manual.css、manual.js | 工具栏弹窗、独立手册、离线阅读和打印样式 |
 | Chrome扩展/panel.html、panel.css、panel.js | 多页选择、预览、自驾、经验库、撤销和任务回执 |
 | Chrome扩展/canvas.js | 网页内执行的独立函数，读取和校验目标画布、处理写入和执行事件 |
 | Chrome扩展/attachments.js | 本地校验附件、转码图片及准备参考内容 |

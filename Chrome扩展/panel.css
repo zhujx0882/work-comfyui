@@ -91,3 +91,7 @@ article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{
   #composer{max-height:60dvh;overflow:auto}
   header img,header small{display:none}
 }
+
+#guide{display:grid;justify-items:center;color:var(--green);font-size:11px;font-weight:600;text-decoration:none;gap:2px}
+#guide:hover span{text-decoration:underline}
+#guide img{width:30px;height:30px}
