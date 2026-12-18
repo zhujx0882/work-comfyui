@@ -138,7 +138,7 @@ export function workflowMenu(){
   filter.oninput=render
   reload.onclick=load
   for(const trigger of document.querySelectorAll('#myFlows,[data-workspace]'))trigger.onclick=()=>{
-    filter.value=''
+    filter.value=trigger.dataset.workspace||''
     dialog.showModal()
     load()
   }

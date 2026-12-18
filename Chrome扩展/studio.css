@@ -72,3 +72,13 @@ dialog::backdrop{background:#102d2755}dialog #details{overflow-wrap:anywhere;whi
 #priorDialog #priorDetails{white-space:pre-line;font-weight:600;color:var(--ink)}
 #priorDialog button{flex:1 1 auto}
 #priorDialog #forcePrior{flex-basis:100%;border-color:#dba265;background:#fff4e4;color:#823b07}
+
+#castPanel{border-top:1px solid var(--line);padding-top:10px}
+#castPanel>summary{color:var(--green)}
+#castPanel .row{gap:6px;margin:8px 0}
+.castPair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:9px 0}
+.castPair figure{margin:0;font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+.castPair img{display:block;max-height:168px;width:100%;object-fit:contain;background:#edf1ef;border-radius:8px;margin-bottom:4px}
+.castPair img:focus{outline:2px solid var(--green)}
+.castPair figure.large{grid-column:1/-1}
+.castPair .large img{max-height:500px}

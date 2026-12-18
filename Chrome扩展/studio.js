@@ -12,6 +12,7 @@ import {addFiles} from './attachments.js'
 import {checkOriginal} from './chain.js'
 import {pngDigest} from './media.js'
 import {allItems,saveItem,removeItem,download,projectData} from './library.js'
+import {defaultMode} from './character.js'
 import {longEditor,shotPrompt} from './long.js'
 import {sample,compose} from './film.js'
 
@@ -297,7 +298,8 @@ async function createPlan(){
   if(spec.copy&&!spec.explicit&&d.kind!=='imitate')d.scene=spec.copy
   const minutes=Number(spec.request.match(/(\d+)\s*分钟/)?.[1]||0)
   const total=minutes?minutes*60+(spec.total||0):spec.total||Number(spec.count)*Number(spec.per)
-  const shortBoard=spec.count&&spec.count<=24&&spec.explicit&&total<=120&&!reference
+  const cast=spec.output==='both'&&defaultMode(idea)==='character'
+  const shortBoard=!cast&&spec.count&&spec.count<=24&&spec.explicit&&total<=120&&!reference
   if(total>10&&!shortBoard&&!frames.length&&d.kind!=='imitate'&&(reference||spec.output==='both'||['video','both'].includes(d.kind)))
     return openLong(idea,{...d,seconds:total})
   chat=null
