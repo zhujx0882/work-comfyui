@@ -16,12 +16,15 @@ console.log('PASS • absent, placeholder, unsafe and ambiguous references contr
 const rows=[{id:'1',image:'山峰',negative:'大雾'},{id:'2',video:'近景',seconds:5}]
 const valid=[{id:'1',image:'积雪山峰',negative:'浓密的大雾'},{id:'2',video:'缓慢推进至近景'}]
 assert.deepEqual(validateWritten(rows,{rows:valid}),valid)
-for(const bad of [[valid[0]],valid.toReversed(),[valid[0],{...valid[1],seconds:6}],[{id:'1',image:'山'},valid[1]],
-  ...['',null,'近景','sk-'+'a'.repeat(26),'https://example.invalid','a'.repeat(5001)].map(video=>[valid[0],{id:'2',video}])]){
+assert.deepEqual(validateWritten(rows,{rows:[{...valid[1],id:2,seconds:5},valid[0]]}),valid)
+assert.throws(()=>validateWritten(rows,{rows:[valid[1]]}),/第 1 项缺失/)
+assert.throws(()=>validateWritten(rows,{rows:[valid[0],{...valid[1],video:'近景'}]}),/第 2 项视频未有效改写/)
+for(const bad of [[valid[0]],[valid[0],valid[0]],[valid[0],{...valid[1],id:'3'}],[valid[0],{...valid[1],seconds:6}],[{id:'1',image:'山'},valid[1]],
+  ...['',null,'近景','<填入优化后的video>','sk-'+'a'.repeat(26),'https://example.invalid','a'.repeat(5001)].map(video=>[valid[0],{id:'2',video}])]){
  assert.throws(()=>validateWritten(rows,{rows:bad}))
 }
 assert.throws(()=>validateWritten(rows,{rows:valid,submit:true}))
-console.log('PASS • required fields, unchanged replies, invalid order, injection and secret rejection')
+console.log('PASS • required fields, unchanged replies, safe ID matching, duplicate IDs, injection and secret rejection')
 const {a,b,c,p,id,errors,writerTab:w,png}=await fixture({writer:true,syncImage:true})
 try{
  p.setDefaultTimeout(6000)
@@ -88,7 +91,7 @@ try{
  const before=calls.length
  failAt=before+2
  await p.click('#longStart');await click('#polish')
- assert.match(await p.innerText('#message'),/未有效改写/)
+ assert.match(await p.innerText('#message'),/第 2 \/ 2 批.*第 7 项缺失/)
  assert.deepEqual(calls.slice(before).map(x=>x.rows.length),[6,1])
  assert.deepEqual(await counts(),[1,1,1,0])
  await p.click('#longStart');await p.waitForSelector('#writerReview[open]')

@@ -2,7 +2,9 @@
 
 接手开发请先看 [开发任务](开发任务.md)。文档包含 Windows 环境准备、17 条原版命令对照、待办优先级与验收步骤。
 
-在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.28.0 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.28.1 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+
+v0.28.1 将人物标准图与分镜分批优化，按编号还原顺序。可选择让写作助手只补写校验未通过的项目。
 
 v0.28.0 在专业模式自动识别整片需求。参考分镜可先用文生图生成共用人物标准图，再逐镜重绘并交接至视频画布。详见[使用说明](使用说明.md)。
 

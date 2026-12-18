@@ -82,3 +82,5 @@ dialog::backdrop{background:#102d2755}dialog #details{overflow-wrap:anywhere;whi
 .castPair img:focus{outline:2px solid var(--green)}
 .castPair figure.large{grid-column:1/-1}
 .castPair .large img{max-height:500px}
+
+#writerRepair{width:auto;vertical-align:middle;margin:0 4px 0 0;accent-color:var(--green)}

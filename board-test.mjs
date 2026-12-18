@@ -45,6 +45,57 @@ assert.throws(()=>validate([{id:'6',type:'MiniMaxH3Easy',fields:[{name:'seconds'
 console.log('PASS • standard portrait budget for 30–240s, editable cast defaults and whole-film H3 parameter protection')
 assert.ok(filmIntent('生成2分钟视频，人物标准图和分镜图'))
 for(const cmd of ['解释30秒视频的分镜','只改视频时长为30秒','#978 seconds=30','生成一张标准图','把步数改为30'])assert.equal(filmIntent(cmd),false)
+// Real sidebar, 60 seconds with a cast sheet, reordered replies and partial repair.
+{
+ const {c,p,a,b,id,errors,standard,writerTab}=await fixture({writer:true,boardGraph:structuredClone(boardGraph),withStandard:true})
+ try{
+  p.setDefaultTimeout(7000)
+  const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
+  const click=async s=>{await p.click(s);await idle()}
+  const calls=[]
+  await b.evaluate(()=>window.app.graph._nodes.find(n=>n.id===6).widgets.push({name:'aspect_ratio',value:'16:9'}))
+  await p.route('https://api.deepseek.com/chat/completions',async r=>{
+    const {messages}=r.request().postDataJSON()
+    const {rows}=JSON.parse(messages[1].content)
+    calls.push(rows.map(x=>x.id))
+    const result=rows.map(({id,image,video,seconds})=>id==='standard'?{id,image:'定妆改写'+image}:
+      {id:Number(id),seconds,image:'画面改写'+id+'·'+image,video:'运镜改写'+id+'·'+video}).reverse()
+    if(calls.length===2)delete result.find(x=>x.id===4).video
+    if([4,5].includes(calls.length))result.splice(result.findIndex(x=>x.id===9),1)
+    await r.fulfill({json:{choices:[{message:{content:JSON.stringify({rows:result})}}]}})
+  })
+  await p.goto('chrome-extension://'+id+'/studio.html')
+  await p.waitForFunction(()=>document.querySelector('#connect').innerText.includes('已连接'))
+  await p.selectOption('#brain','local')
+  await p.fill('#idea',brief.replace('30秒','60秒'))
+  await click('#go');await click('#longBuild')
+  assert.match(await p.innerText('#longBill'),/13 图、12 视频/)
+  await p.click('#longStart')
+  await p.waitForSelector('#writerReview[open]')
+  assert.match(await p.innerText('#writerNote'),/3 次请求/)
+  assert.match(await p.innerText('#writerRepairLimit'),/最多 6 次/)
+  assert.equal(await p.isChecked('#writerRepair'),false)
+  await p.check('#writerRepair');await click('#polish')
+  assert.match(await p.innerText('#message'),/第 9 项缺失/)
+  assert.deepEqual(calls,[['standard'],['1','2','3','4','5','6'],['4'],['7','8','9','10','11','12'],['9']])
+  await p.click('#longStart')
+  await p.waitForSelector('#writerReview[open]')
+  assert.equal(await p.isChecked('#writerRepair'),false)
+  assert.match(await p.textContent('#writerText'),/第 9 项/)
+  assert.doesNotMatch(await p.textContent('#writerText'),/第 (?:8|10) 项/)
+  await p.click('#polish');await p.waitForSelector('#review[open]')
+  const details=await p.innerText('#details')
+  assert.match(details,/定妆改写/)
+  assert.deepEqual([...details.matchAll(/运镜改写(\d+)·/g)].map(x=>+x[1]),Array.from({length:12},(_,i)=>i+1))
+  assert.equal(calls.length,6)
+  assert.deepEqual(calls.at(-1),['9'])
+  await click('#review [value=cancel]')
+  for(const page of [a,b,standard,writerTab])assert.equal(await page.evaluate(()=>window.calls+(window.uploads||0)),0)
+  assert.deepEqual(errors,[])
+  console.log('PASS • 60s twelve-shot preview, separate cast, one bounded opt-in repair per batch, only shot 9 on resume, no uploads or submissions')
+ }finally{await c.close()}
+}
+
 for(const scenario of ['normal','interrupt','standard']){
 const interrupt=scenario==='interrupt',withStandard=scenario==='standard'
 const {c,b,a,p,id,errors,png,standard,writerTab}=await fixture({writer:'auto',syncImage:true,boardGraph:structuredClone(boardGraph),withStandard})
