@@ -71,3 +71,51 @@ with TemporaryDirectory() as folder:
         raise AssertionError("unsafe cut accepted")
 
 print("PASS • planned cut uses PTS, catches black/frozen relay before overshoot and rejects invalid times")
+
+# Verify the intended cut against the first presented frame of the next shot.
+# The three surplus frames and the second frame of the next shot deliberately
+# contradict the intended match. Red and green have similar luma here.
+with TemporaryDirectory() as folder:
+    def write_clip(name, colors, width=90):
+        file = Path(folder) / name
+        with av.open(str(file), "w") as out:
+            stream = out.add_stream("mpeg4", rate=24)
+            stream.codec_context.width, stream.codec_context.height = width, 160
+            for color in colors:
+                pixels = np.full((160, width, 3), color, dtype=np.uint8)
+                frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+                for packet in stream.encode(frame):
+                    out.mux(packet)
+            for packet in stream.encode():
+                out.mux(packet)
+        return file
+
+    red, green = (240, 0, 0), (0, 122, 0)
+    path = write_clip("first.mp4", [(0, i * 8, 0) for i in range(23)] + [red] + [green] * 3)
+    same = write_clip("接续.mp4", [(236, 4, 0), green])
+    jump = write_clip("jump.mp4", [green, red])
+    other = write_clip("resized.mp4", [red, green], 96)
+    cli = [sys.executable, "-B", str(Path(module.__file__)), str(path),
+           "--seconds", "1.125", "--width", "90", "--height", "160"]
+
+    def run_check(options, code):
+        proc = subprocess.run(cli + options, capture_output=True, text=True, encoding="utf-8",
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        assert proc.returncode == code, (proc.stdout, proc.stderr)
+        assert str(folder) not in proc.stdout
+        return json.loads(proc.stdout) if code != 2 else None
+
+    assert "transition" not in run_check(["--cut", "1"], 0)
+    result = run_check(["--cut", "1", "--next", str(same)], 0)
+    assert result["relay"]["frame_number"] == 24
+    assert result["transition"]["mean_rgb_delta"] < 10
+    assert not result["transition"]["warnings"]
+    result = run_check(["--cut", "1", "--next", str(jump)], 1)
+    assert result["transition"]["large_delta_fraction"] > .95
+    assert result["transition"]["warnings"] and not result["issues"]
+    result = run_check(["--cut", "1", "--next", str(other)], 1)
+    assert "mean_rgb_delta" not in result["transition"] and result["transition"]["warnings"]
+    assert "transition" not in run_check(["--cut", "2", "--next", str(same)], 1)
+    run_check(["--next", str(same)], 2)
+    run_check(["--cut", "1", "--next", str(Path(folder) / "absent.mp4")], 2)
+print("PASS • precise relay-to-first-frame RGB comparison, mismatch, geometry and CLI guards")

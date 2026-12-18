@@ -2,34 +2,70 @@
 import argparse
 import json
 import math
+from contextlib import contextmanager
 from pathlib import Path
 
 import av
 import numpy as np
 
 
-def check_video(path, fps, seconds, width, height, *, cut=None):
+@contextmanager
+def local_video(path):
+    path = Path(path).resolve(strict=True)
+    if not path.is_file() or path.stat().st_size > 2**31:
+        raise ValueError("需要不超过 2 GiB 的本地文件")
+    with av.open(str(path), options={"protocol_whitelist": "file"}) as src:
+        if len(src.streams.video) != 1:
+            raise ValueError("需要一条视频流")
+        stream = src.streams.video[0]
+        size = stream.codec_context.width, stream.codec_context.height
+        if min(size) <= 0 or size[0] * size[1] > 16777216:
+            raise ValueError("无法核对视频尺寸")
+        yield src, stream, size
+
+
+def compare_start(tail, next_path):
+    # A cut to a new scene is legitimate in storyboard mode. Only request
+    # this check when the next shot was meant to start on this relay frame.
+    with local_video(next_path) as (src, stream, size):
+        first = next(src.decode(stream), None)
+        if first is None or first.pts is None or (first.width, first.height) != size:
+            raise ValueError("下一段缺少可核对的首帧")
+        result = dict(width=first.width, height=first.height, warnings=[])
+        if size != (tail.width, tail.height):
+            result["warnings"].append("下一段首帧尺寸不同，未比较画面")
+            return result
+
+        def pixels(frame):
+            return frame.reformat(width=96, height=96, format="rgb24").to_ndarray().astype(np.int16)
+
+        delta = np.abs(pixels(tail) - pixels(first)).mean(axis=2)
+        mean = float(delta.mean())
+        changed = float(np.mean(delta > 64))
+        result.update(mean_rgb_delta=round(mean, 3), large_delta_fraction=round(changed, 4))
+        if mean > 30 or changed >= .20:
+            result["warnings"].append("下一段首帧与交接帧差异较大，请核对衔接")
+        return result
+
+
+def check_video(path, fps, seconds, width, height, *, cut=None, next_path=None):
     """Optionally inspect the planned relay frame, not the file's final frame."""
+    if next_path is not None and cut is None:
+        raise ValueError("比较下一段首帧需要指定交接时间")
     if cut is not None and (not math.isfinite(cut) or cut <= 0):
         raise ValueError("交接时间必须为有限正数")
     # Match Chrome扩展/film.js tailFrame, using presentation timestamps.
     target = max(0, cut - .01) if cut is not None else None
     relay = None
     last_change = 0.0
-    path = Path(path).resolve(strict=True)
-    if not path.is_file() or path.stat().st_size > 2**31:
-        raise ValueError("需要不超过 2 GiB 的本地文件")
+    tail = None
     count = changed = 0
     first = last = previous = None
-    with av.open(str(path), options={"protocol_whitelist": "file"}) as src:
-        if len(src.streams.video) != 1:
-            raise ValueError("需要一条视频流")
-        stream = src.streams.video[0]
+    with local_video(path) as (src, stream, size):
         rate = float(stream.average_rate or 0)
         has_audio = bool(src.streams.audio)
-        size = stream.codec_context.width, stream.codec_context.height
-        if not (0 < rate <= 240) or not (0 < size[0] * size[1] <= 16777216):
-            raise ValueError("无法核对视频帧率或尺寸")
+        if not 0 < rate <= 240:
+            raise ValueError("无法核对视频帧率")
         for frame in src.decode(stream):
             if (frame.width, frame.height) != size:
                 raise ValueError("视频尺寸发生变化")
@@ -48,6 +84,8 @@ def check_video(path, fps, seconds, width, height, *, cut=None):
                 last_change = elapsed
             if target is not None and elapsed <= target + 1e-8:
                 relay = (count + 1, elapsed, gray, last_change)
+                if next_path is not None:
+                    tail = frame
             previous = gray
             count += 1
         if count < 2:
@@ -82,6 +120,8 @@ def check_video(path, fps, seconds, width, height, *, cut=None):
                 result["relay"] = dict(cut=cut, seek=round(target, 6), frame_number=index,
                                        pts=round(pts, 6), dark_fraction=round(dark, 4),
                                        still_seconds=round(still, 4), warnings=warnings)
+        if next_path is not None and result.get("relay") is not None:
+            result["transition"] = compare_start(tail, next_path)
         return result
 
 
@@ -91,12 +131,17 @@ if __name__ == "__main__":
     for k, default in [("width", 720), ("height", 1280), ("fps", 24.), ("seconds", 10.)]:
         cli.add_argument("--" + k, default=default, type=type(default))
     cli.add_argument("--cut", type=float, help="计划衔接下一段的剪切时间（秒），检查该处尾帧")
+    cli.add_argument("--next", dest="next_path", type=Path, help="连续拍摄的下一段原片，仅检查首帧，需搭配 --cut")
     args = cli.parse_args()
-    if not all(math.isfinite(v) and v > 0 for k, v in vars(args).items() if k != "video" and v is not None):
+    if args.next_path is not None and args.cut is None:
+        cli.error("--next 需要同时指定 --cut")
+    if not all(math.isfinite(v) and v > 0 for k, v in vars(args).items() if k not in ("video", "next_path") and v is not None):
         cli.error("期望参数必须为正数")
     try:
-        result = check_video(args.video, args.fps, args.seconds, args.width, args.height, cut=args.cut)
+        result = check_video(args.video, args.fps, args.seconds, args.width, args.height,
+                             cut=args.cut, next_path=args.next_path)
     except (ValueError, OSError, av.error.FFmpegError):
         cli.error("无法验证本地视频，请确认原件完整且含有效视频流和时间戳。")
     print(json.dumps(result, ensure_ascii=False))
-    raise SystemExit(int(bool(result["issues"] or (result.get("relay") or {}).get("warnings"))))
+    flagged = result["issues"] or any((result.get(key) or {}).get("warnings") for key in ("relay", "transition"))
+    raise SystemExit(int(bool(flagged)))
