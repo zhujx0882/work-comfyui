@@ -125,6 +125,54 @@ try{
  assert.deepEqual(errors,[])
  console.log('PASS • mocked creative planning consent, data minimization, ignore unexpected operations')
 
+ // A queue acknowledgement arrives after the controller has been closed.
+ // A same-title concurrent task must not take the place of the exact receipt.
+ await p.reload();await ready()
+ await a.evaluate(()=>{
+  window.app.queuePrompt=()=>new Promise(resolve=>{
+   window.calls++
+   window.acknowledge=()=>{
+    const prompt_id='9000000000000000008'
+    window.app.api.dispatchEvent(new CustomEvent('execution_success',{detail:{prompt_id}}))
+    resolve({prompt_id})
+   }
+  })
+ })
+ await p.click('[data-kind=image]');await idle()
+ await p.click('#start');await p.click('#approve')
+ await p.waitForFunction(()=>document.querySelector('#stage').textContent.includes('等待页面回执'))
+ await p.reload();await ready()
+ await p.waitForSelector('#alert input:not([type=file])')
+ await p.fill('#alert input:not([type=file])','9000000000000000009')
+ await a.evaluate(html=>{
+  document.querySelector('.history-list').insertAdjacentHTML('beforeend',html)
+  window.acknowledge()
+ },card('9000000000000000009')+card('9000000000000000008'))
+ const inspect=async()=>p.evaluate(async()=>{
+  const m=await import('./recovery.js')
+  await m.inspectPending()
+  return {record:await m.pending(),evidence:(await chrome.storage.session.get('studioEvidence')).studioEvidence}
+ })
+ const watch=await worker.evaluate(async()=>(await chrome.storage.session.get('studioWatch')).studioWatch)
+ await worker.evaluate(w=>chrome.storage.session.set({studioWatch:{...w,ticket:'wrong'}}),watch)
+ assert.equal((await inspect()).record.task,undefined)
+ await worker.evaluate(w=>chrome.storage.session.set({studioWatch:w}),watch)
+ const observed=await inspect()
+ assert.equal(observed.record.task,'9000000000000000008')
+ assert.deepEqual(observed.evidence.cards.map(c=>c.id),[observed.record.task])
+ await p.waitForFunction(()=>document.querySelector('#alert input[readonly]')?.value==='9000000000000000008')
+ assert.deepEqual(await counts(),[7,1,2])
+ assert.equal(await p.locator('#alert h2').count(),1)
+ await a.close()
+ await inspect()
+ await worker.evaluate(()=>chrome.storage.session.clear())
+ await p.reload();await ready()
+ await p.waitForSelector('#alert input[readonly]')
+ assert.equal(await p.inputValue('#alert input[readonly]'),'9000000000000000008')
+ assert.match(await p.innerText('#alert'),/平台执行完成/)
+ assert.deepEqual(errors,[])
+ console.log('PASS • delayed exact receipt survives source closure and session loss, concurrent card excluded')
+
 } catch(e){
  console.error(errors,await message(),(await p.innerText('body')).slice(0,520))
  throw e

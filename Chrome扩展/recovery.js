@@ -17,6 +17,7 @@ export async function findCards(record){
   const results=await Promise.all(peers.map(t=>readTaskList({tabId:t.id,url:t.url,embedded:true})))
   const exclude=new Set(record.seen||[]),found=new Map()
   for(const [i,r] of results.entries())for(const card of r?.items||[]){
+    if(record.task&&card.id!==record.task)continue
     if(!card.named||card.other||!card.stamp||exclude.has(card.id))continue
     // Card time can be completion time. A matching title is never ownership proof.
     const stamp=Date.parse(card.stamp.replace(' ','T')+'+08:00')
@@ -42,7 +43,6 @@ export async function inspectPending(){
       await chrome.alarms?.clear('studioWatch')
     return
   }
-  const cards=await findCards(record)
   let status
   try{
     const tab=await chrome.tabs.get(w.tabId)
@@ -55,6 +55,24 @@ export async function inspectPending(){
       if(w.ticket&&r?.result?.ticket===w.ticket)status={id:r.result.id,complete:!!r.result.complete,failed:!!r.result.failed}
     }
   }catch{}
+  // The active runner owns the ledger while it holds the execution lock.
+  // If the panel was closed, persist only a confirmed document + ticket
+  // receipt. A history card is never enough to set or replace a task ID.
+  if(status&&(!record.task||record.task===status.id)&&!record.seen?.includes(status.id)){
+    await navigator.locks.request('rh-chain-run',{ifAvailable:true},async lock=>{
+      if(!lock)return
+      const current=await pending()
+      if(current?.id!==record.id||current.task&&current.task!==status.id)return
+      const phase=status.complete?'平台执行完成':status.failed?'平台执行失败':
+        current.phase==='等待回执'?'已收到任务编号':current.phase
+      if(current.task!==status.id||current.phase!==phase)
+        await chrome.storage.local.set({[ledgerKey]:{...current,task:status.id,phase}})
+    })
+  }else status=undefined
+  const latest=await pending()
+  if(latest?.id!==record.id)return
+  if(latest.task&&latest.task!==status?.id)status=undefined
+  const cards=await findCards({...latest,task:latest.task||status?.id})
   if((await pending())?.id===record.id)await chrome.storage.session.set({studioEvidence:{id:record.id,cards,...(status?{status}:{})}})
 }
 export async function baseline(t){

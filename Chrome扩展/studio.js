@@ -426,20 +426,24 @@ async function runPlan(){
 }
 $('start').onclick=act(runPlan)
 
+let renderVersion=0
 async function displayPending(){
-  const record=await pending(),box=$('alert')
-  if(record&&box.dataset.pending===record.id&&box.querySelector('input:not([type=file])')?.value&&
-     !box.querySelector('input:not([type=file])').readOnly)return
+  const version=++renderVersion
+  const [record,{studioEvidence,studioWatch:w}]=await Promise.all([
+    pending(),chrome.storage.session.get(['studioEvidence','studioWatch'])
+  ])
+  if(version!==renderVersion)return
+  const box=$('alert')
+  const typed=box.querySelector('input:not([type=file]):not([readonly])')
+  if(record&&!record.task&&box.dataset.pending===record.id&&typed?.value)return
   box.dataset.pending=record?.id||''
   box.replaceChildren();box.hidden=!record
   if(!record)return
-  const {studioEvidence}=await chrome.storage.session.get('studioEvidence')
   const evidence=studioEvidence?.id===record.id?studioEvidence:null
   const task=record.task||evidence?.status?.id
   el('h2',box,titles[record.kind]+' · '+(task||'回执待核对'))
   el('p',box,fmt(record.time)+' · '+(evidence?.status?.complete?'平台已完成':record.phase)+'。先核对网页和费用，避免重复提交。')
   const target=record.kind==='video'?record.to:record.from
-  const {studioWatch:w}=await chrome.storage.session.get('studioWatch')
   const t=w?.id===record.id?live.find(t=>t.tabId===w.tabId&&t.doc===w.doc&&handoffKey(t)===target):null
   const origin=t||live.find(t=>handoffKey(t)===target)
   if(origin)button(box,'查看工作流',()=>openTab(origin.tabId))
@@ -447,6 +451,7 @@ async function displayPending(){
   const cards=el('div',box)
   function list(items){
     cards.replaceChildren()
+    if(task)items=items.filter(item=>item.id===task)
     for(const item of items){
       el('p',cards,'待核对 · '+item.id+' · '+item.stamp+' · '+item.phase)
       button(cards,'查看此记录所在页',()=>openTab(item.tabId),'link')
@@ -458,13 +463,14 @@ async function displayPending(){
   if(t)button(box,'读取原页回执与结果',async()=>{
     let file
     await locked(async()=>{
-      if((await pending())?.id!==record.id)fail('记录已更新。')
+      const current=await pending()
+      if(current?.id!==record.id||current.task&&current.task!==task)fail('记录已更新，请重新核对。')
       let state=await dispatch(t,{task:'status'})
       if(!w.ticket||state.ticket!==w.ticket)fail('原页已变化，请从账单核对。')
       if(!state.confirmed&&state.candidates.length){
         const id=prompt('请从平台账单核对提交时间和任务号。仅输入本次的完整任务号，未核对请取消。')
         if(!id)return
-        if(!/^\d{15,24}$/.test(id)||record.seen.includes(id)||!state.candidates.some(c=>c.id===id))fail('任务号不在本次可核对的回执中。')
+        if(task&&task!==id||!/^\d{15,24}$/.test(id)||record.seen.includes(id)||!state.candidates.some(c=>c.id===id))fail('任务号不在本次可核对的回执中。')
         state=await dispatch(t,{task:'match',ticket:w.ticket,id})
       }
       if(!state.confirmed||!state.id||task&&task!==state.id)fail('未取得一致的回执。请核对平台记录。')
@@ -495,7 +501,8 @@ async function displayPending(){
       await checkOriginal(file,record.proof)
       if(!await askUser('确认任务与原图对应？','已核对原图尺寸和执行参数。请确认任务 '+number.value.trim()+' 的提交时间和下载来源。只恢复原图，不会提交生成。','保存并继续'))return
       await locked(async()=>{
-        if((await pending())?.id!==record.id)fail('记录有变化，请重新读取。')
+        const current=await pending()
+        if(current?.id!==record.id||current.task&&current.task!==number.value.trim())fail('回执有变化，请重新核对原图和编号。')
         if(t){
           const state=await dispatch(t,{task:'status'})
           if(state.ticket===w.ticket){
@@ -515,7 +522,8 @@ async function displayPending(){
   button(box,'核对后结束跟踪',async()=>{
     if(!await askUser('结束跟踪？','确认平台任务已结束或未被受理。结束跟踪不会取消任务，重做可能重复扣费。','已核对，结束'))return
     await locked(async()=>{
-      if((await pending())?.id!==record.id)fail('记录已变化。')
+      const current=await pending()
+      if(current?.id!==record.id||current.task&&current.task!==task)fail('回执已变化，请重新核对。')
       if(t){
         const state=await dispatch(t,{task:'status'})
         const {studioWatch:w}=await chrome.storage.session.get('studioWatch')

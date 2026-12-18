@@ -148,8 +148,16 @@ export async function submit(item,meta,request,output,options){
   if(initial.confirmed)record.task=initial.id
   await save()
   await watch(record,t,initial)
-  const done=await waitForTask(initial,()=>dispatch(t,{task:'status'}),s=>{
-    if(s.confirmed)record.task=s.id
+  const poll=async()=>{
+    const next=await dispatch(t,{task:'status'})
+    if(next.ticket===initial.ticket&&next.confirmed&&next.id&&!record.task){
+      record.task=next.id
+      record.phase='已收到任务编号'
+      await save()
+    }
+    return next
+  }
+  const done=await waitForTask(initial,poll,s=>{
     status((kind==='image'?'① 图片':'视频')+' · '+s.phase+(s.confirmed?' · '+s.id:''))
   },check)
   record.phase='平台执行完成'
