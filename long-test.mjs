@@ -232,6 +232,32 @@ try{
   try{await saveLong(stale);return false}catch(e){return /其他侧栏/.test(e.message)}
  })
  assert.ok(conflict)
+ // Simulate a panel closing after archiving the receipt but before file storage.
+ await p.evaluate(async()=>{
+  const {saveLong,allItems}=await import('./library.js')
+  const project=(await allItems()).find(x=>x.title==='New image')
+  const shot=project.shots[0]
+  delete shot.file;delete shot.videoTask;shot.state='video'
+  await saveLong(project)
+ })
+ await open();await click('[data-kind=projects]')
+ await p.locator('#saved article').filter({hasText:'New image'}).getByText('打开长视频').click();await idle()
+ const restore=p.getByText('从原页取回短片',{exact:true})
+ const log=await worker.evaluate(async()=>(await chrome.storage.local.get('studioLog')).studioLog)
+ await worker.evaluate(log=>chrome.storage.local.set({studioLog:[{...log[0],saveNode:'wrong'},...log.slice(1)]}),log)
+ await restore.click();await idle()
+ assert.match(await message(),/保存节点/)
+ await worker.evaluate(log=>chrome.storage.local.set({studioLog:log}),log)
+ await restore.click()
+ await p.waitForFunction(()=>document.querySelector('#review').open||!document.querySelector('#composer').inert)
+ assert.equal(await p.locator('#details img').count(),5,await message())
+ await click('#review [value=cancel]')
+ assert.ok(await restore.isVisible())
+ await restore.click();await click('#approve')
+ assert.ok(await p.isEnabled('#longCompose'),await message())
+ assert.match(await p.innerText('#longInfo'),/完成 1 \/ 1/)
+ assert.deepEqual(await counts(),[1,3,4])
+ console.log('PASS • restore archived video with matching node and preview, cancellation and no resubmission')
  console.log('PASS • mixed 120s script, new image to video with matched receipt and stale project rejection')
  await open()
  await worker.evaluate(()=>chrome.storage.session.set({key:'isolated-only'}))

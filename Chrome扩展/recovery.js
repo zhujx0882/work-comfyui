@@ -10,19 +10,30 @@ export async function protect(t){
   const item=await pending()
   if(item&&[item.from,item.to].includes(handoffKey(t)))throw Error('创作首页还有未核对的任务，请先查看记录。')
 }
+export function recentCard(card,record,now=Date.now()){
+  if(!card.named||card.other||record.seen?.includes(card.id)||record.task&&card.id!==record.task)return false
+  if(card.live)return now>=record.time&&now-record.time<20*60*1000
+  if(!card.stamp)return false
+  const stamp=Date.parse(card.stamp.replace(' ','T')+'+08:00')
+  return Number.isFinite(stamp)&&stamp>=record.time-60000&&stamp<=now+60000
+}
 export async function findCards(record){
   const key=record.kind==='video'?record.to:record.from
   const tabs=await chrome.tabs.query({url:['https://*.runninghub.cn/workflow/*','https://*.runninghub.ai/workflow/*']})
   const peers=tabs.filter(t=>!t.discarded&&t.url&&handoffKey(t)===key)
   const results=await Promise.all(peers.map(t=>readTaskList({tabId:t.id,url:t.url,embedded:true})))
-  const exclude=new Set(record.seen||[]),found=new Map()
+  const {studioWatch:w}=await chrome.storage.session.get('studioWatch')
+  const found=new Map()
   for(const [i,r] of results.entries())for(const card of r?.items||[]){
-    if(record.task&&card.id!==record.task)continue
-    if(!card.named||card.other||!card.stamp||exclude.has(card.id))continue
-    // Card time can be completion time. A matching title is never ownership proof.
-    const stamp=Date.parse(card.stamp.replace(' ','T')+'+08:00')
-    if(!Number.isFinite(stamp)||stamp<record.time-60000||stamp>Date.now()+60000)continue
-    if(!found.has(card.id)||card.phase.includes('下载'))found.set(card.id,{...card,tabId:peers[i].id})
+    if(!recentCard(card,record))continue
+    // Active cards have no timestamp. Show them only on the original watched
+    // tab, as hints. They cannot bind a receipt or authorize a submission.
+    if(card.live){
+      if(w?.id===record.id&&w.tabId===peers[i].id&&!found.has(card.id))
+        found.set(card.id,{...card,tabId:peers[i].id})
+      continue
+    }
+    if(!found.has(card.id)||found.get(card.id).live||card.phase.includes('下载'))found.set(card.id,{...card,tabId:peers[i].id})
   }
   return [...found.values()].slice(0,8)
 }
@@ -94,6 +105,8 @@ export async function archive(record,result){
   const {id,kind,time,task,from,to,cost,project}=record
   const entry={id,kind,time,task,from,to,cost,project,result}
   if(record.shot)entry.shot=record.shot
+  if(record.tabId!=null)entry.tabId=record.tabId
+  if(record.saveNode!=null)entry.saveNode=record.saveNode
   if(kind==='video'&&record.sourcePNG)entry.sourcePNG=record.sourcePNG
   await chrome.storage.local.set({studioLog:[entry,...studioLog.filter(x=>x.id!==id)].slice(0,120)})
   if((await pending())?.id===id){await unwatch();await chrome.storage.local.remove(ledgerKey)}

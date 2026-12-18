@@ -635,12 +635,13 @@ async function displayPending(){
   const cards=el('div',box)
   function list(items){
     cards.replaceChildren()
+    if(evidence?.status?.complete)return
     if(task)items=items.filter(item=>item.id===task)
     for(const item of items){
-      el('p',cards,'待核对 · '+item.id+' · '+item.stamp+' · '+item.phase)
+      el('p',cards,'待核对 · '+item.id+' · '+(item.live?'原页任务卡，时间待核对':item.stamp)+' · '+item.phase)
       button(cards,'查看此记录所在页',()=>openTab(item.tabId),'link')
     }
-    if(!items.length)el('p',cards,'暂无可核对的新任务。没有记录不代表未受理。')
+    if(!task&&!items.length)el('p',cards,'暂无可核对的新任务。没有记录不代表未受理。')
   }
   if(evidence)list(evidence.cards)
   button(box,'核对同工作流其他页',async()=>{list(await findCards(record))},'link')
@@ -668,6 +669,7 @@ async function displayPending(){
         file=await originalFor(t,state,record.proof)
         await rememberImage(file,done,{})
       }else await archive(done,'视频完成')
+      await long.syncReceipt(record)
       say('已从原页核实结果，未重复提交。')
     })
     await displayPending()

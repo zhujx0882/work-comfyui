@@ -104,7 +104,8 @@ function readTaskCards(url){
     let el=leaf.parentElement
     // Keep the card's own controls and status together. Never search its
     // neighbours for a download button or interpret the title as a phase.
-    const card=el?.closest('.history-list .history-item')
+    const running=el?.closest('.workflow-result-wrap .list-wrap .rh-task-item')
+    const card=running||el?.closest('.history-list .history-item')
     if(card)el=card
     for(let i=0;el&&el!==document.body&&i<(card?1:7);i++,el=el.parentElement){
       if(el.textContent.length>2500||!el.getClientRects().length)break
@@ -118,7 +119,9 @@ function readTaskCards(url){
         const created=visibleText(card,'.history-create-time')
         const stamp=/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(created)?created:''
         // A name mismatch is a warning. Equal names never prove ownership.
-        metadata.set(id,{other:Boolean(workflow&&title&&workflow!==title),named:Boolean(workflow&&title),stamp})
+        const live=running&&visibleText(card,'.rh-task-id')?.match(pattern)?.length===1&&
+          /^(生成中|排队中)/.test(visibleText(card,'.rh-task-status'))
+        metadata.set(id,{other:Boolean(workflow&&title&&workflow!==title),named:Boolean(workflow&&title),stamp,...(live?{live:true}:{})})
       }
       const time=body.match(/运行时长\s*[:：]\s*(\d{1,3}:\d{2}(?::\d{2})?)/)?.[1]
       const state=/任务失败|生成失败|运行失败|执行失败/.test(body)?'失败':

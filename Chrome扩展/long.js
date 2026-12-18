@@ -1,5 +1,5 @@
 import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
-import {changesFor,checkVideoPrompt,scan,preflight,noPending,imageStage,videoStage,writePlan,fail} from './engine.js'
+import {changesFor,checkVideoPrompt,scan,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
 import {locked,archive} from './recovery.js'
 import {download,saveLong,allItems,removeItem} from './library.js'
 import {sample,tailFrame,compose} from './film.js'
@@ -316,17 +316,42 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     $('longVoiceName').textContent=project.voice?.name||'未添加旁白，保留原声。'
     $('longMute').hidden=!project.voice
   }
-  async function attach(s,file,manual){
+  async function attach(s,file,manual,recovered=false){
     const report=await sample(file,5)
     if(report.duration<s.seconds-.3||report.duration>s.seconds+1)fail('片长与计划不符，请核对任务和文件。')
     const ratio=project.ratio.split(':').map(Number)
     const wrong=Math.abs(report.width/report.height/(ratio[0]/ratio[1])-1)>.06
     if(!manual&&(wrong||!report.changes||report.black))fail('片段尺寸或运动检查有疑问，请核对后手动导入。')
-    if(manual&&!await askUser('核对第 '+(project.shots.indexOf(s)+1)+' 段',file.name+'\n'+report.summary+
-      (wrong?'\n画幅不同，合成时会保留黑边。':'')+'\n请确认文件对应任务 '+(s.videoTask||'（手动提供）')+'，将仅保存在本机。','采用此片段'))return
+    if(manual||recovered){
+      const answer=askUser('核对第 '+(project.shots.indexOf(s)+1)+' 段',file.name+'\n'+report.summary+
+      (wrong?'\n画幅不同，合成时会保留黑边。':'')+'\n请确认文件对应任务 '+(s.videoTask||'（手动提供）')+'，将仅保存在本机。','采用此片段')
+      const gallery=el('div',$('details'),'','row')
+      for(const frame of report.frames){
+        const im=el('img',gallery)
+        im.src=frame.url;im.alt=frame.time+' 秒';im.style.width='45%'
+      }
+      try{if(!await answer)return false}finally{gallery.remove()}
+    }
     Object.assign(s,{file,summary:report.summary,end:Math.min(report.duration,s.seconds),state:'done',manual})
     clearMovie()
     await save()
+    return true
+  }
+  async function restoreClip(s,i){
+    await locked(async()=>{
+      const {studioLog=[]}=await chrome.storage.local.get('studioLog')
+      const record=studioLog.find(e=>e.project===project.id&&e.id===s.receipt&&e.kind==='video'&&
+        e.task===s.videoTask&&e.shot?.index===i+1&&e.shot.total===project.shots.length&&e.result==='视频完成')
+      if(!record)fail('没有匹配的完成记录，请核对任务编号并手动导入视频。')
+      say('正在从原页读取第 '+(i+1)+' 段，不会再次生成。')
+      const {live}=await scan()
+      const t=live.find(t=>t.tabId===(record.tabId??project.destinations.video?.tabId))
+      if(!t)fail('未连接到生成该段的原标签页，请按任务编号手动导入视频。')
+      const file=await recoverVideo({t},record)
+      if(!await attach(s,file,false,true)){say('未采用短片，未提交生成。');return}
+      draw();await routes()
+      say('已取回第 '+(i+1)+' 段，未提交生成。')
+    })
   }
   function draw(){
     const root=$('longShots')
@@ -363,6 +388,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       if(s.state==='waiting'||s.state==='ready'){
         button(actions,'单段预览',()=>run(i))
       }
+      if(s.state==='missing'&&s.videoTask){
+        button(actions,'从原页取回短片',()=>restoreClip(s,i))
+        el('p',actions,'只读取已完成的任务。若原页已刷新，请按上方任务号下载并导入。')
+      }
       if(!['image','video'].includes(s.state)){
         const upload=el('input',el('label',actions,'导入本段视频','button'))
         upload.type='file';upload.accept='video/*';upload.hidden=true
@@ -393,6 +422,13 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     $('longSetup').hidden=true;$('longPlan').hidden=false
     $('longPicPrice').value=item.pic;$('longSecPrice').value=item.sec
     $('longAuto').checked=item.auto
+    await reconcile(item)
+  }
+  async function syncReceipt(record){
+    if(project?.id===record.project&&!$('long').hidden&&project.shots.some(s=>s.receipt===record.id))
+      await reconcile(project)
+  }
+  async function reconcile(item){
     const {studioLog=[]}=await chrome.storage.local.get('studioLog')
     for(const s of item.shots.filter(x=>['image','video'].includes(x.state))){
       const receipt=studioLog.find(e=>e.id===s.receipt&&e.project===item.id&&e.kind===s.state)
@@ -466,7 +502,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
             if(!stop)say(msg)
           }
           const meta={from:needsImage(s)?image.key:video.key,to:video.key,project:project.id,shot:{index:i+1,total:project.shots.length}}
-          const options={status,check,beforeSubmit:async record=>{
+          const confirmReceipt=(card,record)=>askUser('\u6838\u5bf9\u7b2c '+(i+1)+' \u6bb5'+(record.kind==='image'?'\u56fe\u7247':'\u89c6\u9891')+'\u4efb\u52a1\u53f7',
+            '\u63d0\u4ea4\u65f6\u95f4 '+new Date(record.time).toLocaleString()+'\n\u539f\u9875\u4efb\u52a1 '+card.id+' \u00b7 '+card.phase+
+            '\n\u8bf7\u5bf9\u7167\u5e73\u53f0\u7684\u4efb\u52a1\u7f16\u53f7\u3001\u5de5\u4f5c\u6d41\u548c\u65f6\u95f4\u3002\u786e\u8ba4\u540e\u5c06\u6309\u539f\u8ba1\u5212\u7ee7\u7eed\u3002\u53d6\u6d88\u5c06\u6682\u505c\u540e\u7eed\u6b65\u9aa4\uff0c\u5df2\u63d0\u4ea4\u7684\u4efb\u52a1\u4ecd\u53ef\u80fd\u6263\u8d39\u3002','\u7f16\u53f7\u4e00\u81f4\uff0c\u7ee7\u7eed\u8ddf\u8e2a')
+          const options={status,check,confirmReceipt,beforeSubmit:async record=>{
             status(record.kind==='image'?'正在提交图片，等待回执':'正在提交视频，等待回执')
             s.state=record.kind;s.receipt=record.id;await save()
           }}
@@ -522,5 +561,5 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       await refresh()
     },'link')
   }
-  return {setup,list}
+  return {setup,list,syncReceipt}
 }

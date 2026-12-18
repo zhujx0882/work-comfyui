@@ -72,7 +72,7 @@ export async function waitForTask(initial,status,report,check,timeout=20*60*1000
       if(s.phase!=='执行完成')fail(s.phase||'平台没有确认任务成功。')
       return s
     }
-    if(!s.confirmed&&!s.sending&&s.waiting&&Date.now()>until-timeout+45000)
+    if(!s.confirmed&&!s.sending&&s.waiting&&!s.trackingCard&&Date.now()>until-timeout+45000)
       fail('未取得确定的任务编号，请核对网页和账单，勿重复提交。')
     if(Date.now()>=until)fail('等待超时，任务可能仍在平台运行。')
     await new Promise(resolve=>setTimeout(resolve,delay))

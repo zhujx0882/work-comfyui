@@ -1,8 +1,8 @@
 import {pageInfo} from './picker.js'
-import {probe,dispatch,execute,reread,handoffKey,expectedGraph,withHandoff} from './bridge.js'
+import {probe,dispatch,execute,reread,handoffKey,expectedGraph,withHandoff,readTaskList} from './bridge.js'
 import {validate} from './plan.js'
 import {checkOriginal,videoPlan,transferOriginal,waitForTask} from './chain.js'
-import {pending,watch,ledgerKey,archive,baseline} from './recovery.js'
+import {pending,watch,ledgerKey,archive,baseline,recentCard} from './recovery.js'
 import {pngDigest,parseMedia} from './media.js'
 export const fail=message=>{throw Error(message)}
 export const field=(n,name)=>n?.fields.find(f=>f.name===name)
@@ -153,9 +153,10 @@ export async function submit(item,meta,request,output,options){
   const seen=await baseline(t)
   await fresh(t)
   check()
-  const record={id:crypto.randomUUID(),kind,from:meta.from,to:meta.to,project:meta.project,
+  const record={id:crypto.randomUUID(),kind,tabId:t.tabId,from:meta.from,to:meta.to,project:meta.project,
     time:Date.now(),seen,proof:output,phase:'等待回执'}
   if(meta.shot)record.shot=meta.shot
+  if(kind==='video')record.saveNode=request.videoSave
   if(kind==='video'&&meta.sourcePNG)record.sourcePNG=meta.sourcePNG
   const save=()=>chrome.storage.local.set({[ledgerKey]:record})
   if(options.beforeSubmit)await options.beforeSubmit(record)
@@ -166,8 +167,35 @@ export async function submit(item,meta,request,output,options){
   if(initial.confirmed)record.task=initial.id
   await save()
   await watch(record,t,initial)
+  let lastRead=0,card=null
   const poll=async()=>{
-    const next=await dispatch(t,{task:'status'})
+    let next=await dispatch(t,{task:'status'})
+    if(options.confirmReceipt&&next.ticket===initial.ticket&&!next.confirmed&&!next.sending&&next.waiting&&
+       Date.now()-lastRead>=4000){
+      lastRead=Date.now()
+      const page=await readTaskList(t)
+      const current=(page?.items||[]).filter(c=>recentCard(c,record))
+      card=current.length===1?current[0]:null
+    }
+    if(card&&!next.confirmed&&!next.sending&&next.waiting&&next.ticket===initial.ticket){
+      // An active card alone is never a receipt. Require an event on this
+      // ticket, the exact number, and explicit confirmation before binding.
+      const events=next.candidates.filter(c=>!seen.includes(c.id))
+      if(events.length===1&&events[0].id===card.id){
+        check()
+        if(!await options.confirmReceipt(card,record))fail('未确认回执，已暂停。平台可能仍在运行，请勿重复提交。')
+        check()
+        const page=await readTaskList(t)
+        const cards=(page?.items||[]).filter(c=>recentCard(c,record))
+        const state=await dispatch(t,{task:'status'})
+        const matches=state.candidates.filter(c=>!seen.includes(c.id))
+        if(cards.length!==1||cards[0].id!==card.id||state.ticket!==initial.ticket||matches.length!==1||matches[0].id!==card.id||
+           (await pending())?.id!==record.id)fail('回执已变化，请核对任务记录。')
+        next=await dispatch(t,{task:'match',ticket:initial.ticket,id:card.id})
+      }else if(card.live&&!events.length){
+        next={...next,trackingCard:true,phase:card.phase+' · '+card.id+' · 等待原页回执，请勿重复提交'}
+      }
+    }
     if(next.ticket===initial.ticket&&next.confirmed&&next.id&&!record.task){
       record.task=next.id
       record.phase='已收到任务编号'
@@ -221,10 +249,23 @@ export async function videoStage(item,file,meta,options,imageTask){
   const {guard}=await preflight(item,false)
   const {record,done}=await submit(item,{...meta,sourcePNG},guard,null,options)
   await archive(record,'视频完成')
-  if(options.onVideo)await options.onVideo(record,async()=>{
-    const {encoded,webm}=await dispatch(t,{task:'clip',ticket:done.ticket,id:done.id,node:plan.save})
-    const type=webm?'video/webm':'video/mp4'
-    return new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],webm?'clip.webm':'clip.mp4',{type})
-  })
+  if(options.onVideo)await options.onVideo(record,()=>videoFile(t,done,plan.save))
   return record
+}
+async function videoFile(t,done,node){
+  const {encoded,webm}=await dispatch(t,{task:'clip',ticket:done.ticket,id:done.id,node})
+  const type=webm?'video/webm':'video/mp4'
+  return new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],webm?'clip.webm':'clip.mp4',{type})
+}
+export async function recoverVideo(item,record){
+  const {t}=item
+  if(!record.task||!record.to||record.to!==handoffKey(t))fail('请切回生成该段的原工作流。')
+  await noPending()
+  await fresh(t)
+  const state=await dispatch(t,{task:'status'})
+  if(!state.confirmed||!state.ticket||state.id!==record.task||state.waiting||state.active||state.phase!=='执行完成')
+    fail('原页已更换或没有该任务的完成回执。请按任务编号导入视频。')
+  const node=videoPlan(t.snap.nodes).save
+  if(record.saveNode!=null&&record.saveNode!==node)fail('视频保存节点已变化，请核实后手动导入。')
+  return videoFile(t,state,node)
 }
