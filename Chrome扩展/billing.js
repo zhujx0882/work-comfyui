@@ -1,7 +1,7 @@
 // Only a newly opened, unfiltered first page may prove absence. A known
 // completed ID can also be corroborated by a visible matching receipt.
 // No API credentials, prompts, prices or unrelated task numbers leave the page.
-export function billSnapshot(workflow,anchor,since,failed=[],expected=null){
+export function billSnapshot(workflow,anchor,since,failed=[],expected=null,anchorWorkflow=workflow){
   if(location.href!=='https://www.runninghub.cn/call-api/bill-task'||document.readyState!=='complete')return null
   const visible=node=>node.getClientRects().length&&getComputedStyle(node).visibility!=='hidden'
   const text=document.body.innerText
@@ -72,33 +72,42 @@ export function billSnapshot(workflow,anchor,since,failed=[],expected=null){
          !zero(cells[6])||!zero(cells[amountColumn])||amountColumn===8&&!zero(cells[7]))return {busy:true}
       continue
     }
+    // Only the exact pre-existing, verified project output may precede a
+    // fast handoff by less than a minute. New or in-flight rows still block.
+    if(id===anchor){
+      const links=[...row.cells[2].querySelectorAll('a')].filter(visible)
+      if(state!=='成功'||time>since||!/^\d{15,24}$/.test(anchorWorkflow)||
+         links.length!==1||links[0].href.split(/[?#]/)[0]!==location.origin+'/post/'+anchorWorkflow)return {busy:true}
+      matched=true
+      continue
+    }
     if(time>=since-60000||/排队|运行中|生成中|等待中|处理中/.test(state))return {busy:true}
-    if(id===anchor&&state==='成功'&&sameWorkflow)matched=true
   }
   if(outstanding.size||expected&&!found)return {busy:true}
   return matched?{clear:true}:null
 }
 
 export const billUrl='https://www.runninghub.cn/call-api/bill-task'
-export async function verifyBill(workflow,anchor,since,check,status,failed=[]){
+export async function verifyBill(workflow,anchor,since,check,status,failed=[],anchorWorkflow=workflow,signal){
   for(let n=1;n<=3;n++){
     check()
-    const result=await readNewBill(workflow,anchor,since,check,failed)
+    const result=await readNewBill(workflow,anchor,since,check,failed,null,90000,anchorWorkflow)
     if(result!==null)return result
     if(n<3){
-      status('账单暂不可读，准备第 '+(n+1)+' / 3 次查询。尚未补发视频。')
+      status('账单暂不可读，准备第 '+(n+1)+' / 3 次查询。尚未补发。')
       for(let step=0;step<8*n;step++){
         check()
         await new Promise(ok=>setTimeout(ok,250))
       }
     }
   }
-  throw Error('账单连续三次不可读，未补发视频。请保留原页及待核对记录。')
+  if(signal)return null
+  throw Error('账单连续三次不可读，未补发。请保留原页及待核对记录。')
 }
 // A bill can corroborate a single event even when the editor's list is stale.
 // This positive check is separate from authorization to submit again.
-export async function matchBill(workflow,anchor,since,check,failed,id,time){
-  return await readNewBill(workflow,anchor,since,check,failed,{id,time},25000)===true
+export async function matchBill(workflow,anchor,since,check,failed,id,time,anchorWorkflow=workflow){
+  return await readNewBill(workflow,anchor,since,check,failed,{id,time},25000,anchorWorkflow)===true
 }
 // A terminal check is positive evidence for exactly one known task. It
 // never authorizes generation or treats an absent row as a failed request.
@@ -114,7 +123,7 @@ export async function completedBill(workflow,id,since,check){
   }
   return await readNewBill(workflow,id,since,check,[],expected,30000)===true
 }
-async function readNewBill(workflow,anchor,since,check,failed,expected=null,timeout=90000){
+async function readNewBill(workflow,anchor,since,check,failed,expected=null,timeout=90000,anchorWorkflow=workflow){
   const tab=await chrome.tabs.create({url:billUrl,active:false})
   let doc
   try{
@@ -126,7 +135,7 @@ async function readNewBill(workflow,anchor,since,check,failed,expected=null,time
       if(current.active||current.discarded||current.url&&current.url!==billUrl&&current.url!=='about:blank')return false
       if(current.status==='complete'&&current.url===billUrl){
         const [page]=await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[0]},
-          func:billSnapshot,args:[workflow,anchor,since,failed,expected]})
+          func:billSnapshot,args:[workflow,anchor,since,failed,expected,anchorWorkflow]})
         if(!page?.documentId||doc&&doc!==page.documentId)return false
         doc=page.documentId
         if(page.result?.busy)return false

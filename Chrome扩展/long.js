@@ -666,6 +666,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
       if(s.imageTask)el('p',row,'图片任务 '+s.imageTask)
       if(s.png&&project.mode==='reference')button(row,'下载分镜图',()=>download(s.png,'shot-'+String(i+1).padStart(3,'0')+'.png'),'link')
       if(s.videoTask)el('p',row,'视频任务 '+s.videoTask)
+      if(s.imageRetries&&usedRetries(s.imageRetries))el('p',row,'图片已预留补发 '+usedRetries(s.imageRetries)+' / '+retryLimit+' 次。')
       if(usedRetries(s))el('p',row,'本段已预留补发 '+usedRetries(s)+' / '+retryLimit+' 次。')
       if(s.summary)el('p',row,s.summary)
       const actions=el('div',row,'','row')
@@ -724,10 +725,11 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
       if(!receipt)continue
       if(!receipt.task&&['已核对未受理','提交前停止',forcedResult].includes(receipt.result)&&
          receipt.shot?.index===item.shots.indexOf(s)+1&&receipt.shot.total===item.shots.length){
-        if(s.state==='video'&&receipt.result==='已核对未受理'&&s.retryOf!==receipt.id){
-          s.retryCount=Math.min(retryLimit,Math.max(usedRetries(s),usedRetries(receipt))+1)
-          s.retryOf=receipt.id
-          s.retrySince=receipt.firstAttempt||receipt.time
+        const budget=s.state==='video'?s:(s.imageRetries??={})
+        if(!s.standard&&receipt.result==='已核对未受理'&&budget.retryOf!==receipt.id){
+          budget.retryCount=Math.min(retryLimit,Math.max(usedRetries(budget),usedRetries(receipt))+1)
+          budget.retryOf=receipt.id
+          budget.retrySince=receipt.firstAttempt||receipt.time
         }
         delete s.standard
         delete s.receipt
@@ -838,7 +840,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     if(await previewOnly(written,scope+' · '+project.quality+' · '+project.ratio+'\n'+preview.join('\n\n')))return
     await noPending()
     const confirm=askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
-      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(image?.referenceBoard&&work.some(needsImage)?'\n同一张参考图将上传至分镜画布，按所选画幅居中裁切及重绘。每镜生成的 PNG 分别上传至视频画布。不能保证人脸完全一致。':'')+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传所选原图、分镜首帧或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一执行事件与任务卡或账单编号一致时自动接续。上传明确报网络错误时仅重传同一张素材。已完成的图片和短片按原任务号取回。取图连续失败时会临时打开同一工作流的后台页核对结果，不运行该页。网络异常时自动重试读取，直至恢复或手动停止。\n续拍排队返回失败、响应失败、超时、空值或 Failed to fetch 时，每次等待 2 分钟。列表与新账单均核实上一段且无新任务或事件，才可补发。已受理的网络失败还需任务卡及账单确认失败且未扣费。每段最多补发 3 次（含首次共 4 次）。平台延迟入账仍可能重复扣费。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')
+      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(image?.referenceBoard&&work.some(needsImage)?'\n同一张参考图将上传至分镜画布，按所选画幅居中裁切及重绘。每镜生成的 PNG 分别上传至视频画布。不能保证人脸完全一致。':'')+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传所选原图、分镜首帧或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一执行事件与任务卡或账单编号一致时自动接续。上传明确报网络错误时仅重传同一张素材。已完成的图片和短片按原任务号取回。取图连续失败时会临时打开同一工作流的后台页核对结果，不运行该页。网络异常时自动重试读取，直至恢复或手动停止。\n分镜图和视频排队返回失败、响应失败、超时、空值或 Failed to fetch 时，每次等待 2 分钟。列表与新账单均核实上游任务且无新任务或事件，才可补发。账单暂不可读时继续查询，不计入补发。已受理的网络失败还需任务卡及账单确认失败且未扣费。每镜的图片和视频各最多补发 3 次（各含首次共 4 次）。平台延迟入账仍可能重复扣费。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')
     const images=work.filter(s=>s.source==='board').map(s=>({file:s.board,label:'第 '+(project.shots.indexOf(s)+1)+' 段'}))
     if(hasCast(project.mode)&&firstImage(project)&&!images.some(x=>x.file===firstImage(project)))images.unshift({file:firstImage(project),label:'人物参考'})
     if(!await withPictures(confirm,images)){say('已取消预览，未提交生成。');return}
@@ -883,6 +885,25 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
             if(record.shot?.standard)s.standard=true
             s.state=record.kind;s.receipt=record.id;await save()
           }}
+          // A still and the following video are separate paid operations.
+          // Keep their first-attempt timestamps and reservation limits separate.
+          const retryOptions=kind=>{
+            const prior=project.shots[i-1]
+            const previous=prior?.state==='done'&&!prior.manual?prior.videoTask:undefined
+            const video=kind==='video'
+            const budget=video?s:(s.imageRetries??={})
+            return {...options,upstream:video?[imageTask(project,s),previous]:[previous,project.refTask],
+              retryAnchor:video?previous:undefined,retryCount:usedRetries(budget),firstAttempt:budget.retrySince,
+              reserveRetry:async(record,n)=>{
+                check()
+                if(n!==usedRetries(budget)+1||n>retryLimit||s.receipt!==record.id||record.kind!==kind||
+                   record.project!==project.id||record.shot?.index!==i+1)fail('分段状态已变化，未补发。')
+                budget.retryOf=record.id
+                budget.retryCount=n
+                budget.retrySince=record.firstAttempt
+                await save()
+              }}
+          }
           await next()
           if(master&&!project.ref&&needsImage(s)){
             status('正在制作共用人物标准图')
@@ -902,7 +923,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
             if(image.referenceBoard)image.boardName=await prepareBoard(image,project.ref,options)
             const part=step(image,s,optimized.get(s))
             await writePlan([part],()=>preflight(part,false,undefined,options))
-            const result=await imageStage(part,meta,options)
+            const result=await imageStage(part,meta,retryOptions('image'))
             s.png=result.file;s.imageTask=result.record.task;s.state='ready'
             await save()
             await archive(result.record,'已核实 PNG')
@@ -920,23 +941,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
             const file=await fetchClip()
             await attach(s,file,false)
           }
-          // Reserve before releasing the old ticket. A prior 0.25.0
-          // reservation counts once, including after a panel restart.
-          if(i>0&&project.shots[i-1].state==='done'&&!project.shots[i-1].manual){
-            options.retryAnchor=project.shots[i-1].videoTask
-            options.retryCount=usedRetries(s)
-            options.firstAttempt=s.retrySince
-            options.reserveRetry=async(record,n)=>{
-              check()
-              if(n!==usedRetries(s)+1||n>retryLimit||s.receipt!==record.id||record.project!==project.id||record.shot?.index!==i+1)
-                fail('分段状态已变化，未补发。')
-              s.retryOf=record.id
-              s.retryCount=n
-              s.retrySince=record.firstAttempt
-              await save()
-            }
-          }
-          await videoStage(part,png,meta,options,imageTask(project,s))
+          const videoOptions=retryOptions('video')
+          await videoStage(part,png,meta,videoOptions,imageTask(project,s))
           badge.textContent='已完成'
           row.classList.remove('current')
           progress('第 '+(i+1)+' 段已核实')

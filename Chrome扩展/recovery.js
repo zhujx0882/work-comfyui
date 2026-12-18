@@ -188,11 +188,31 @@ export function usedRetries(s){
   const count=s.retryCount??(s.retryOf?1:0)
   return Number.isInteger(count)&&count>=0&&count<=retryLimit?count:retryLimit
 }
-export async function unchangedQueue(t,record,anchor,doc,check,status,failedId){
+// A prior result from this project may be on another workflow. Accept
+// only an archived success, also present on the submitting page before queue.
+const historicalCard=(c,id)=>c.id===id&&c.stamp&&!c.live&&/^(记录已出现|结果可下载)/.test(c.phase)
+export async function retryBasis(record,page,upstream){
+  if(!record.project||!record.shot||!page||!Array.isArray(upstream))return
+  const {studioLog=[]}=await chrome.storage.local.get('studioLog')
+  for(const task of upstream){
+    if(typeof task!=='string'||!/^\d{15,24}$/.test(task))continue
+    const matches=studioLog.filter(r=>r.project===record.project&&r.task===task&&r.shot&&
+      r.shot.total===record.shot.total&&r.time<record.time&&
+      (r.kind==='image'&&r.result==='已核实 PNG'&&
+        (r.shot.standard||r.shot.index===record.shot.index&&record.kind==='video')||
+       r.kind==='video'&&r.result==='视频完成'&&r.shot.index===record.shot.index-1))
+    if(matches.length!==1)continue
+    const r=matches[0]
+    const workflow=(r.kind==='image'?r.from:r.to)?.match(/^handoff:https:\/\/www\.runninghub\.cn\/workflow\/(\d{15,24})$/)?.[1]
+    if(workflow&&page.items.some(c=>historicalCard(c,task)))
+      return {task,workflow}
+  }
+}
+export async function unchangedQueue(t,record,anchor,doc,check,status,failedId,allowWait=false){
   for(let attempt=0;attempt<4;attempt++){
     check()
     const peers=(await chrome.tabs.query({url:['https://*.runninghub.cn/workflow/*']}))
-      .filter(p=>p.url&&handoffKey(p)===record.to)
+      .filter(p=>p.url&&handoffKey(p)===(record.kind==='image'?record.from:record.to))
     const pages=await Promise.all(peers.map(p=>p.discarded?null:readTaskList({tabId:p.id,url:p.url,embedded:true},6000)))
     const original=pages[peers.findIndex(p=>p.id===t.tabId)]
     if(!doc||!peers.some(p=>p.id===t.tabId)||original&&original.doc!==doc)
@@ -201,9 +221,10 @@ export async function unchangedQueue(t,record,anchor,doc,check,status,failedId){
     if(pages.some(p=>p?.items.some(c=>c.live||!record.seen.includes(c.id)&&!failedCard(c))))
       throw Error('同工作流发现新任务或在途任务，未自动补发。')
     const missing=pages.findIndex(p=>!p||p.hint||!p.items.length)
+    if(allowWait&&(navigator.onLine===false||pages.some(p=>['network','loading'].includes(p?.hint))))return false
     if(missing<0&&failedId&&!original.items.some(failedCard))throw Error('原页未核实对应失败任务，未自动补发。')
-    if(missing<0&&original.items.some(c=>c.id===anchor&&c.named&&!c.other&&c.stamp))return
-    const reason=missing<0?'原页未找到上一段的完成记录':'标签 '+String(peers[missing].id).slice(-5)+
+    if(missing<0&&original.items.some(c=>record.anchorWorkflow?historicalCard(c,anchor):c.id===anchor&&c.named&&c.stamp&&!c.other))return true
+    const reason=missing<0?'原页未找到已核实的上游任务':'标签 '+String(peers[missing].id).slice(-5)+
       (!pages[missing]?' 任务列表未读全':pages[missing].hint?' 任务列表暂不可用':' 任务列表为空')
     if(attempt===3)throw Error(reason+'，未自动补发。')
     status(reason+'，正在重读 '+(attempt+1)+' / 3，不计入补发。')

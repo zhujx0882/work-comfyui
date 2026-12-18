@@ -4,7 +4,7 @@ import {probe,dispatch,execute,reread,handoffKey,expectedGraph,withHandoff,readT
 import {videoFile,delay,imageFromCard,resultPage} from './clip.js'
 import {validate} from './plan.js'
 import {checkOriginal,videoPlan,transferOriginal,waitForTask} from './chain.js'
-import {pending,watch,ledgerKey,archive,baseline,recentCard,findCards,unchangedQueue,returnToPreview,retryLimit,usedRetries} from './recovery.js'
+import {pending,watch,ledgerKey,archive,baseline,recentCard,findCards,retryBasis,unchangedQueue,returnToPreview,retryLimit,usedRetries} from './recovery.js'
 import {pngDigest,parseMedia} from './media.js'
 export const fail=message=>{throw Error(message)}
 export const field=(n,name)=>n?.fields.find(f=>f.name===name)
@@ -253,13 +253,15 @@ export async function submit(item,meta,request,output,options){
     time:Date.now(),seen,proof:output,phase:'等待回执'}
   if(meta.shot)record.shot=meta.shot
   if(options.replaces)record.replaces=options.replaces
-  const anchor=options.retryAnchor
+  const basis=options.reserveRetry&&await retryBasis(record,page,options.upstream)
+  if(basis)record.anchorWorkflow=basis.workflow
+  const anchor=basis?.task||(kind==='video'?options.retryAnchor:null)
   const count=usedRetries(options)
   if(count)record.retryCount=count
   if(anchor)record.firstAttempt=options.firstAttempt||record.time
-  const workflow=kind==='video'&&record.shot&&options.confirmReceipt&&options.reserveRetry&&
+  const workflow=record.shot&&options.confirmReceipt&&options.reserveRetry&&
     /^\d{15,24}$/.test(anchor)&&t.embedded&&page&&!page.hint&&
-    page.items.some(c=>c.id===anchor&&c.named&&!c.other&&c.stamp)&&!page.items.some(c=>c.live)&&
+    (basis||page.items.some(c=>c.id===anchor&&c.named&&!c.other&&c.stamp))&&!page.items.some(c=>c.live)&&
     t.url.match(/^https:\/\/www\.runninghub\.cn\/workflow\/(\d{15,24})\/?(?:[?#]|$)/)?.[1]
   if(kind==='video')record.saveNode=request.videoSave
   if(kind==='video'&&meta.sourcePNG)record.sourcePNG=meta.sourcePNG
@@ -295,21 +297,31 @@ export async function submit(item,meta,request,output,options){
   const failed=[...(options.failedIds||[])]
   const sameFailure=state=>state.ticket===initial.ticket&&state.confirmed&&state.id===record.task&&
     !state.active&&!state.waiting&&!state.sending&&!state.stopping&&state.failure?.kind==='network'
-  const absence=async()=>{
+  const absence=async(allowWait=false)=>{
     check()
-    await unchangedQueue(t,record,anchor,page.doc,check,status,failedId)
+    if(await unchangedQueue(t,record,anchor,page.doc,check,status,failedId,allowWait)===false)return false
     await fresh(t)
     const state=await dispatch(t,{task:'status'})
     const clear=failedId?sameFailure(state):state.ticket===initial.ticket&&!state.sending&&state.waiting&&
       !state.ambiguous&&!state.id&&!state.confirmed&&!state.active&&!state.candidates.length
     if((await pending())?.id!==record.id||!clear)fail('出现回执或跟踪变化，未自动补发。')
     check()
+    return true
   }
   const verifyRetry=async()=>{
     status('正在核对同工作流任务列表和新打开的账单页，已补发 '+count+' / '+retryLimit+'。')
-    await absence()
-    if(!await verifyBill(workflow,anchor,record.firstAttempt,check,status,failed))
-      fail('账单有新任务、已计费或无法确认最新记录，未自动补发。')
+    if(!await absence(!!options.signal)){
+      status('任务列表网络异常，30 秒后复查原页，不计入补发。')
+      await delay(30000,options.signal)
+      return false
+    }
+    const clear=await verifyBill(workflow,anchor,record.firstAttempt,check,status,failed,record.anchorWorkflow,options.signal)
+    if(clear===null){
+      status('账单暂不可读，30 秒后继续核对原任务，不计入补发。')
+      await delay(30000,options.signal)
+      return false
+    }
+    if(!clear)fail('账单有新任务、已计费或无法确认最新记录，未自动补发。')
     await absence()
     if(count>=retryLimit)fail('本段已达到 '+retryLimit+' 次补发上限。保留记录，请核对任务和账单。')
     await options.reserveRetry(record,count+1)
@@ -317,6 +329,7 @@ export async function submit(item,meta,request,output,options){
     if(failedId)await archive(record,'网络失败已核实')
     else await returnToPreview(record,[t])
     if(options.beforeQueueStop)await options.beforeQueueStop(record)
+    return true
   }
   const poll=async()=>{
     let next=await dispatch(t,{task:'status'})
@@ -327,7 +340,7 @@ export async function submit(item,meta,request,output,options){
       const current=(page?.items||[]).filter(c=>recentCard(c,record))
       if(page?.items.some(c=>!seen.includes(c.id)))observed=true
       card=current.length===1?current[0]:null
-      if(options.onVideo&&record.cardId&&current.some(c=>c.id!==record.cardId))
+      if((options.onVideo||workflow)&&record.cardId&&current.some(c=>c.id!==record.cardId))
         fail('同一工作流出现多个新任务编号，请核对对应片段。')
       if(card&&record.cardId!==card.id){
         record.cardId=card.id
@@ -355,7 +368,7 @@ export async function submit(item,meta,request,output,options){
     }
     // RunningHub may briefly remove the live card before inserting history.
     // Remember the first ID, but never promote a card to a confirmed receipt.
-    if(options.onVideo&&record.cardId&&next.ticket===initial.ticket&&next.waiting&&!next.confirmed&&!next.sending){
+    if((options.onVideo||workflow)&&record.cardId&&next.ticket===initial.ticket&&next.waiting&&!next.confirmed&&!next.sending){
       if(next.trackingCard)grace=0
       else if(!next.candidates.length){
         grace||=Date.now()
@@ -370,7 +383,7 @@ export async function submit(item,meta,request,output,options){
       if(record.cardId&&record.cardId!==id)fail('任务卡与原页执行事件编号冲突，已暂停。')
       if(!next.ambiguous&&/^\d{15,24}$/.test(id)&&Date.now()>=billAfter){
         status('已收到执行事件，正在用账单核对 '+id+'，不会补发。')
-        const match=await matchBill(workflow,anchor,record.firstAttempt,check,failed,id,record.time)
+        const match=await matchBill(workflow,anchor,record.firstAttempt,check,failed,id,record.time,record.anchorWorkflow)
         billAfter=Date.now()+120000
         check()
         if(match&&await options.confirmReceipt({id,named:true,bill:true},record)){
@@ -388,9 +401,11 @@ export async function submit(item,meta,request,output,options){
     if(workflow&&!observed&&!next.ambiguous&&next.ticket===initial.ticket&&!next.confirmed&&!next.sending&&next.waiting&&!next.candidates.length){
       const left=Math.ceil((Math.max(record.time,initial.time||0)+120000-Date.now())/1000)
       if(left>0)return {...next,trackingCard:true,phase:next.phase+' · 已补发 '+count+' / '+retryLimit+'，'+left+' 秒后核对账单'}
-      await verifyRetry()
-      throw retry
+      if(await verifyRetry())throw retry
+      return {...next,trackingCard:true,phase:'等待账单恢复，先复查原页回执'}
     }
+    if(record.shot&&!workflow&&!next.confirmed&&next.waiting&&!next.sending&&!next.ambiguous&&!next.trackingCard&&!next.candidates.length)
+      next={...next,phase:next.phase+' 缺少可核验的上游任务或完整列表，无法安全补发。'}
     if(next.ticket===initial.ticket&&next.confirmed&&next.id&&!record.task){
       record.task=next.id
       record.phase='已收到任务编号'
@@ -421,12 +436,12 @@ export async function submit(item,meta,request,output,options){
           status('网络或响应失败，'+Math.ceil((until-Date.now())/1000)+' 秒后核对账单及失败任务。')
           await new Promise(ok=>setTimeout(ok,1000))
         }
-        await verifyRetry()
+        while(!await verifyRetry())check()
       }
     }
     if(e===retry||failedId){
       status('已核实无新增在途或收费任务，重新核对画布后补发 '+(count+1)+' / '+retryLimit+'。')
-      await preflight(item,false)
+      await preflight(item,false,undefined,options)
       return submit(item,meta,request,output,{...options,replaces:record.id,failedIds:failed,retryCount:count+1,firstAttempt:record.firstAttempt,
         beforeRetry:()=>unchangedQueue(t,record,anchor,page.doc,check,status,failedId)})
     }
