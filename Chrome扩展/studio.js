@@ -2,7 +2,7 @@ import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
 import {titles,presets,prepare,draft,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,noPending,scan,fail,checkFree,changesFor,preflight,writePlan,imageStage,videoStage} from './engine.js'
-import {locked,archive,findCards,pending} from './recovery.js'
+import {locked,archive,findCards,pending,persistReceipt} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
 import {defaultModel,supportsImages,ask} from './plan.js'
 import {addFiles} from './attachments.js'
@@ -520,9 +520,12 @@ async function displayPending(){
         if(task&&task!==id||!/^\d{15,24}$/.test(id)||record.seen.includes(id)||!state.candidates.some(c=>c.id===id))fail('任务号不在本次可核对的回执中。')
         state=await dispatch(t,{task:'match',ticket:w.ticket,id})
       }
-      if(!state.confirmed||!state.id||task&&task!==state.id)fail('未取得一致的回执。请核对平台记录。')
-      if(state.waiting||state.active||state.phase!=='执行完成')fail(state.phase)
-      const done={...record,task:state.id}
+      if(state.ticket!==w.ticket||!state.confirmed||!state.id||task&&task!==state.id)fail('未取得一致的回执。请核对平台记录。')
+      const complete=!state.waiting&&!state.active&&state.phase==='执行完成'
+      const done=await persistReceipt(record,{id:state.id,complete,failed:!!state.failure})
+      if(!done)fail('回执与本次记录不一致，请先核对平台任务。')
+      if(!current.task||done.phase!==current.phase)await displayPending()
+      if(!complete)fail(state.phase)
       if(record.kind==='image'){
         if(!record.proof?.save)fail('原始记录缺少保存节点，请选择已下载的 PNG。')
         file=await originalFor(t,state,record.proof)

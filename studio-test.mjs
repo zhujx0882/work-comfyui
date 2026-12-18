@@ -205,3 +205,54 @@ try{
  console.error(errors,await message(),(await p.innerText('body')).slice(0,520))
  throw e
 } finally {await c.close()}
+
+// A manually matched event may have no downloadable original. The user
+// must not lose the verified task number between matching and PNG recovery.
+{
+ const {a,b,c,p,id,errors,worker,png}=await fixture({syncImage:true})
+ try{
+  p.setDefaultTimeout(6000)
+  const number='9000000000000000001'
+  const open=async()=>{
+   await p.goto('chrome-extension://'+id+'/studio.html')
+   await p.waitForFunction(()=>document.querySelector('#connect').innerText.includes('已连接'))
+  }
+  const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
+  await a.evaluate(()=>{
+   window.missing=true
+   const queue=window.app.queuePrompt
+   window.app.queuePrompt=async()=>{await queue();return true}
+  })
+  await open()
+  await p.click('[data-kind=both]');await idle()
+  await p.click('#start');await p.click('#approve')
+  await p.waitForFunction(()=>document.querySelector('#stage').textContent.includes('未返回任务编号'))
+  await worker.evaluate(()=>chrome.alarms.clear('studioWatch'))
+  await p.reload()
+  await p.waitForSelector('#alert input:not([type=file])')
+  const read=()=>p.getByText('读取原页回执与结果').click()
+  const record=()=>worker.evaluate(async()=>(await chrome.storage.local.get('studioPending')).studioPending)
+  p.once('dialog',d=>d.accept('9000000000000000123'))
+  await read();await idle()
+  assert.equal((await record()).task,undefined)
+  p.once('dialog',d=>d.accept(number))
+  await read();await idle()
+  assert.match(await p.innerText('#message'),/SaveImage/)
+  assert.equal((await record()).task,number,'persist the matched receipt before trying to fetch the missing PNG')
+  assert.equal(await p.inputValue('#alert input[readonly]'),number)
+  assert.equal(await a.evaluate(()=>window.calls),1)
+  await a.close()
+  await worker.evaluate(()=>chrome.storage.session.clear())
+  await p.reload()
+  await p.waitForSelector('#alert input[readonly]')
+  assert.equal(await p.inputValue('#alert input[readonly]'),number)
+  await p.locator('#alert input[type=file]').setInputFiles({name:'source.png',mimeType:'image/png',buffer:png()})
+  await p.click('#approve');await idle()
+  assert.equal(await record(),undefined)
+  assert.equal(await p.isVisible('#alert'),false)
+  assert.equal(await p.locator('#steps select').count(),1)
+  assert.deepEqual(await b.evaluate(()=>[window.uploads,window.calls]),[0,0])
+  assert.deepEqual(errors,[])
+  console.log('PASS • manual receipt persists through missing PNG and session loss, verified image resumes without upload or submission')
+ }finally{await c.close()}
+}

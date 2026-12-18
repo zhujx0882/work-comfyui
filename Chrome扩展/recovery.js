@@ -35,6 +35,19 @@ export async function unwatch(){
   await chrome.alarms?.clear('studioWatch')
   await chrome.storage.session.remove(['studioWatch','studioEvidence'])
 }
+// Called under rh-chain-run after the original document and ticket match.
+// Save evidence before attempting any PNG access, including manual recovery.
+export async function persistReceipt(record,status){
+  const current=await pending()
+  if(!current||current.id!==record.id||!status.id||current.seen?.includes(status.id)||
+     current.task&&current.task!==status.id)return null
+  const phase=status.complete?'平台执行完成':status.failed?'平台执行失败':
+    current.phase==='等待回执'?'已收到任务编号':current.phase
+  const next={...current,task:status.id,phase}
+  if(current.task!==next.task||current.phase!==phase)
+    await chrome.storage.local.set({[ledgerKey]:next})
+  return next
+}
 export async function inspectPending(){
   const record=await pending(),{studioWatch:w}=await chrome.storage.session.get('studioWatch')
   if(!record||record.id!==w?.id||Date.now()-record.time>20*60*1000){
@@ -61,12 +74,7 @@ export async function inspectPending(){
   if(status&&(!record.task||record.task===status.id)&&!record.seen?.includes(status.id)){
     await navigator.locks.request('rh-chain-run',{ifAvailable:true},async lock=>{
       if(!lock)return
-      const current=await pending()
-      if(current?.id!==record.id||current.task&&current.task!==status.id)return
-      const phase=status.complete?'平台执行完成':status.failed?'平台执行失败':
-        current.phase==='等待回执'?'已收到任务编号':current.phase
-      if(current.task!==status.id||current.phase!==phase)
-        await chrome.storage.local.set({[ledgerKey]:{...current,task:status.id,phase}})
+      await persistReceipt(record,status)
     })
   }else status=undefined
   const latest=await pending()
