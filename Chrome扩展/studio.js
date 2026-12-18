@@ -422,6 +422,7 @@ function summarize(steps,n,manual){
   return steps.map(({kind,t,changes})=>titles[kind]+' · '+t.label+'\n'+(changes.map(c=>(label[c.name]||c.name)+'　'+String(c.old).slice(0,42)+' → '+c.value).join('\n')||'沿用当前画布参数')).join('\n\n')+
    (n>1?'\n本批 '+n+' 项，每项使用独立随机种子。':'')+'\n网页可能自动保存。'+(manual?'仅写入，不提交。':'可能消耗 RunningHub 积分，不自动重试。')
 }
+const shotLabel=({shot})=>shot?'镜头 '+shot.index+' / '+shot.total+' · ':''
 function videoDestination(record){
   if(record.kind==='image'&&record.to&&record.to!==record.from)return {key:record.to}
 }
@@ -433,6 +434,7 @@ async function resumeImage(file,record){
 }
 async function rememberImage(file,record,values){
   const image={type:'image',destination:videoDestination(record),id:record.id,time:Date.now(),file,task:record.task,project:record.project,form:values}
+  if(record.shot)image.shot=record.shot
   await saveItem(image)
   imageTasks.set(file,record.task)
   await archive(record,'已核实 PNG')
@@ -442,14 +444,17 @@ function imageCard(container,item){
   const card=el('div',container)
   const img=el('img',card)
   img.alt='已核实原图';img.src=urlOf(item.file)
-  el('small',card,fmt(item.time))
+  el('small',card,shotLabel(item)+fmt(item.time))
   button(card,'用这张做视频',async()=>{
     const current=form()
     last=item.form||current
     kind=selected='video'
-    const currentTarget=container===$('results')?routeTarget(stages.find(s=>s.kind==='video')):null
+    // The sequence form holds shot one in hidden inputs. Only a regular
+    // review plan can have shared edits that override a saved image.
+    const shared=container===$('results')&&!item.shot
+    const currentTarget=shared?routeTarget(stages.find(s=>s.kind==='video')):null
     setImage(item.file,'已核实原图',currentTarget||item.destination,item.task)
-    const edits=container===$('results')?current:{}
+    const edits=shared?current:{}
     activeProject=item.project||''
     await present({...last,motion:edits.motion||last.motion||'',quality:edits.quality||last.quality||'',seconds:edits.seconds||last.seconds||'',count:1,variants:''})
     $('queue').hidden=true
@@ -508,6 +513,7 @@ async function runPlan(){
         status('核对第 '+(index+1)+' 项')
         if(sequence)el('h3',$('results'),'镜头 '+(index+1)+' / '+n)
         const batch=batches[index]
+        const stepMeta=sequence?{...meta,shot:{index:index+1,total:n}}:meta
         await writePlan(batch,async()=>{
           if(!manual)for(const item of batch)await preflight(item,item.kind==='video'&&!!transfer)
         })
@@ -516,13 +522,13 @@ async function runPlan(){
         for(const item of batch){
           await nextStep()
           if(item.kind==='image'){
-            const result=await imageStage(item,meta,options)
+            const result=await imageStage(item,stepMeta,options)
             image=result.file
             const entry=await rememberImage(image,result.record,inputs[index])
             imageCard($('results'),entry)
             status(automatic?'原图已核实。':'图片已保存到本机作品库。')
           }else{
-            const record=await videoStage(item,image,meta,options,imageTasks.get(image))
+            const record=await videoStage(item,image,stepMeta,options,imageTasks.get(image))
             if(sequence)el('p',$('results'),'视频完成 · '+record.task)
             status('视频执行完成 · '+record.task)
             button($('results'),'查看视频页',()=>openTab(item.t.tabId))
@@ -588,7 +594,7 @@ async function displayPending(){
   if(!record)return
   const evidence=studioEvidence?.id===record.id?studioEvidence:null
   const task=record.task||evidence?.status?.id
-  el('h2',box,titles[record.kind]+' · '+(task||'回执待核对'))
+  el('h2',box,shotLabel(record)+titles[record.kind]+' · '+(task||'回执待核对'))
   el('p',box,fmt(record.time)+' · '+(evidence?.status?.complete?'平台已完成':record.phase)+'。先核对网页和费用，避免重复提交。')
   sourceReceipt(box,record)
   const target=record.kind==='video'?record.to:record.from
@@ -729,7 +735,7 @@ async function library(){
   $('spend').textContent='最近 '+studioLog.length+' 项 · 已核对 '+paid.length+' 项，共 '+paid.reduce((n,i)=>n+i.cost,0).toFixed(2)+' 积分。未填费用不计入。'
   for(const entry of studioLog){
     const card=el('article',$('log'))
-    el('h3',card,titles[entry.kind]+' · '+entry.result)
+    el('h3',card,shotLabel(entry)+titles[entry.kind]+' · '+entry.result)
     el('p',card,fmt(entry.time)+' · '+(entry.task||'无编号'))
     sourceReceipt(card,entry)
     const cost=el('input',card)

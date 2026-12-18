@@ -93,6 +93,7 @@ export async function archive(record,result){
   const {studioLog=[]}=await chrome.storage.local.get('studioLog')
   const {id,kind,time,task,from,to,cost,project}=record
   const entry={id,kind,time,task,from,to,cost,project,result}
+  if(record.shot)entry.shot=record.shot
   if(kind==='video'&&record.sourcePNG)entry.sourcePNG=record.sourcePNG
   await chrome.storage.local.set({studioLog:[entry,...studioLog.filter(x=>x.id!==id)].slice(0,120)})
   if((await pending())?.id===id){await unwatch();await chrome.storage.local.remove(ledgerKey)}

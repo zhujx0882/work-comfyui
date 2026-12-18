@@ -142,6 +142,7 @@ export async function submit(item,meta,request,output,options){
   check()
   const record={id:crypto.randomUUID(),kind,from:meta.from,to:meta.to,project:meta.project,
     time:Date.now(),seen,proof:output,phase:'等待回执'}
+  if(meta.shot)record.shot=meta.shot
   if(kind==='video'&&meta.sourcePNG)record.sourcePNG=meta.sourcePNG
   const save=()=>chrome.storage.local.set({[ledgerKey]:record})
   await save()
