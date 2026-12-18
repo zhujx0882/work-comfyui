@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob:; media-src blob:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>人物连续性复核 · 工作流智驾</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:1300px;background:#11151b;color:#eff3f7;padding:32px 4%;font:15px/1.6 system-ui,sans-serif}
+h1{font-size:clamp(26px,4vw,40px);margin:6px 0}h2{font-size:18px;margin:0}b,small,#status{color:#86e2cc}
+p{color:#bdcad6;margin:5px 0 18px}button,input,select{font:inherit;color:inherit;border-radius:7px;background:#222c37;border:1px solid #425264;padding:8px 12px;max-width:100%}
+button,select,::file-selector-button{cursor:pointer}button:hover,button:focus-visible{border-color:#86e2cc}button:disabled{opacity:.55}
+#run{background:#8be6cc;color:#11221e;font-weight:650}#cut{width:90px}label input{display:block;margin-top:5px}
+nav,header{display:flex;align-items:end;gap:12px;flex-wrap:wrap}label{min-width:0;max-width:100%}
+header{justify-content:space-between;align-items:center;margin:12px 0;overflow-wrap:anywhere}
+section{border-top:1px solid #394552;padding:12px 0 24px}section[data-flag=yes]{border-color:#f6b86c}
+.grid,.pair{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.pair{grid-template-columns:repeat(2,minmax(0,1fr))}.grid button{padding:6px;overflow:hidden}
+canvas{display:block;width:100%;height:auto;object-fit:contain;background:#080d12}
+.grid canvas{height:clamp(90px,19vw,280px);margin-bottom:6px}
+dialog{background:#161e28;color:inherit;width:96vw;border:1px solid #455468;border-radius:12px;max-height:94vh}
+dialog::backdrop{background:#020407d9}.pane{overflow:hidden;cursor:zoom-in;touch-action:manipulation}.pane canvas{max-height:62vh}.pane.zoom{cursor:zoom-out}.pane.zoom canvas{transform:scale(2.5)}
+#status,#summary{display:block;margin:16px 0}#summary{color:#f6c68e}
+@media(max-width:640px){.pair{grid-template-columns:1fr}.pane canvas{max-height:30vh}.grid{gap:4px}.grid button{font-size:12px;padding:2px}body{padding:20px 12px}}
+</style>
+<main>
+<small>工作流智驾　 /　离线看片</small>
+<h1>人物连续性复核</h1>
+<p>对照原图看脸型、发型和服饰。逐段检查首帧、中间帧和交接帧，点击画面可并排放大。仅在本机解码，不上传、不播放声音。</p>
+<nav>
+<label>人物原图（可选）<input id="ref" type="file" accept="image/png,image/jpeg,image/webp"></label>
+<label>原片（按文件名数字排序）<input id="clips" type="file" multiple accept="video/mp4,video/webm,.mov"></label>
+<label>每段剪至（秒）<input id="cut" type="number" min="0.1" max="60" step="0.01" value="10"></label>
+<button id="run">提取画面</button><button id="clear">清空</button>
+</nav>
+<output id="status" role="status">建议使用按段下载的 shot-001、shot-002 等原片。未选原图时以第一段首帧为准。</output>
+<output id="summary"></output>
+<div id="rows"></div>
+</main>
+<dialog id="compare">
+<header><h2 id="title">画面对照</h2><button id="close">关闭</button></header>
+<p>点击人物局部放大，再点一次还原。两侧可分别调整。</p>
+<div class="pair"><div><b id="left"></b><div class="pane" id="base"></div></div><div><b id="right"></b><div class="pane" id="target"></div></div></div>
+</dialog>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const labels=['首帧','中间帧','交接帧']
+let reference=null,previous=null
+const add=(parent,name,text='')=>{
+  const node=document.createElement(name)
+  node.textContent=text
+  parent.append(node)
+  return node
+}
+function snapshot(source){
+  const w=source.videoWidth||source.naturalWidth,h=source.videoHeight||source.naturalHeight
+  if(!w||!h)throw Error('画面不可解码')
+  const scale=Math.min(1,1280/Math.max(w,h))
+  const c=document.createElement('canvas')
+  c.width=Math.max(1,Math.round(w*scale))
+  c.height=Math.max(1,Math.round(h*scale))
+  c.getContext('2d').drawImage(source,0,0,c.width,c.height)
+  return c
+}
+function display(id,src){
+  const target=$(id)
+  target.replaceChildren()
+  target.classList.remove('zoom')
+  const c=add(target,'canvas')
+  c.width=src.width;c.height=src.height
+  c.getContext('2d').drawImage(src,0,0)
+  target.onclick=e=>{
+    const r=target.getBoundingClientRect()
+    c.style.transformOrigin=(e.clientX-r.left)+'px '+(e.clientY-r.top)+'px'
+    target.classList.toggle('zoom')
+  }
+}
+function openPair(a,b,caption){
+  $('left').textContent=a.label;$('right').textContent=b.label
+  $('title').textContent=caption
+  display('base',a.frame);display('target',b.frame)
+  $('compare').showModal()
+}
+function wait(video,event,start){
+  return new Promise((resolve,reject)=>{
+    const finish=ok=>{
+      clearTimeout(timer)
+      video.onerror=null
+      video['on'+event]=null
+      if(ok)resolve()
+      else reject(Error('视频无法读取或解码超时'))
+    }
+    const timer=setTimeout(()=>finish(false),15000)
+    video.onerror=()=>finish(false)
+    video['on'+event]=()=>finish(true)
+    start()
+  })
+}
+async function frames(file,cut){
+  const v=document.createElement('video'),url=URL.createObjectURL(file)
+  v.muted=true;v.preload='auto'
+  try{
+    await wait(v,'loadeddata',()=>v.src=url)
+    if(!Number.isFinite(v.duration)||v.duration<cut-.03)throw Error('片长不足，请核对剪切时间')
+    const end=Math.min(cut,v.duration)
+    const items=[]
+    for(const time of [0,end/2,Math.max(0,end-.01)]){
+      if(time>0)await wait(v,'seeked',()=>v.currentTime=time)
+      items.push({time,frame:snapshot(v)})
+    }
+    return items
+  }finally{v.removeAttribute('src');v.load();URL.revokeObjectURL(url)}
+}
+function summary(){
+  const changed=[...$('rows').children].find(s=>s.dataset.flag==='yes')
+  $('summary').textContent=changed?'最早标记异常的片段为第 '+changed.dataset.index+' 段。先看该段首帧与前段交接帧，再看本段中间帧。':''
+}
+function row(section,i,items){
+  const tools=add(section,'header')
+  reference??={frame:items[0].frame,label:'第一段首帧'}
+  const prior=previous
+  const grid=add(section,'div');grid.className='grid'
+  items.forEach((item,n)=>{
+    item.label='第 '+i+' 段 · '+labels[n]+' '+item.time.toFixed(2)+' 秒'
+    const btn=add(grid,'button')
+    btn.append(item.frame,labels[n]+' '+item.time.toFixed(2)+' 秒')
+    btn.onclick=()=>openPair(reference,item,'人物对照')
+  })
+  if(prior)add(tools,'button','对照上段交接帧').onclick=()=>openPair(prior,items[0],'检查接缝')
+  previous=items[2]
+  const select=add(tools,'select')
+  select.setAttribute('aria-label','第 '+i+' 段复核结果')
+  for(const choice of ['待核对','外观一致','脸型或五官变化','发型或服饰变化','人物不清或被遮挡'])add(select,'option',choice)
+  select.onchange=()=>{section.dataset.flag=select.selectedIndex>1?'yes':'no';summary()}
+}
+function reset(){
+  $('rows').replaceChildren();$('summary').textContent=''
+  reference=previous=null
+  $('base').replaceChildren();$('target').replaceChildren()
+}
+$('compare').onclose=()=>{for(const id of ['base','target']){$(id).replaceChildren();$(id).onclick=null}}
+$('close').onclick=()=>$('compare').close()
+$('clear').onclick=()=>{reset();$('ref').value=$('clips').value='';$('status').textContent='画面及复核标记已清空。'}
+$('run').onclick=async()=>{
+  const files=Array.from($('clips').files).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true}))
+  const cut=Number($('cut').value),image=$('ref').files[0]
+  if(!files.length||files.length>12||!$('cut').checkValidity()||!cut){
+    $('status').textContent='请选择 1 至 12 段原片，剪切时间为 0.1 至 60 秒。'
+    return
+  }
+  reset()
+  const controls=document.querySelectorAll('nav input,nav button')
+  controls.forEach(el=>el.disabled=true)
+  let failed=0
+  try{
+    if(image){
+      const img=new Image(),url=URL.createObjectURL(image)
+      try{
+        img.src=url;await img.decode()
+        reference={frame:snapshot(img),label:'人物原图'}
+      }finally{URL.revokeObjectURL(url)}
+    }
+    for(const [index,file] of files.entries()){
+      $('status').textContent='正在读取 '+(index+1)+' / '+files.length
+      const section=add($('rows'),'section')
+      section.dataset.index=index+1
+      add(section,'h2','第 '+(index+1)+' 段 · '+file.name)
+      try{row(section,index+1,await frames(file,cut))}
+      catch(e){
+        failed++;previous=null
+        add(section,'p',e.message)
+        if(!index&&!reference)break
+      }
+    }
+    $('status').textContent=failed?'有片段未能解码。请核对文件及剪切时间，缺段不会跨段比较。':'已读取 '+files.length+' 段。请手动标记人物变化，工具不判断人物身份。'
+  }catch{$('status').textContent='原图无法读取，请选择有效图片。'}
+  finally{controls.forEach(el=>el.disabled=false)}
+}
+</script></html>
