@@ -69,7 +69,7 @@ function permission(model,{profile,note},groups,held){
   const source=profile?'将发送本次提示词和风格参考。':'仅发送本次提示词和分段信息。'
   $('writerNote').textContent='DeepSeek · '+model+'\n'+note+source+'共 '+groups.length+' 次请求，可能消耗 API 额度。不传图，不运行写作画布。'+(held?'上一笔任务待核对，本次仅预览优化稿。':'优化完成后另行确认生成。')
   $('writerText').textContent=[profile?.guide?'场景指导 · '+profile.guide:'',profile?.style?'画布风格参考\n'+profile.style:'',...groups.flatMap(g=>g.rows.map(r=>
-    '第 '+r.id+' 项'+(r.seconds?' · '+r.seconds+' 秒':'')+'\n'+[r.image&&'画面 · '+r.image,r.negative&&'负面 · '+r.negative,r.video&&'视频 · '+r.video].filter(Boolean).join('\n')))].filter(Boolean).join('\n\n')
+    (r.id==='standard'?'人物标准图':'第 '+r.id+' 项')+(r.seconds?' · '+r.seconds+' 秒':'')+'\n'+[r.image&&'画面 · '+r.image,r.negative&&'负面 · '+r.negative,r.video&&'视频 · '+r.video].filter(Boolean).join('\n')))].filter(Boolean).join('\n\n')
   dialog.returnValue=''
   return new Promise(resolve=>{
     dialog.onclose=()=>{$('writerText').textContent='';resolve(dialog.returnValue==='ok')}

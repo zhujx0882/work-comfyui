@@ -41,7 +41,7 @@ export function pairFor(targets){
   return source.snap.nodes.some(n=>n.type==='SaveImage')?{source,video:video[0]}:null
 }
 
-export function videoPlan(nodes){
+export function videoPlan(nodes,plannedSeconds){
   const gen=only(nodes,'MiniMaxH3Easy'),media=only(nodes,'MiniMaxH3EasyMediaLoader')
   const load=only(nodes,'LoadImage'),save=only(nodes,'SaveVideo')
   const upload=field(load,'image')
@@ -54,7 +54,10 @@ export function videoPlan(nodes){
   const {images,audios,videos}=parseMedia(list.value)
   if(images.length>1||audios.length||videos.length||images.some(x=>typeof x==='object'&&Object.keys(x).some(k=>k!=='filename')))
     fail('仅支持没有附加设置的单张参考图。')
-  const seconds=Number(field(gen,'seconds')?.value),resolution=field(gen,'resolution')?.value
+  // Before a confirmed long plan writes its first shot, the old draft may
+  // still hold a whole-film duration. All queue-time checks use live values.
+  const current=Number(field(gen,'seconds')?.value)
+  const seconds=current>10&&Number.isInteger(plannedSeconds)?plannedSeconds:current,resolution=field(gen,'resolution')?.value
   if(!Number.isFinite(seconds)||seconds<1||seconds>10||!['480P','720P'].includes(resolution))
     fail('请先设置 480P 或 720P，时长 1 至 10 秒。')
   return {media:media.id,load:load.id,save:save.id,seconds,resolution,old:upload.value,raw:list.value}

@@ -4,13 +4,13 @@ import {readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {crc32} from 'node:zlib'
 const ext=resolve(process.env.EXTENSION_PATH||'Chrome扩展')
-export async function fixture({syncImage=false,writer=false,hosted=false,boardGraph=null}={}){
+export async function fixture({syncImage=false,writer=false,hosted=false,boardGraph=null,withStandard=false}={}){
  const c=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking']})
 try{
  const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker',{timeout:12000})
  const id=new URL(worker.url()).hostname
  const node=(class_type,inputs)=>({class_type,inputs})
- const output=boardGraph||{
+ const simple={
   1:node('CheckpointLoaderSimple',{ckpt_name:'stub'}),
   2:node('EmptyLatentImage',{width:16,height:16,batch_size:1}),
   3:node('KSampler',{steps:8,seed:1,model:['1',0],positive:['10',0],negative:['11',0],latent_image:['2',0]}),
@@ -19,9 +19,10 @@ try{
   10:node('CLIPTextEncode',{clip:['1',1],text:'private-positive'}),
   11:node('CLIPTextEncode',{clip:['1',1],text:'negative'})
  }
+ const output=boardGraph||simple
  const original=readFileSync(ext+'/icon16.png')
- function png(source=original){
-  const bytes=Buffer.from('tEXtprompt\0'+JSON.stringify(output))
+ function png(source=original,graph=output){
+  const bytes=Buffer.from('tEXtprompt\0'+JSON.stringify(graph))
   const chunk=Buffer.alloc(bytes.length+8)
   chunk.writeUInt32BE(bytes.length-4)
   bytes.copy(chunk,4)
@@ -37,11 +38,13 @@ try{
   if(url.origin==='https://fixture.runninghub.cn'){
    if(['/workflow/image','/workflow/video','/workflow/writer'].includes(url.pathname))return route.fulfill({contentType:'text/html',body:'<title>QA</title>'})
    if(url.pathname==='/view'&&url.searchParams.get('filename')==='test.png'&&url.searchParams.get('type')==='output'){
-    if(syncImage)Object.assign(output,await a.evaluate(async()=>(await window.app.graphToPrompt()).output))
+    const page=route.request().frame().page()
+    const graph=page===standard?simple:output
+    if(syncImage)Object.assign(graph,await page.evaluate(async()=>(await window.app.graphToPrompt()).output))
     requests++
     // Follow the requested latent size in aspect-ratio tests. Use a real
     // resized PNG rather than weakening width or execution-graph checks.
-    const {width,height}=output[boardGraph?990:2].inputs
+    const {width,height}=graph[boardGraph&&page!==standard?990:2].inputs
     const source=syncImage&&(width!==16||height!==16)?Buffer.from(await a.evaluate(([width,height])=>{
       const image=document.createElement('canvas')
       image.width=width;image.height=height
@@ -49,7 +52,7 @@ try{
       ctx.fillStyle='#347858';ctx.fillRect(0,0,width,height)
       return image.toDataURL().split(',')[1]
     },[width,height]),'base64'):original
-    return route.fulfill({contentType:'image/png',body:png(source)})
+    return route.fulfill({contentType:'image/png',body:png(source,graph)})
    }
   }
   errors.push(url.pathname)
@@ -59,7 +62,12 @@ try{
  for(const tab of [a,b,p])tab.on('pageerror',e=>errors.push(e.message))
  await a.goto('https://fixture.runninghub.cn/workflow/image')
  await b.goto(hosted?'https://www.runninghub.cn/workflow/1110000000000000001':'https://fixture.runninghub.cn/workflow/video')
- await a.evaluate(output=>{
+ const standard=withStandard?await c.newPage():null
+ if(standard){
+  await standard.goto(a.url())
+  await standard.evaluate(()=>{history.replaceState({},'','/workflow/standard');document.title='图像全能工作流'})
+ }
+ const setupImage=output=>{
   const api=new EventTarget()
   api.apiURL=v=>v
   window.calls=0
@@ -69,7 +77,7 @@ try{
     return {output}
    },
    queuePrompt:async()=>{
-    const prompt_id='900000000000000000'+(++window.calls)
+    const prompt_id=(location.pathname==='/workflow/standard'?'930000000000000000':'900000000000000000')+(++window.calls)
     const emit=(k,d)=>api.dispatchEvent(new CustomEvent(k,{detail:{prompt_id,...d}}))
     const save=output[988]?'988':'5'
     emit('executed',{node:save,prompt_id:'other',output:{images:[{filename:'foreign.png',type:'output'}]}})
@@ -95,7 +103,9 @@ try{
       n.inputs.push({name,link})
     }
   }
- },output)
+ }
+ await a.evaluate(setupImage,output)
+ if(standard)await standard.evaluate(setupImage,simple)
  await b.evaluate(()=>{
   window.uploads=window.calls=0
   const api=new EventTarget()
@@ -164,6 +174,6 @@ try{
     })
   }
  }
- return {a,b,c,p,id,worker,writerTab,output,png,errors,requests:()=>requests}
+ return {a,b,c,p,id,worker,writerTab,standard,output,png,errors,requests:()=>requests}
  }catch(e){await c.close();throw e}
 }

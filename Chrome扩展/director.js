@@ -22,7 +22,7 @@ export function draft(text,mode,previous={},fileType=''){
     negative:previous.negative||'',style:hint||previous.style||'自然',ratio:ratio||previous.ratio||'',
     quality:res?res+'P':previous.quality||'',seconds:duration||previous.seconds||'',count}
 }
-export function prepare(live,kind,preferred={},transfer=kind==='both',referenceBoard=false){
+export function prepare(live,kind,preferred={},transfer=kind==='both',referenceBoard=false,plannedSeconds){
   const route=routePlan(live,titles[kind],referenceBoard)
   return route.stages.map(step=>{
     const choices=step.options.map(o=>{
@@ -34,12 +34,12 @@ export function prepare(live,kind,preferred={},transfer=kind==='both',referenceB
       let rank=o.rank
       if(step.kind==='video'){
         try{
-          const plan=videoPlan(t.snap.nodes)
+          const plan=videoPlan(t.snap.nodes,plannedSeconds)
           // For a new PNG, favor an empty destination over overwriting a reference.
           if(transfer)rank=parseMedia(plan.raw).images.length?1:0
         }catch(e){why.push(e.message)}
       }
-      return {...o,t,key,kind:step.kind,referenceBoard:o.kind==='board',why,rank:rank+(why.length?100:0)-(preferred[step.kind]===key?0.25:0)}
+      return {...o,t,key,plannedSeconds,kind:step.kind,referenceBoard:o.kind==='board',why,rank:rank+(why.length?100:0)-(preferred[step.kind]===key?0.25:0)}
     }).sort((a,b)=>a.rank-b.rank||Number(b.t.active)-Number(a.t.active))
     const seen=new Set()
     for(const option of choices){
@@ -102,6 +102,20 @@ export function storySpec(text){
   const output=excluded?'':video?'both':image?'image':''
   const explicit=!!count||!!per||/分镜|故事板/.test(s)||video&&(/文案|剧本|脚本|旁白/.test(s)||!!copy)&&!image&&!/这张图|参考图|上一张|图生视频/.test(s)
   return {request,copy,output,explicit,count:count?Number(count[1]):null,per:per?Number(per[1]):null,total}
+}
+// Route film requests before the professional editor fans out per tab.
+export function filmIntent(text){
+  const spec=storySpec(text),s=spec.request
+  if(spec.output!=='both'||/^(?:(?:请|帮我|麻烦)\s*)*(?:解释|分析|检查|为什么|如何|怎么|只改|仅改|只修改|仅修改)|#\d+|(?:设置|修改|调整).{0,6}(?:参数|秒数|时长)|视频模仿|复刻视频|提取分镜/.test(s))return false
+  const duration=(Number(s.match(/(\d+)\s*分钟/)?.[1])||0)*60+(spec.total||spec.count*spec.per)
+  return duration>10||!!(duration&&spec.explicit&&/分镜图|标准图|参考分镜|逐镜重绘/.test(s))
+}
+export function referenceStory(idea,ref){
+  const s=storySpec(idea).request
+  if(/不要分镜|不用分镜|一镜到底|尾帧续拍|连续拍摄|独立分镜/.test(s))return false
+  const board=/分镜图|参考分镜|逐镜重绘/.test(s)
+  return ref?board:/参考分镜|逐镜重绘/.test(s)||/标准图|角色设定图|定妆照|人物设定图/.test(s)&&/分镜|逐镜/.test(s)||
+    board&&/人物.{0,5}一致|角色.{0,5}一致|固定人物|固定角色/.test(s)
 }
 export function storyShots(spec,scene,generated=[]){
   const {copy,count,per,total}=spec

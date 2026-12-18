@@ -7,10 +7,20 @@ export function defaultMode(idea){
     /人物一致|同一(?:个|位)?(?:人|角色|演员|模特)|人物|角色一致|固定角色|女主|男主|女孩|男孩|女子|男子|少女|少年|女演员|男演员|小姑娘|小女孩|人像|模特/.test(idea))return 'character'
   return /混合/.test(idea)?'mixed':/智能分镜|独立分镜/.test(idea)?'story':'continuous'
 }
+const castMatch=text=>text.split(/(?:文案|脚本|旁白|原文)\s*[:：]/)[0].match(/([2-9]|[二两三四五六七八九])\s*[个位名]?\s*(?:美女|女子|女性|男子|男性|女孩|男孩|运动员|选手|角色|演员|模特|人物|人)/)
+// Offer a visible, editable cast list only when the brief leaves clothing open.
+export function suggestedCast(text){
+  const cast=castMatch(text)
+  if(!cast||!/不同(?:的)?(?:衣服|服装|穿搭|着装)|服装各异|穿着各异/.test(text)||
+    /[红黄蓝绿紫橙灰白黑粉棕金银]|短发|长发|马尾|卷发|发型|外套|夹克|衬衫|裙子|制服/.test(text))return ''
+  const count=Number(cast[1])||'零一二三四五六七八九'.indexOf(cast[1].replace('两','二'))
+  return ['红色夹克，黑色高马尾','蓝色上衣，棕色短发','黄色外套，黑色双辫','紫色上衣，棕色卷发','白色外套，黑色短发','绿色背心，棕色长辫','橙色上衣，金色短发','灰色夹克，黑色卷发','粉色外套，棕色低马尾']
+    .slice(0,count).map((v,i)=>String.fromCharCode(65+i)+'号穿'+v).join('。')
+}
 export function characterRule(project){
   if(!['character','reference'].includes(project.mode))return ''
   const description=project.character?.trim().replace(/[。！？]+$/,'')
-  const cast=(project.idea||project.goal||'').split(/(?:文案|脚本|旁白|原文)\s*[:：]/)[0].match(/([2-9]|[二两三四五六七八九])\s*[个位名]?\s*(?:美女|女子|女性|男子|男性|女孩|男孩|运动员|选手|角色|演员|模特|人物|人)/)
+  const cast=castMatch(project.idea||project.goal||'')
   if(cast)return '全片固定'+cast[1]+'位不同角色，各自保持五官、发型和服装一致，不互换身份，按各镜需要出场。'+(description?description+'。':'')
   return '全片保持同一人物的五官、脸型、发型、服装与配饰一致。'+(description?description+'。':'')
 }

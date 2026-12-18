@@ -6,7 +6,7 @@ import {sameWorkflowPage,probe,dispatch,execute,reread,checkPage,handoffKey,pend
 import {protect,locked as lockChain} from './recovery.js'
 import {pairFor,videoPlan,checkOriginal,waitForTask,transferOriginal} from './chain.js'
 import {addFiles,attachedData} from './attachments.js'
-import {secret} from './director.js'
+import {secret,filmIntent} from './director.js'
 import {routePlan} from './route.js'
 import {canvas} from './canvas.js'
 import {localPlan,failureAdvice,validate,payload,ask,fieldsFor,defaultModel,builtins,listModels,supportsImages} from './plan.js'
@@ -340,12 +340,13 @@ $('composer').ondrop=e=>{
   else notice('请切换至 DeepSeek 智驾后添加附件。',true)
 }
 function updateData(){
+  syncComposer()
   hideRoutes()
   const incompatible=attachments.some(a=>a.url)&&!shownVision
   $('attachmentHint').textContent=incompatible?'图片需切换至图文模型，如 Flash。':
     attachments.length+' 个附件 · 点击预览 · 仅本次发送'
   $('attachmentHint').className=incompatible?'error':''
-  $('data').textContent=ai?targets.map(t=>t.label+'\n'+payload(scoped(t),$('instruction').value,references(),attachedData(attachments))).join('\n\n'):''
+  $('data').textContent=isFilm()?'进入整片规划时只转入需求和所选参考图，不发送当前各页的参数。':ai?editableTargets().map(t=>t.label+'\n'+payload(scoped(t),$('instruction').value,references(),attachedData(attachments))).join('\n\n'):''
 }
 function renderMemos(){
   const root=$('memos')
@@ -570,7 +571,7 @@ function driveFields(){
   $('quickImage').hidden=$('singleBox').hidden
   $('identified').textContent='按实际连线定位，只检查，不花费算力。'
   root.replaceChildren()
-  for(const t of targets){
+  for(const t of editableTargets()){
     const options=scoped(t).flatMap(n=>n.fields.filter(f=>!f.media&&/^(?:steps|cfg|guidance|denoise(?:_strength)?|(?:noise_)?seed|(?:generation_)?(?:width|height)|num_frames|frame_rate|text|(?:positive_|negative_)?prompt|clip_l|t5xxl)$/i.test(f.name)).map(f=>[n,f]))
     el('p',t.label+' · '+options.length+' 项可选',root)
     for(const [n,f] of options){
@@ -588,6 +589,7 @@ function params(){
   p.replaceChildren()
   for(const t of targets){
     el('p',t.label,p)
+    if(writerOnly(t)){el('p','只读风格参考。不会运行此节点。',p);continue}
     const nodes=scoped(t)
     for(const n of nodes){
       const d=el('details','',p)
@@ -624,7 +626,7 @@ function params(){
   updateData()
 }
 function render(preserve=false){
-  $('chainBox').hidden=!pairFor(targets)
+  $('chainBox').hidden=targets.some(writerOnly)||!pairFor(targets)
   const previous=$('scope').value
   if(!preserve)cancel()
   $('editor').hidden=!targets.length
@@ -647,14 +649,21 @@ function hideRoutes(){
   $('routeList').replaceChildren()
 }
 $('closeRoutes').onclick=hideRoutes
-$('autoCanvas').onclick=job(async()=>{
+function isFilm(){return !targets.some(t=>t.file)&&filmIntent($('instruction').value.trim())}
+function writerOnly(t){
+  return !t.file&&displayName(t.title?.trim()).replace(/\.json$/i,'')==='写作助手'&&
+    t.snap.nodes.length===1&&t.snap.nodes[0].type==='MiniMaxH3Easy'
+}
+const editableTargets=()=>targets.filter(t=>!writerOnly(t))
+async function openCreator(){
   const idea=$('instruction').value.trim()
   if(!idea)throw Error('输入创作需求，例如「做 2 个分镜，逐镜出图再生成视频。文案：…」。无需勾选画布。')
   if(secret(idea))throw Error('请先移除密钥或令牌。')
   if(idea.length>5000)throw Error('自动选画布最多支持 5000 字，当前 '+idea.length+' 字。请精简需求。')
   if(attachments.some(a=>!a.url))throw Error('自动选画布不能读取文档附件。请把需要的文案粘贴到指令框，再移除文档。')
   if(attachments.length>1)throw Error('自动选画布一次使用一张参考图。请仅保留要用作首帧的图片。')
-  if(plans.length)throw Error('请先处理或取消当前修改预览。')
+  if(plans.some(p=>p.changes.length))throw Error('请先处理或取消当前修改预览。')
+  if(history.length&&!confirm('切到创作首页将保留网页现状，但本面板的撤销记录会清空。请先撤销不需要的修改。继续？'))return
   // Pass only the sanitized preview, never the original, filename or other context.
   const picture=attachments[0]?.url
   try{
@@ -663,7 +672,8 @@ $('autoCanvas').onclick=job(async()=>{
     throw Error('临时空间不足，草稿和附件已保留。请缩小图片后重试。')
   }
   location.href='studio.html#auto'
-})
+}
+$('autoCanvas').onclick=job(openCreator)
 $('route').onclick=job(async()=>{
   if(plans.length)throw Error('已有修改预览，请先应用或关闭。')
   const text=$('instruction').value
@@ -946,6 +956,10 @@ function taskRows(){
   for(const t of targets.filter(t=>!t.file)){
     const row=el('article','',root),c=t.snap.capabilities
     el('b',t.label,row)
+    if(writerOnly(t)){
+      el('p','写作助手只读。整片规划时由 DeepSeek 优化提示词，不在此页运行 H3。',row)
+      continue
+    }
     handoffSummary(t,row)
     if(c.workflows)workflowPicker(t,row)
     const feedback=el('p',c.events?'等待页面事件':'页面未开放执行反馈，运行请使用网页按钮。',row)
@@ -1277,9 +1291,12 @@ $('export').onclick=()=>{
 }
 
 function syncComposer(){
-  const count=targets.length
+  const count=editableTargets().length
   $('composer').classList.toggle('beforeRead',!count)
-  $('generate').textContent=count
+  const film=isFilm()
+  $('autoCanvas').hidden=film&&!attachments.length
+  $('generate').hidden=film&&!!attachments.length
+  $('generate').textContent=film?'规划整片 · 自动选画布':!count&&targets.length?'写作助手只读 · 选画布':count
     ?ai?'发送给 DeepSeek · '+count+' 个请求':'预览修改'
     :ai?'读取并发送给 DeepSeek':'读取并预览'
   $('instruction').placeholder=ai
@@ -1375,6 +1392,7 @@ function preview(list){
   notice(count?'请核对每页的新旧值。':'没有待应用的修改，请查看说明。')
 }
 async function generate(drive=false,runImage=false){
+  if(isFilm()||targets.length&&!editableTargets().length&&!drive)return openCreator()
   const goal=$('instruction').value.trim()
   if(!goal||sensitive(goal))return generatePlan(drive,runImage)
   const item=conversation(goal,ai?'ai':'local',{pro:true,attachment:!!attachments.length})
@@ -1396,25 +1414,27 @@ async function generatePlan(drive,runImage,item){
     if(drive)throw Error('请先读取画布并核对允许自驾的参数。')
     await readSelected(true)
   }
+  const pagesToEdit=editableTargets()
+  if(!pagesToEdit.length)throw Error('写作助手只读。创作需求请点「自动选画布」，只改参数请选择生成画布。')
   const {key,model=defaultModel,modelList}=ai?await connection(true):{}
   if(ai && !key){settings();throw Error('先设置密钥，再点击发送。')}
   if(ai&&model!==shownModel)throw Error('智驾模型已在其他窗口更改，请核对后重新发送。')
   const images=ai?attachments.filter(a=>a.url).map(a=>a.url):[]
   if(images.length&&!supportsImages(model,modelList))throw Error('当前模型未声明支持图片，请切换到 Flash 或移除图片。')
-  const requests=ai?targets.map(t=>payload(scoped(t),instruction,references(),attachedData(attachments))):[]
+  const requests=ai?pagesToEdit.map(t=>payload(scoped(t),instruction,references(),attachedData(attachments))):[]
   if(requests.some(data=>data.length>90000))throw Error('文字和节点合计过长，请减少附件或缩小节点范围。')
   const attachmentNote=attachments.length?'本次将把 '+attachments.length+' 个附件发给 DeepSeek，每个工作流各收到一份。':''
   const boxes=[...$('allowed').querySelectorAll('input:checked')]
   const allowed=new Set(boxes.map(b=>b.field))
   if(drive){
     if(!allowed.size)throw Error('请先勾选本次允许自驾的参数。')
-    if(!targets.every(t=>scoped(t).some(n=>n.fields.some(f=>allowed.has(f)))))throw Error('请为每个目标至少选择一项，或重新选择页面。')
-    const scope=targets.map(t=>t.label+'\n'+scoped(t).flatMap(n=>n.fields.filter(f=>allowed.has(f)).map(f=>'#'+n.id+' '+f.name)).join('、')).join('\n')
+    if(!pagesToEdit.every(t=>scoped(t).some(n=>n.fields.some(f=>allowed.has(f)))))throw Error('请为每个目标至少选择一项，或重新选择页面。')
+    const scope=pagesToEdit.map(t=>t.label+'\n'+scoped(t).flatMap(n=>n.fields.filter(f=>allowed.has(f)).map(f=>'#'+n.id+' '+f.name)).join('、')).join('\n')
     let action='不会提交生成。'
     if(runImage){
-      const t=targets[0],ns=scoped(t)
+      const t=pagesToEdit[0],ns=scoped(t)
       const field=ns[0]?.fields.find(f=>f.name==='text')
-      if(targets.length!==1||!runners.has(t)||ns.length!==1||ns[0].type!=='CLIPTextEncode'||allowed.size!==1||!allowed.has(field))
+      if(pagesToEdit.length!==1||!runners.has(t)||ns.length!==1||ns[0].type!=='CLIPTextEncode'||allowed.size!==1||!allowed.has(field))
         throw Error('请选择单个正面 CLIP 节点，且只勾选 text。')
       const id=ns[0].id
       const {image}=await dispatch(t,{task:'review',expected:expectedGraph(t),single:{id}})
@@ -1422,11 +1442,11 @@ async function generatePlan(drive,runImage,item){
       single={id,hash:image.hash}
       action='将提交一次 RunningHub 生成，消耗算力。单张 '+image.width+'×'+image.height+'，'+image.steps+' 步。不会自动重试。'
     }
-    if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 的 '+model+' 发送 '+targets.length+' 个请求并产生 API 用量。':'')+attachmentNote+(targets[0].file?'仅写入文件副本。':'网页可能自动保存。')+action+'\n'+scope))return
+    if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 的 '+model+' 发送 '+pagesToEdit.length+' 个请求并产生 API 用量。':'')+attachmentNote+(pagesToEdit[0].file?'仅写入文件副本。':'网页可能自动保存。')+action+'\n'+scope))return
     for(const b of boxes)b.checked=false
   }
   if(ai&&firstRead){
-    const pages=targets.map(t=>t.label+' · '+scoped(t).length+' 个节点').join('\n')
+    const pages=pagesToEdit.map(t=>t.label+' · '+scoped(t).length+' 个节点').join('\n')
     const extra=references().length?'另含 '+references().length+' 条已选参考。':''
     if(!confirm('向 DeepSeek（'+model+'）发送 '+requests.length+' 个请求？\n'+pages+
       '\n将发送指令、节点、连线和可编辑值（含提示词）。'+attachmentNote+extra+
@@ -1434,11 +1454,11 @@ async function generatePlan(drive,runImage,item){
       notice('已读取画布，未发送。可先核对节点和附件。')
       return
     }
-  }else if(!drive&&attachmentNote&&!confirm(attachmentNote+'共 '+targets.length+' 个请求，可能产生 API 费用。确认发送？'))return
+  }else if(!drive&&attachmentNote&&!confirm(attachmentNote+'共 '+pagesToEdit.length+' 个请求，可能产生 API 费用。确认发送？'))return
   if(attachmentNote)setFiles([])
   const list=[]
-  for(const [index,t] of targets.entries()){
-    notice('正在生成方案 '+(list.length+1)+' / '+targets.length)
+  for(const [index,t] of pagesToEdit.entries()){
+    notice('正在生成方案 '+(list.length+1)+' / '+pagesToEdit.length)
     try {
       const nodes=scoped(t)
       const op=!ai && parseOperation(instruction)
@@ -1511,6 +1531,7 @@ async function autopilot(list){
   return true
 }
 async function commit(batch){
+  if(batch.some(p=>writerOnly(p.t)))throw Error('写作助手为只读画布。')
   for(const p of batch)if(p.op?.action==='remove'&&!confirm('确认在「'+p.t.label+'」执行以下删除？\n'+p.changes[0].value))return
   const errors=[]
   for(const p of batch){

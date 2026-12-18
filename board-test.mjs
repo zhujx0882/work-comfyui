@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {fixture} from './fixture.mjs'
-import {storySpec} from './Chrome扩展/director.js'
-import {characterRule} from './Chrome扩展/character.js'
-import {longDraft} from './Chrome扩展/long.js'
+import {storySpec,filmIntent,referenceStory} from './Chrome扩展/director.js'
+import {characterRule,suggestedCast} from './Chrome扩展/character.js'
+import {validate} from './Chrome扩展/plan.js'
+import {longDraft,estimate} from './Chrome扩展/long.js'
 const idea='4名选手，分镜图，城市比赛。雨中收场。30秒，720P，电影级运镜'
 assert.equal(storySpec(idea).output,'both')
 assert.equal(longDraft(idea,30,'reference',true).length,6)
@@ -28,8 +29,25 @@ for(const n of graph.nodes){
   boardGraph[n.id]={class_type:n.type,inputs}
 }
 console.log('PASS • reference board with 13 core nodes, 17 typed edges and six shots in 30 seconds')
-for(const interrupt of [false,true]){
-const {c,b,a,p,id,errors,png}=await fixture({writer:'auto',syncImage:true,boardGraph:structuredClone(boardGraph)})
+const brief='生成4名女子不同衣服的标准图，分镜图，注意人物的一致性，城市极限运动。起跑。穿越障碍。冲线获胜。下雨。进入市场。30秒，720P，电影级运镜'
+assert.ok(filmIntent(brief)&&referenceStory(brief,null))
+assert.equal(suggestedCast('4个女子，不同衣服，红色夹克和黑色风衣'),'')
+assert.equal(suggestedCast('4个女子，不同衣服').split('。').length,4)
+assert.equal(referenceStory('同一人物，分镜图，一镜到底',null),false)
+for(const total of [30,60,120,240]){
+  const shots=longDraft(brief.replace('30秒',total+'秒'),total,'reference',null)
+  assert.equal(shots.length,total/5)
+  assert.ok(shots.every(s=>s.seconds===5&&s.source==='fresh'))
+  assert.equal(estimate(shots,1,1,true).images,1+total/5)
+}
+assert.throws(()=>validate([{id:'6',type:'MiniMaxH3Easy',fields:[{name:'seconds',value:5}]}],
+  {changes:[{id:'6',name:'seconds',value:30}]}),/单镜/)
+console.log('PASS • standard portrait budget for 30–240s, editable cast defaults and whole-film H3 parameter protection')
+assert.ok(filmIntent('生成2分钟视频，人物标准图和分镜图'))
+for(const cmd of ['解释30秒视频的分镜','只改视频时长为30秒','#978 seconds=30','生成一张标准图','把步数改为30'])assert.equal(filmIntent(cmd),false)
+for(const scenario of ['normal','interrupt','standard']){
+const interrupt=scenario==='interrupt',withStandard=scenario==='standard'
+const {c,b,a,p,id,errors,png,standard,writerTab}=await fixture({writer:'auto',syncImage:true,boardGraph:structuredClone(boardGraph),withStandard})
 try{
   const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
   const click=async s=>{await p.click(s);await idle()}
@@ -48,21 +66,40 @@ try{
       return {prompt_id}
     }
   })
-  await p.goto('chrome-extension://'+id+'/studio.html')
-  await p.waitForFunction(()=>document.querySelector('#connect').innerText.includes('已连接'))
-  await p.selectOption('#brain','local')
-  await p.setViewportSize({width:330,height:820})
-  const ref={name:'hero.png',mimeType:'image/png',buffer:png()}
-  await p.setInputFiles('#file',ref);await idle()
-  await p.fill('#idea','4名选手，分镜图，城市比赛。雨中收场。制作2个分镜，每镜2秒，生成4秒视频')
-  await click('#go')
+  if(withStandard){
+    await b.evaluate(()=>{window.app.graph._nodes.find(n=>n.id===6).widgets.find(w=>w.name==='seconds').value=30})
+    await writerTab.bringToFront()
+    await p.goto('chrome-extension://'+id+'/panel.html')
+    await p.waitForSelector('#tabs input:checked')
+    await p.click('#read')
+    await p.waitForFunction(()=>document.querySelector('#notice').innerText.includes('成功读取'))
+    assert.match(await p.innerText('#tasks'),/写作助手只读/)
+    assert.equal(await p.getByText('运行一次',{exact:true}).count(),0)
+    await p.fill('#instruction',brief)
+    assert.match(await p.innerText('#generate'),/规划整片/)
+    await p.click('#generate')
+    await p.waitForSelector('#longSetup:not([hidden])')
+    assert.equal(await p.inputValue('#longIdea'),brief)
+    assert.equal(await p.inputValue('#totalSeconds'),'30')
+    assert.equal(await p.inputValue('#longQuality'),'720P')
+    assert.match(await p.inputValue('#characterText'),/A号穿红色.*D号穿紫色/)
+  }else{
+    await p.goto('chrome-extension://'+id+'/studio.html')
+    await p.waitForFunction(()=>document.querySelector('#connect').innerText.includes('已连接'))
+    await p.selectOption('#brain','local')
+    await p.setViewportSize({width:330,height:820})
+    const ref={name:'hero.png',mimeType:'image/png',buffer:png()}
+    await p.setInputFiles('#file',ref);await idle()
+    await p.fill('#idea','4名选手，分镜图，城市比赛。雨中收场。制作2个分镜，每镜2秒，生成4秒视频')
+    await click('#go')
+    assert.equal(await p.inputValue('#totalSeconds'),'4')
+  }
   assert.equal(await p.inputValue('#longMode'),'reference',await message())
-  assert.equal(await p.inputValue('#totalSeconds'),'4')
   await p.fill('#characterText','红衣甲，蓝衣乙，黑衣丙，黄衣丁')
   await click('#longBuild')
-  assert.deepEqual(await p.locator('#longShots select').evaluateAll(es=>es.map(e=>e.value)),['fresh','fresh'])
+  assert.deepEqual(await p.locator('#longShots select').evaluateAll(es=>es.map(e=>e.value)),Array(withStandard?6:2).fill('fresh'))
   assert.equal(await p.isEnabled('#longStart'),true,await p.innerText('#longRoutes')+await message())
-  assert.match(await p.innerText('#longBill'),/2 图、2 视频/)
+  assert.match(await p.innerText('#longBill'),withStandard?/7 图、6 视频/:/2 图、2 视频/)
   const routes=await p.evaluate(async()=>{
     const {scan,preflight}=await import('./engine.js')
     const {prepare}=await import('./director.js')
@@ -73,14 +110,18 @@ try{
     try{await preflight({...ref,referenceBoard:false})}catch{denied=true}
     return [prepare(live,'image')[0].choices.length,denied]
   })
-  assert.deepEqual(routes,[0,true])
+  assert.deepEqual(routes,[Number(withStandard),true])
   await p.click('#longStart');await p.waitForSelector('#review[open]')
   assert.match(await p.innerText('#details'),/同一张参考图/)
   assert.match(await p.innerText('#details'),/4位不同角色/)
   await click('#review [value=cancel]')
   assert.equal(await a.evaluate(()=>window.uploads+window.calls),0)
-  if(!interrupt)console.log('PASS • separate image and video budgets, multi-person labels and cancel before upload')
-  const bytes=await p.evaluate(async()=>{
+  if(withStandard){
+    assert.equal(await standard.evaluate(()=>window.calls),0)
+    assert.equal(await b.evaluate(()=>window.app.graph._nodes.find(n=>n.id===6).widgets.find(w=>w.name==='seconds').value),30)
+  }
+  if(!interrupt&&!withStandard)console.log('PASS • separate image and video budgets, multi-person labels and cancel before upload')
+  const bytes=await p.evaluate(async duration=>{
     const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d')
     canvas.width=320;canvas.height=180
     const stream=canvas.captureStream(15),r=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8'})
@@ -89,19 +130,19 @@ try{
     const done=new Promise(resolve=>r.onstop=resolve)
     r.start()
     const start=performance.now()
-    while(performance.now()-start<2050){
+    while(performance.now()-start<duration){
       ctx.fillStyle='rgb(40,'+Math.round(25+(performance.now()-start)/10)+',140)'
       ctx.fillRect(0,0,320,180)
       await new Promise(ok=>setTimeout(ok,45))
     }
     r.stop();await done;stream.getTracks().forEach(t=>t.stop())
     return Array.from(new Uint8Array(await new Blob(data).arrayBuffer()))
-  })
+  },withStandard?5050:2050)
   await b.route('**/view?*',r=>r.fulfill({contentType:'video/webm',body:Buffer.from(bytes)}))
   await p.uncheck('#longAuto')
   // Reject the first video upload after a paid image has been verified.
   // The next attempt must resume from that exact file, even after a reload.
-  if(interrupt)await b.evaluate(()=>{
+  if(interrupt||withStandard)await (withStandard?a:b).evaluate(()=>{
     const loader=window.app.graph._nodes.find(n=>n.type==='LoadImage')
     const accept=loader.onDragDrop
     loader.onDragDrop=async()=>{
@@ -111,6 +152,48 @@ try{
   })
   await p.click('#longStart');await click('#approve')
   let first
+  if(withStandard){
+    assert.match(await message(),/拒绝拖入素材/)
+    assert.equal(await standard.evaluate(()=>window.calls),1)
+    assert.equal(await a.evaluate(()=>window.calls),0)
+    assert.equal(await b.evaluate(()=>window.calls),0)
+    assert.equal(await b.evaluate(()=>window.app.graph._nodes.find(n=>n.id===6).widgets.find(w=>w.name==='seconds').value),30)
+    await p.reload()
+    await p.click('#recent')
+    await p.getByText('继续项目',{exact:true}).click();await idle()
+    assert.match(await p.innerText('#longBill'),/6 图、6 视频/)
+    assert.equal(await p.isVisible('#downloadStandard'),true)
+    assert.doesNotMatch(await p.innerText('#longRoutes'),/人物标准图/)
+    await p.click('#longStart');await p.waitForSelector('#review[open]')
+    assert.equal(await p.locator('#details img').count(),1)
+    await click('#approve')
+    console.log('PASS • failed standard upload resumed after reload, one verified cast image reused with reduced budget')
+    assert.match(await p.innerText('#longInfo'),/完成 6 \/ 6/,await message())
+    const stored=await p.evaluate(async()=>{
+      const {allItems}=await import('./library.js')
+      const {pngDigest}=await import('./media.js')
+      const proj=(await allItems(true)).find(x=>x.type==='long')
+      const {studioLog}=await chrome.storage.local.get('studioLog')
+      return {ref:await pngDigest(proj.ref)+'.png',task:proj.refTask,first:proj.shots[0].imageTask,
+        images:await Promise.all(proj.shots.map(async s=>await pngDigest(s.png)+'.png')),
+        standardCount:studioLog.filter(r=>r.shot?.standard).length}
+    })
+    assert.equal(stored.standardCount,1)
+    assert.equal(stored.task,'9300000000000000001')
+    assert.notEqual(stored.first,stored.task)
+    assert.equal(await standard.evaluate(()=>window.calls),1)
+    assert.equal(await a.evaluate(()=>window.uploads),1)
+    assert.equal(await a.evaluate(()=>window.app.graph._nodes.find(n=>n.type==='LoadImage').widgets[0].value),stored.ref)
+    assert.equal(await a.evaluate(()=>window.calls),6)
+    assert.equal(await b.evaluate(()=>window.calls),6)
+    assert.equal(await b.evaluate(()=>window.app.graph._nodes.find(n=>n.id===6).widgets.find(w=>w.name==='seconds').value),5)
+    assert.deepEqual(await b.evaluate(()=>window.submitted.map(x=>x[1])),stored.images)
+    assert.equal(new Set(stored.images).size,6)
+    assert.equal(await writerTab.evaluate(()=>window.calls),0)
+    assert.deepEqual(errors,[])
+    console.log('PASS • professional Send to 30s story, one cast portrait, six separate stills, six 5s videos, old 30s corrected, writer read-only')
+    continue
+  }
   if(interrupt){
     assert.match(await message(),/拒绝拖入素材/)
     assert.equal(await a.evaluate(()=>window.calls),1)

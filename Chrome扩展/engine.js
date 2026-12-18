@@ -153,9 +153,9 @@ export async function inspectRoute(item,transfer,receipt){
     item.rank+=10
     return
   }
-  await preflight(item,transfer)
+  await preflight(item,transfer,item.plannedSeconds)
 }
-export async function preflight(item,transfer){
+export async function preflight(item,transfer,plannedSeconds){
   const {t,kind,focus}=item
   await checkFree(t)
   await checkSubmissionPage(t)
@@ -164,7 +164,7 @@ export async function preflight(item,transfer){
     if(!image||positive!==focus)fail('正面提示词与计划不一致，未提交。')
     return {image,positive}
   }
-  const plan=videoPlan(t.snap.nodes)
+  const plan=videoPlan(t.snap.nodes,plannedSeconds)
   const gen=named(t,'MiniMaxH3Easy')[0]
   if(value(gen,'prompt_optimizer')===true)fail('请先关闭 H3 提示词优化，避免额外模型请求。')
   if(!transfer){

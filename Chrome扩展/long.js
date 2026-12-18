@@ -1,7 +1,7 @@
-import {defaultMode,characterRule,pinRule,fixedRows,firstImage,startImage,imageTask,orderedFiles,boardPNG} from './character.js'
+import {defaultMode,suggestedCast,characterRule,pinRule,fixedRows,firstImage,startImage,imageTask,orderedFiles,boardPNG} from './character.js'
 import {writerStage} from './writer.js'
 import {conversation,remember,reply,sensitive} from './conversations.js'
-import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
+import {prepare,secret,bestRoute,storySpec,routeIndex,referenceStory} from './director.js'
 import {prepareBoard,syncNextShot,changesFor,checkVideoPrompt,scan,inspectRoute,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
 import {locked,archive,pending,forcedResult,retryLimit,usedRetries} from './recovery.js'
 import {download,saveLong,allItems,removeItem} from './library.js'
@@ -59,9 +59,9 @@ export function longDraft(idea,seconds,mode,ref,ai=[]){
 }
 const todo=s=>['waiting','ready'].includes(s.state)
 const needsImage=s=>s.source==='fresh'&&!s.png
-export function estimate(shots,pic,sec){
+export function estimate(shots,pic,sec,standard=false){
   const work=shots.filter(todo)
-  const images=work.filter(needsImage).length
+  const images=work.filter(needsImage).length+Number(standard)
   const seconds=work.reduce((n,s)=>n+s.seconds,0)
   const amount=(!images||pic!=='')&&(!seconds||sec!=='')?images*Number(pic)+seconds*Number(sec):null
   return {images,videos:work.length,seconds,amount}
@@ -143,6 +143,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     const n=+$('totalSeconds').value
     const mode=$('longMode').value
     $('characterSetup').hidden=!hasCast(mode)
+    if(!project.ref)$('longSource').textContent=mode==='reference'?
+      '未带图。确认生成后，图像全能先生成 1 张人物标准图，分镜画布再逐镜重绘，最后由视频画布生成各段。也可返回首页添加已有合照。':
+      '未带入图片，可在拆分后导入分镜图，或由文生图画布生成首图。'
     $('openBoard').hidden=mode!=='reference'
     let count
     try{count=splitDuration(n,$('longIdea').value,mode).length}catch(e){$('longHint').textContent=e.message;return}
@@ -171,6 +174,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     image.hidden=!project.ref
     if(project.ref)image.src=refURL=URL.createObjectURL(project.ref)
     else image.removeAttribute('src')
+    $('downloadStandard').hidden=!(project.mode==='reference'&&project.ref&&project.refTask)
+    $('downloadStandard').onclick=()=>download(project.ref,'cast-reference.png')
   }
   $('longBack').onclick=act(async()=>{
     if(project.shots.length){
@@ -189,10 +194,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     $('longSetup').hidden=false;$('longPlan').hidden=true
     $('longIdea').value=idea
     $('longTitle').value='长视频 '+new Date().toLocaleString()
-    const referenceStory=reference&&/分镜图|参考分镜|逐镜重绘/.test(storySpec(idea).request)&&!/不要分镜|不用分镜|一镜到底|尾帧续拍|连续拍摄/.test(idea)
-    $('totalSeconds').value=values.seconds>10||referenceStory&&values.seconds?values.seconds:60
-    $('longMode').value=referenceStory?'reference':defaultMode(idea)
-    $('characterText').value=existing?.character||values.character||''
+    const useBoard=referenceStory(idea,reference)
+    $('totalSeconds').value=values.seconds>10||useBoard&&values.seconds?values.seconds:60
+    $('longMode').value=useBoard?'reference':defaultMode(idea)
+    $('characterText').value=existing?.character??values.character??(useBoard&&!reference?suggestedCast(idea):'')
     $('longRatio').value=values.ratio||'16:9'
     $('longQuality').value=values.quality||'720P'
     $('longSource').textContent=reference?'已带入参考图。拆分后自动匹配画布，确认生成后才上传图片。':'未带入图片，可在拆分后导入分镜图，或由文生图画布生成首图。'
@@ -231,7 +236,6 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
   }
   async function build(ai){
     const idea=$('longIdea').value.trim(),seconds=+$('totalSeconds').value,mode=$('longMode').value
-    if(mode==='reference'&&!project.ref)fail('参考分镜需要原图，请返回创作添加图片，或选择智能分镜逐镜文生图。')
     const parts=splitDuration(seconds,idea,mode)
     if(!idea||secret(idea))fail('请填写拍摄要求，移除密钥或令牌。')
     const shots=[]
@@ -287,8 +291,22 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     }
     return {...target,changes:changesFor(target,values)}
   }
-  const requestFor=(s,picture)=>({id:String(project.shots.indexOf(s)+1),seconds:s.seconds,
-    ...(picture?{image:pinRule(project,s.scene)}:{}),video:pinRule(project,shotPrompt(s))})
+  const requestFor=(s,picture)=>{
+    const index=project.shots.indexOf(s)+1
+    const where=project.mode==='reference'?'全片 '+project.shots.length+' 镜中的第 '+index+' 镜。仅呈现本镜的单一时刻。':''
+    return {id:String(index),seconds:s.seconds,
+      ...(picture?{image:pinRule(project,where+s.scene)}:{}),video:pinRule(project,where+shotPrompt(s))}
+  }
+  const needsStandard=work=>project.mode==='reference'&&!project.ref&&work.some(needsImage)
+  const standardPrompt=()=>pinRule(project,'人物标准图，单张完整的全身定妆合照。所有角色并排站立，面部清晰，各自发型和服装配色明显不同，人物互不遮挡，简洁中性背景，无文字、无分格。只提取以下故事的人物外观，不描绘比赛、动作、天气或场景变化。'+project.idea)
+  function acceptStandard(item,s,file,task){
+    item.ref=file
+    item.refTask=task
+    delete s.standard
+    delete s.receipt
+    s.state='waiting'
+    showReference()
+  }
   async function routes(){
     const container=$('longRoutes')
     container.replaceChildren();targets={};$('longWriter').textContent=''
@@ -299,13 +317,18 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     const receipt=await pending()
     writePrompts=writerStage('longWriter',live,say)
     const {preferred}=await chrome.storage.local.get('preferred')
-    const stages=prepare(live,work.some(needsImage)?'both':'video',preferred,true,project.mode==='reference')
+    const stages=prepare(live,work.some(needsImage)?'both':'video',preferred,true,project.mode==='reference',work[0].seconds)
+    if(needsStandard(work)){
+      const [standard]=prepare(live,'image',preferred)
+      stages.unshift({...standard,kind:'standard'})
+    }
     for(const stage of stages){
       const dest=project.destinations[stage.kind]
       for(const c of stage.choices){
         if(c.why.length)continue
         try{
-          for(const s of work)if(c.kind==='video'||needsImage(s))step(c,s)
+          if(stage.kind==='standard')step(c,{scene:standardPrompt()})
+          else for(const s of work)if(c.kind==='video'||needsImage(s))step(c,s)
           await inspectRoute(c,true,receipt)
         }catch(e){c.why.push(e.message)}
       }
@@ -314,10 +337,15 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
         if(i>=0)stage.choices[i].rank-=1000
       }
     }
-    const suggested=bestRoute(stages)
+    const suggested=bestRoute(stages.slice(-2))
+    if(stages.length===3){
+      const first=stages[0].choices.filter(c=>!c.why.length&&suggested.length&&
+        !suggested.some(x=>x.key===c.key)&&new URL(c.t.url).origin===new URL(suggested[0].t.url).origin)
+      suggested.unshift(first.sort((a,b)=>a.rank-b.rank)[0])
+    }
     for(const [i,stage] of stages.entries()){
       const key=stage.kind,dest=project.destinations[key]
-      const label=key==='video'?'图生视频':project.mode==='reference'?'参考分镜':'文生图'
+      const label=key==='standard'?'人物标准图':key==='video'?'图生视频':project.mode==='reference'?'参考分镜':'文生图'
       const wrap=el('div',container)
       el('label',wrap,label)
       const select=el('select',wrap)
@@ -335,6 +363,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
           const waiting=unread.find(t=>t.label.includes('智驾参考版'))
           note.textContent=waiting?waiting.label+' · '+waiting.message:'请从「选分镜工作流」打开智驾参考版，等节点显示后点「刷新画布」。'
         }
+        if(key==='video'&&item&&!item.why.length&&item.t.snap.nodes.find(n=>n.id===item.focus)?.fields.find(f=>f.name==='seconds')?.value>10)
+          note.textContent='原画布填入了整片时长。确认后将改用每镜秒数，提交前再次核对。'
         note.className=!item||item.why.length?'error':''
         if(item&&!item.why.length)project.destinations[key]={key:item.key,tabId:item.t.tabId}
         budget()
@@ -367,9 +397,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
   const unresolved=s=>!todo(s)&&s.state!=='done'
   const allDone=()=>project.shots.every(s=>s.state==='done'&&s.file)
   function cost(list){
-    const {images,videos,amount}=estimate(list,project.pic,project.sec)
+    const standard=needsStandard(list.filter(todo))
+    const {images,videos,amount}=estimate(list,project.pic,project.sec,standard)
     return '剩余计划 '+(images+videos)+' 次生成（'+images+' 图、'+videos+' 视频，不含补发）。'+
-      (amount===null?'可填单价估算，实际以平台账单为准。':'约 '+amount.toFixed(2)+' 积分，以账单为准。')
+      (standard?'含 1 张人物标准图和 '+(images-1)+' 张分镜图。':'')+(amount===null?'可填单价估算，实际以平台账单为准。':'约 '+amount.toFixed(2)+' 积分，以账单为准。')
   }
   const editableShots=()=>project.shots.filter(s=>s.state==='waiting')
   const numberOf=s=>project.shots.indexOf(s)+1
@@ -380,7 +411,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     const boards=waiting.filter(s=>s.source==='board').length
     $('castEdit').hidden=!fixed
     $('castTitle').textContent=fixed?'人物参考与分镜首帧':'人物与分镜首帧'
-    $('castHint').textContent=project.mode==='reference'?'同一原图逐镜重绘。选择「重新出图」的镜头会先生成分镜图，已导入的分镜图直接交给视频画布。':fixed?'每镜保留同一人物描述。优先使用各段选定的分镜图。沿用同一张图时，构图与动作可能重新开始。':'只调整未拍镜头，已完成、已备图和待核对的镜头保持原样。'
+    $('castHint').textContent=needsStandard(waiting)?'先生成一张共用人物标准图，随后逐镜重绘。可在下方固定每个人的发型与服装。':project.mode==='reference'?'同一原图逐镜重绘。选择「重新出图」的镜头会先生成分镜图，已导入的分镜图直接交给视频画布。':fixed?'每镜保留同一人物描述。优先使用各段选定的分镜图。沿用同一张图时，构图与动作可能重新开始。':'只调整未拍镜头，已完成、已备图和待核对的镜头保持原样。'
     $('castCount').textContent=waiting.length?'待拍 '+waiting.length+' 段，已选分镜图 '+boards+' 张。按文件名数字顺序导入，单张替换请展开对应镜头。':'当前没有可换图的待拍镜头。'
     $('castImport').hidden=$('castExport').hidden=!waiting.length
     $('castApply').hidden=!waiting.length||fixed
@@ -489,8 +520,13 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     const {image,video}=targets
     if(!video||video.why.length)return video?.why[0]||'请检查图生视频画布。'
     if(work.some(needsImage)){
-      if(project.mode==='reference'&&!project.ref)return '请先添加分镜参考图。'
       if(!image||image.why.length)return image?.why[0]||(project.mode==='reference'?'请打开「AI影视分镜出图-智驾参考版」并刷新画布。原版的轩轩循环节点不参与执行。':'请检查文生图画布。')
+      if(needsStandard(work)){
+        const {standard}=targets
+        if(!standard||standard.why.length)return standard?.why[0]||'请打开图像全能等文生图画布生成标准图，再点刷新画布。'
+        if([image.key,video.key].includes(standard.key)||new URL(standard.t.url).origin!==new URL(image.t.url).origin)
+          return '标准图、分镜与视频需要同一站点的三个不同画布。'
+      }
       if(image.key===video.key||new URL(image.t.url).origin!==new URL(video.t.url).origin)return '请选同一站点的两个不同画布。'
     }
     for(const s of work){
@@ -509,7 +545,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     $('longName').textContent=project.title
     const waiting=shots.findIndex(unresolved)
     const missing=shots[waiting]?.state==='missing'
-    const message=waiting>=0?'第 '+(waiting+1)+' 段'+(missing?'缺少短片。先取回或导入，避免重复生成。':'的任务尚未核实，后续已暂停。请核对提交时间和账单。'):allDone()?'':issue(shots.filter(todo))
+    const message=waiting>=0&&shots[waiting].standard?'人物标准图任务尚未核实，请先核对原图与账单。':waiting>=0?'第 '+(waiting+1)+' 段'+(missing?'缺少短片。先取回或导入，避免重复生成。':'的任务尚未核实，后续已暂停。请核对提交时间和账单。'):allDone()?'':issue(shots.filter(todo))
     const done=allDone(),busy=active()
     castStatus()
     const scope=finished?'剩余 '+(shots.length-finished)+' 段':'全部 '+shots.length+' 段'
@@ -525,7 +561,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     $('longGuide').textContent=done?'本机合成不消耗生成积分。合成时请保持页面在前台。':
       message||held||'预览不扣 RunningHub 积分。点「确认生成」才会提交。'
     $('longResolve').hidden=busy||waiting<0
-    $('longResolve').textContent=waiting<0?'核对本段':(missing?'处理第 ':'核对第 ')+(waiting+1)+(missing?' 段短片':' 段回执')
+    $('longResolve').textContent=shots[waiting]?.standard?'核对标准图回执':waiting<0?'核对本段':(missing?'处理第 ':'核对第 ')+(waiting+1)+(missing?' 段短片':' 段回执')
     $('longStart').hidden=busy||done||waiting>=0
     $('longStart').disabled=busy||!!message||done
     $('longStart').textContent=(held?'优化并预览':'预览并确认')+scope
@@ -581,7 +617,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
       el('span',title,status[s.state])
       t+=s.seconds
       const source=el('select',el('label',row,'起始画面'))
-      for(const [key,name] of Object.entries(labels))if(!(key==='tail'&&!i||key==='ref'&&!project.ref||key==='anchor'&&(!i||project.ref)||key==='board'&&!s.board))source.add(new Option(name,key))
+      for(const [key,name] of Object.entries(labels))if(!(key==='tail'&&!i||key==='ref'&&!project.ref||key==='anchor'&&(!i||project.ref||project.mode==='reference')||key==='board'&&!s.board))source.add(new Option(name,key))
       source.value=s.source;source.disabled=s.state!=='waiting'
       for(const [key,title] of [['scene','画面'],['motion','运镜与动作'],['caption','字幕']]){
         const label=el('label',row,title)
@@ -600,6 +636,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
         board.onchange=act(()=>importBoards(board,[s]))
       }
       if(s.imageTask)el('p',row,'图片任务 '+s.imageTask)
+      if(s.png&&project.mode==='reference')button(row,'下载分镜图',()=>download(s.png,'shot-'+String(i+1).padStart(3,'0')+'.png'),'link')
       if(s.videoTask)el('p',row,'视频任务 '+s.videoTask)
       if(usedRetries(s))el('p',row,'本段已预留补发 '+usedRetries(s)+' / '+retryLimit+' 次。')
       if(s.summary)el('p',row,s.summary)
@@ -627,7 +664,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
         button(actions,s.state==='done'?'重做本段':'核对后重置本段',async()=>{
           await noPending()
           if(!await askUser('重置第 '+(i+1)+' 段？','请先核对平台任务与账单。重做可能再次扣费，将移除本段短片，保留已核实的图片及后续短片。后续尾帧衔接可能需要单独重做。','只重置，不提交'))return
-          for(const k of ['file','videoTask','summary','receipt','end','manual'])delete s[k]
+          for(const k of ['file','videoTask','summary','receipt','standard','end','manual'])delete s[k]
           s.state=s.png?'ready':'waiting'
           clearMovie();await save();draw();await routes()
         },'link')
@@ -664,12 +701,14 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
           s.retryOf=receipt.id
           s.retrySince=receipt.firstAttempt||receipt.time
         }
+        delete s.standard
         delete s.receipt
         s.state=s.png?'ready':'waiting'
         restored=true
         continue
       }
       if(receipt.result==='手动核对'){
+        if(s.standard)continue
         s.state='missing'
         if(receipt.task){
           if(receipt.kind==='video')s.videoTask=receipt.task
@@ -682,7 +721,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
         s.state='missing';s.videoTask=receipt.task
       }else{
         const image=(await allItems()).find(x=>x.type==='image'&&x.id===s.receipt&&x.task===receipt.task)
-        if(image){s.png=image.file;s.imageTask=image.task;s.state='ready'}
+        if(image&&s.standard&&receipt.shot?.standard&&receipt.shot.index===item.shots.indexOf(s)+1&&receipt.shot.total===item.shots.length&&image.project===item.id){
+          acceptStandard(item,s,image.file,image.task)
+          restored=true
+        }else if(image&&!s.standard&&!receipt.shot?.standard){s.png=image.file;s.imageTask=image.task;s.state='ready';restored=true}
       }
     }
     if(restored)await save()
@@ -744,21 +786,27 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     await save()
     const reason=issue(work)
     if(reason)fail(reason)
-    const {video,image}=targets
-    const written=await writePrompts(work.map(s=>requestFor(s,needsImage(s))))
+    const {video,image,standard}=targets
+    const makeStandard=needsStandard(work)
+    const requests=work.map(s=>requestFor(s,needsImage(s)))
+    if(makeStandard)requests.unshift({id:'standard',image:standardPrompt()})
+    const written=await writePrompts(requests)
     if(!written)return
     const finalRows=fixedRows(project,written.rows)
     project.optimized=finalRows
     project.writerModel=written.model
     await save()
-    const optimized=new Map(work.map((s,i)=>[s,finalRows[i]]))
+    const master=makeStandard?finalRows[0]:null
+    if(master)step(standard,{},master)
+    const optimized=new Map(work.map((s,i)=>[s,finalRows[i+Number(makeStandard)]]))
     const preview=work.map(s=>{
       const row=optimized.get(s)
       if(needsImage(s))step(image,s,row)
       step(video,s,row)
       return '第 '+(project.shots.indexOf(s)+1)+' 段 · '+s.seconds+' 秒 · '+(s.png?'沿用已核实原图':labels[s.source])+'\n'+(needsImage(s)?'首帧：'+row.image+'\n':'')+'视频：'+row.video
     })
-    const pageNames=[work.some(needsImage)&&image.t.label,video.t.label].filter(Boolean)
+    if(master)preview.unshift('先生成 1 张人物标准图，核实 PNG 后用作所有待绘分镜的参考。\n'+master.image)
+    const pageNames=[master&&standard.t.label,work.some(needsImage)&&image.t.label,video.t.label].filter(Boolean)
     if(await previewOnly(written,scope+' · '+project.quality+' · '+project.ratio+'\n'+preview.join('\n\n')))return
     await noPending()
     const confirm=askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
@@ -772,8 +820,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     try{
       await locked(async()=>{
         await noPending();await save()
-        await preflight(video,true)
+        await preflight(video,true,work[0].seconds)
         if(work.some(needsImage))await preflight(image,false)
+        if(master)await preflight(standard,false)
         for(const s of work){
           const i=project.shots.indexOf(s)
           const row=$('longShots').children[i]
@@ -781,7 +830,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
           const status=msg=>{
             row.classList.add('current')
             badge.textContent='制作中'
-            progress('第 '+(i+1)+' 段 · '+(msg.includes('取回重试')?'正在自动取回短片':'正在制作'))
+            progress(s.standard?'正在核对人物标准图':'第 '+(i+1)+' 段 · '+(msg.includes('取回重试')?'正在自动取回短片':'正在制作'))
             if(!stop)say(msg)
           }
           const meta={from:needsImage(s)?image.key:video.key,to:video.key,project:project.id,shot:{index:i+1,total:project.shots.length}}
@@ -796,14 +845,29 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
           }
           const options={status,check,signal:reading.signal,confirmReceipt,beforeQueueStop:async record=>{
             if(s.receipt!==record.id)return
+            delete s.standard
             delete s.receipt
             s.state=s.png?'ready':'waiting'
             await save()
           },beforeSubmit:async record=>{
-            status(record.kind==='image'?'正在提交图片，等待回执':'正在提交视频，等待回执')
+            status(record.shot?.standard?'正在提交人物标准图':record.kind==='image'?'正在提交图片，等待回执':'正在提交视频，等待回执')
+            if(record.shot?.standard)s.standard=true
             s.state=record.kind;s.receipt=record.id;await save()
           }}
           await next()
+          if(master&&!project.ref&&needsImage(s)){
+            status('正在制作共用人物标准图')
+            progress('正在制作人物标准图')
+            const part=step(standard,{},master)
+            await writePlan([part],()=>preflight(part,false))
+            const result=await imageStage(part,{...meta,from:standard.key,to:image.key,shot:{...meta.shot,standard:true}},options)
+            // Commit the verified original before releasing the paid task.
+            // Never put it in s.png, which is exclusively a video first frame.
+            acceptStandard(project,s,result.file,result.record.task)
+            await save()
+            await archive(result.record,'已核实 PNG')
+            await next()
+          }
           if(needsImage(s)){
             status('正在准备首帧图片')
             if(image.referenceBoard)image.boardName=await prepareBoard(image,project.ref,options)

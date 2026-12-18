@@ -3,7 +3,7 @@ import {writerStage} from './writer.js'
 import {workflowMenu} from './workspace.js'
 import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
-import {titles,presets,prepare,draft,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
+import {titles,presets,prepare,draft,referenceStory,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,confirmFinishedVideo,noPending,scan,fail,checkFree,changesFor,inspectRoute,preflight,writePlan,imageStage,videoStage} from './engine.js'
 import {locked,archive,findCards,pending,persistReceipt,returnToPreview,forceRelease,resumeWatch,retryLimit,usedRetries} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
@@ -300,7 +300,7 @@ async function createPlan(){
   const total=minutes?minutes*60+(spec.total||0):spec.total||Number(spec.count)*Number(spec.per)
   const cast=spec.output==='both'&&defaultMode(idea)==='character'
   const shortBoard=!cast&&spec.count&&spec.count<=24&&spec.explicit&&total<=120&&!reference
-  if(reference&&total>0&&spec.output==='both'&&/分镜图|参考分镜|逐镜重绘/.test(spec.request)&&!frames.length&&d.kind!=='imitate')
+  if(total>0&&spec.output==='both'&&referenceStory(idea,reference)&&!frames.length&&d.kind!=='imitate')
     return openLong(idea,{...d,seconds:total})
   if(total>10&&!shortBoard&&!frames.length&&d.kind!=='imitate'&&(reference||spec.output==='both'||['video','both'].includes(d.kind)))
     return openLong(idea,{...d,seconds:total})
@@ -547,7 +547,7 @@ function summarize(steps,n,manual){
   return steps.map(({kind,t,changes})=>titles[kind]+' · '+t.label+'\n'+(changes.map(c=>(label[c.name]||c.name)+'　'+String(c.old).slice(0,42)+' → '+(['text','prompt'].includes(c.name)?'见上方优化稿':c.value)).join('\n')||'沿用当前画布参数')).join('\n\n')+
    (n>1?'\n本批 '+n+' 项，每项使用独立随机种子。':'')+'\n网页可能自动保存。'+(manual?'仅写入，不提交。':'可能消耗 RunningHub 积分，不自动重试。')
 }
-const shotLabel=({shot})=>shot?'镜头 '+shot.index+' / '+shot.total+' · ':''
+const shotLabel=({shot})=>shot?.standard?'人物标准图 · ':shot?'镜头 '+shot.index+' / '+shot.total+' · ':''
 function videoDestination(record){
   if(record.kind==='image'&&record.to&&record.to!==record.from)return {key:record.to}
 }

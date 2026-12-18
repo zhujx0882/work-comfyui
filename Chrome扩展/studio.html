@@ -51,12 +51,12 @@
 </section>
 <section id="long" hidden>
 <div class="row"><h1>长视频</h1><button id="longBack" class="link">返回创作</button></div>
-<div id="longBody"><img id="longReference" alt="本项目参考图" hidden>
+<div id="longBody"><img id="longReference" alt="本项目参考图" hidden><button id="downloadStandard" class="link" hidden>下载人物参考图</button>
 <div class="card" id="longSetup">
 <label>项目名称<input id="longTitle" maxlength="60"></label>
 <label>成片总时长（秒）<input id="totalSeconds" type="number" min="1" max="600" value="60"></label>
 <div class="row" id="longPresets"><button>60</button><button>120</button><button>240</button><button>600</button></div>
-<label>拍摄模式<select id="longMode"><option value="reference">参考分镜 · 同图逐镜重绘</option><option value="character">人物一致性优先 · 固定人物参考</option><option value="continuous">连续拍摄 · 上段尾帧续拍</option><option value="story">智能分镜 · 每镜独立画面</option><option value="mixed">混合模式 · 换场重新出图</option></select></label>
+<label>拍摄模式<select id="longMode"><option value="reference">参考分镜 · 可先生成标准图</option><option value="character">人物一致性优先 · 固定人物参考</option><option value="continuous">连续拍摄 · 上段尾帧续拍</option><option value="story">智能分镜 · 每镜独立画面</option><option value="mixed">混合模式 · 换场重新出图</option></select></label>
 <p id="longHint"></p>
 <button id="openBoard" class="link" data-workspace="智驾参考版" hidden>从我的工作流打开参考分镜</button>
 <label id="characterSetup" hidden>固定人物描述（选填）<textarea id="characterText" rows="2" maxlength="300" placeholder="例如，黑色齐肩短发，浅蓝连衣裙，银色耳钉。动作和场景写在下方。"></textarea></label>

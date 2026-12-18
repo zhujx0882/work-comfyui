@@ -50,7 +50,7 @@ async function probeOnce(t,inspect=false){
   const snap=good[0].result
   const name=displayName(snap.name)
   const label=snap.capabilities?.workflows&&name&&!t.label.includes(name)?t.label+' · '+name:t.label
-  return {label,tabId:t.id,url:t.url,doc:good[0].documentId,snap,embedded:good[0].frameId!==0}
+  return {label,title:t.title,tabId:t.id,url:t.url,doc:good[0].documentId,snap,embedded:good[0].frameId!==0}
 }
 async function dispatch(t,request){
   const args={...request,token:t.snap.token}
