@@ -136,6 +136,13 @@
 <dialog id="writerReview" aria-labelledby="writerTitle"><h2 id="writerTitle">写作助手 · 优化提示词</h2>
 <p id="writerNote"></p><details><summary>查看将发送的文字</summary><pre id="writerText"></pre></details>
 <form method="dialog" class="row"><button value="cancel">取消</button><button value="ok" id="polish" class="primary">发送并优化</button></form></dialog>
+<dialog id="priorDialog" aria-labelledby="priorTitle" aria-describedby="priorDetails">
+<h2 id="priorTitle">旧任务没有回执，是否强制生成？</h2>
+<p id="priorDetails"></p>
+<p>解除只结束本机跟踪。平台任务不会取消，继续生成可能重复扣费。</p>
+<p>下一步先预览，点「确认生成」才会提交。取消生成不会恢复旧跟踪。</p>
+<form method="dialog" class="row"><button value="cancel" autofocus>取消</button><button value="keep" id="keepPrior">保留，仅预览</button><button value="force" id="forcePrior">强制生成并解除旧任务</button></form>
+</dialog>
 <dialog id="review"><h2 id="dialogTitle">确认创作</h2><div id="details"></div><form method="dialog" class="row"><button value="cancel">取消</button><button value="ok" id="approve" class="primary">确认</button></form></dialog>
 <script type="module" src="studio.js"></script>
 </html>

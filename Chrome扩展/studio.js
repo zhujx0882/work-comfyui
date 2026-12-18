@@ -5,7 +5,7 @@ import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
 import {titles,presets,prepare,draft,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,noPending,scan,fail,checkFree,changesFor,inspectRoute,preflight,writePlan,imageStage,videoStage} from './engine.js'
-import {locked,archive,findCards,pending,persistReceipt,returnToPreview,resumeWatch} from './recovery.js'
+import {locked,archive,findCards,pending,persistReceipt,returnToPreview,forceRelease,resumeWatch} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
 import {defaultModel,supportsImages,ask} from './plan.js'
 import {addFiles} from './attachments.js'
@@ -229,6 +229,40 @@ function goToReceipt(){
   box.scrollIntoView({block:'start'})
 }
 $('checkPrior').onclick=$('longCheckPrior').onclick=goToReceipt
+// This decision is scoped to the displayed receipt and this click only.
+// The caller still runs the normal writer, preview and submission checks.
+async function resolvePrior(scope,shotId){
+  const record=priorReceipt
+  if(!record||record.task||record.eventCount||shotId&&record.id!==shotId){
+    if(shotId)focusReceipt=true
+    return !shotId
+  }
+  const current=await pending()
+  if(current?.id!==record.id||current.task)fail('旧任务已更新，请重新核对。')
+  const box=$('priorDialog')
+  $('priorDetails').textContent='旧任务 · '+fmt(record.time)+'\n'+shotLabel(record)+titles[record.kind]+'\n本次将预览'+scope+'。'
+  $('keepPrior').textContent=shotId?'保留并核对':'保留，仅预览'
+  box.returnValue=''
+  const choice=await new Promise(done=>{
+    box.onclose=()=>done(box.returnValue)
+    box.showModal()
+  })
+  if(choice==='keep'){
+    if((await pending())?.id!==record.id)fail('旧任务已变化，请重新预览。')
+    if(shotId)focusReceipt=true
+    return !shotId
+  }
+  if(choice!=='force'){say('已取消，保留旧任务跟踪。');return false}
+  await locked(async()=>{
+    const {live:now}=await scan()
+    await forceRelease(record,now)
+  })
+  await displayPending()
+  await syncAfterRelease(record)
+  await noPending()
+  say('已强制解除本机旧跟踪，平台受理情况未知。尚未提交生成。')
+  return true
+}
 async function previewOnly(written,details){
   const current=await pending()
   if(!current&&!written.held)return false
@@ -240,7 +274,7 @@ async function previewOnly(written,details){
   say('已保留优化稿。'+reason)
   return true
 }
-const long=longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,previewOnly,home:()=>page('home'),displayReceipt:displayPending})
+const long=longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,resolvePrior,previewOnly,home:()=>page('home'),displayReceipt:displayPending})
 async function openLong(text,values){
   chat=null
   long.setup(text,values,reference,imageTasks.get(reference),referenceTarget)
@@ -592,6 +626,7 @@ async function executePlan(){
   if(secret(JSON.stringify(base)))fail('请先移除密钥。')
   if(!sequence&&(kind!=='video'&&!base.scene||kind!=='image'&&!base.motion))fail('请填写画面描述和需要的运镜。')
   if(base.seconds&&(!Number.isInteger(+base.seconds)||+base.seconds<1||+base.seconds>10))fail('H3 单镜时长需要 1 至 10 秒。')
+  if(!manual&&!await resolvePrior('当前计划（'+n+' 项）'))return
   const chosen=stages.map(s=>s.choices[s.index])
   if(chosen.some(c=>!c||c.why.length))fail('请先选择可用工作流。')
   if(!chosen.length)fail('工作流未就绪，请刷新。')
@@ -741,7 +776,7 @@ async function displayPending(){
     pending(),chrome.storage.session.get(['studioEvidence','studioWatch'])
   ])
   if(version!==renderVersion)return
-  priorReceipt=record
+  priorReceipt=record&&studioEvidence?.id===record.id&&studioEvidence.status?.id?{...record,task:studioEvidence.status.id}:record
   if(!$('plan').hidden)budget()
   long.refreshBudget()
   const box=$('alert')

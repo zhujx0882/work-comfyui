@@ -68,3 +68,7 @@ dialog::backdrop{background:#102d2755}dialog #details{overflow-wrap:anywhere;whi
 #writerStage,#longWriter{margin:8px 0;border-left:3px solid var(--green)}
 #writerText{font:inherit;max-height:42dvh;overflow:auto}
 #writerReview{overflow:auto}
+#priorDialog p{font-size:14px}
+#priorDialog #priorDetails{white-space:pre-line;font-weight:600;color:var(--ink)}
+#priorDialog button{flex:1 1 auto}
+#priorDialog #forcePrior{flex-basis:100%;border-color:#dba265;background:#fff4e4;color:#823b07}

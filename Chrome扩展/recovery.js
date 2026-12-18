@@ -17,7 +17,7 @@ export function recentCard(card,record,now=Date.now()){
   const stamp=Date.parse(card.stamp.replace(' ','T')+'+08:00')
   return Number.isFinite(stamp)&&stamp>=record.time-60000&&stamp<=now+60000
 }
-export async function findCards(record){
+export async function findCards(record,{blockLive=false}={}){
   const key=record.kind==='video'?record.to:record.from
   const tabs=await chrome.tabs.query({url:['https://*.runninghub.cn/workflow/*','https://*.runninghub.ai/workflow/*']})
   const peers=tabs.filter(t=>!t.discarded&&t.url&&handoffKey(t)===key)
@@ -25,6 +25,7 @@ export async function findCards(record){
   const {studioWatch:w}=await chrome.storage.session.get('studioWatch')
   const found=new Map()
   for(const [i,r] of results.entries())for(const card of r?.items||[]){
+    if(blockLive&&card.live&&!card.other)throw Error('同一工作流仍有排队或生成中的任务，请先核对。')
     if(!recentCard(card,record))continue
     // Active cards have no timestamp. Show them only on the original watched
     // tab, as hints. They cannot bind a receipt or authorize a submission.
@@ -130,22 +131,38 @@ export async function archive(record,result){
   if((await pending())?.id===id){await unwatch();await chrome.storage.local.remove(ledgerKey)}
 }
 
-// Only a user who has checked the bill can return an unacknowledged shot
-// to preview. Never infer rejection from a timeout or an empty task list.
-export async function returnToPreview(record,live){
+// Neither a timeout nor an empty task list proves platform rejection.
+// A forced release is a separate, explicitly chosen local outcome.
+export const forcedResult='强制解除（受理未知）'
+export const returnToPreview=(record,live)=>releaseUnnumbered(record,live,false)
+export const forceRelease=(record,live)=>releaseUnnumbered(record,live,true)
+async function releaseUnnumbered(record,live,force){
   const current=await pending()
-  if(!record.shot||current?.id!==record.id||current.task||current.project!==record.project)
+  if(!current||current.id!==record.id||current.task||current.project!==record.project||
+      current.time!==record.time||current.kind!==record.kind||current.tabId!==record.tabId||
+      current.from!==record.from||current.to!==record.to||(!force&&!record.shot))
     throw Error('记录已更新，请重新核对任务。')
+  if(force&&current.eventCount)throw Error('旧任务有执行事件，请先读取原页回执。')
   const target=current.kind==='video'?current.to:current.from
   const session=(await chrome.storage.session.get('studioWatch')).studioWatch
   const w=session?.id===current.id?session:current.watch
   const t=live.find(x=>x.tabId===current.tabId&&handoffKey(x)===target)
-  if(!t)throw Error('请先切回原工作流标签页并刷新画布列表，核对是否有运行中的任务。')
-  const page=await readTaskList(t)
+  // A closed tab cannot be queried. Do not mistake an unreadable open tab
+  // (including one in another window) for a closed tab.
+  if(!t&&(!force||(await chrome.tabs.query({})).some(tab=>tab.id===current.tabId&&(!tab.url||handoffKey(tab)===target))))
+    throw Error('请先切回原工作流标签页并刷新画布列表，核对是否有运行中的任务。')
+  const page=t?await readTaskList(t):null
   if(page?.hint==='network'||page?.hint==='reload'||navigator.onLine===false)
     throw Error('网页连接异常，请恢复连接后再核对。')
-  if((page?.items||[]).some(card=>recentCard(card,current))||(await findCards(current)).length)
+  if((page?.items||[]).some(card=>recentCard(card,current))||(await findCards(current,{blockLive:force})).length)
     throw Error('发现新任务卡，请核对编号与账单，未解除跟踪。')
+  const {studioEvidence:evidence}=await chrome.storage.session.get('studioEvidence')
+  if(force&&evidence?.id===current.id&&(evidence.status?.id||evidence.cards?.length))
+    throw Error('旧任务有新回执或任务卡，请先核对。')
+  const latest=await pending()
+  if(latest?.id!==current.id||latest.task||latest.eventCount!==current.eventCount)
+    throw Error('记录已更新，请重新核对任务。')
+  if(!t)return archive(current,forcedResult)
   const state=await dispatch(t,{task:'status'})
   if(state.active||state.sending||state.confirmed||state.id||state.candidates.length)
     throw Error('原页有任务或执行事件，不能按未受理恢复。请读取原页回执。')
@@ -157,5 +174,5 @@ export async function returnToPreview(record,live){
     if(!match||!state.ticket)throw Error('原页跟踪已变更，未解除其他任务。')
     await dispatch(t,{task:'release',ticket:state.ticket,ifNoEvidence:true})
   }
-  await archive(current,'已核对未受理')
+  await archive(current,force?forcedResult:'已核对未受理')
 }

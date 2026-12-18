@@ -2,7 +2,7 @@ import {writerStage} from './writer.js'
 import {conversation,remember,reply,sensitive} from './conversations.js'
 import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
 import {changesFor,checkVideoPrompt,scan,inspectRoute,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
-import {locked,archive,pending} from './recovery.js'
+import {locked,archive,pending,forcedResult} from './recovery.js'
 import {download,saveLong,allItems,removeItem} from './library.js'
 import {sample,tailFrame,compose} from './film.js'
 import {fullPicker,pageInfo} from './picker.js'
@@ -59,7 +59,7 @@ function subtitles(shots){
   }).filter(Boolean).join('\n')
 }
 
-export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,previewOnly,home,displayReceipt}){
+export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,resolvePrior,previewOnly,home,displayReceipt}){
   let writePrompts,project,targets={},paused=false,stop=false,editor,url='',refURL=''
   let stage='',holding=false,joined=0
   const active=()=>!$('longControls').hidden
@@ -505,7 +505,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,prev
     for(const s of item.shots.filter(x=>['image','video'].includes(x.state))){
       const receipt=studioLog.find(e=>e.id===s.receipt&&e.project===item.id&&e.kind===s.state)
       if(!receipt)continue
-      if(!receipt.task&&['已核对未受理','提交前停止'].includes(receipt.result)&&
+      if(!receipt.task&&['已核对未受理','提交前停止',forcedResult].includes(receipt.result)&&
          receipt.shot?.index===item.shots.indexOf(s)+1&&receipt.shot.total===item.shots.length){
         delete s.receipt
         s.state=s.png?'ready':'waiting'
@@ -562,6 +562,14 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,prev
     if(i<0)return
     const shot=project.shots[i]
     const box=$('alert')
+    if(!box.hidden&&box.dataset.pending===shot.receipt&&['image','video'].includes(shot.state)){
+      return act(async()=>{
+        const receipt=await pending()
+        if(receipt?.id!==shot.receipt||receipt.project!==project.id||receipt.kind!==shot.state||
+            receipt.shot?.index!==i+1||receipt.shot.total!==project.shots.length)fail('任务记录已变化，请重新核对。')
+        if(await resolvePrior('第 '+(i+1)+' 段',shot.receipt))await run(i)
+      })()
+    }
     const row=$('longShots').children[i]
     row.open=true
     const destination=!box.hidden&&box.dataset.pending===shot.receipt?box:row
@@ -572,9 +580,11 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,prev
   $('longStart').onclick=act(()=>run())
   async function run(index){
     if(project.shots.some(unresolved))fail('请先处理待核对的任务或补齐短片。')
+    const work=index===undefined?project.shots.filter(todo):[project.shots[index]]
+    const scope=index!==undefined?'第 '+(index+1)+' 段':(work.length===project.shots.length?'全部 ':'剩余 ')+work.length+' 段'
+    if(!await resolvePrior(scope))return
     delete project.error
     await save()
-    const work=index===undefined?project.shots.filter(todo):[project.shots[index]]
     const reason=issue(work)
     if(reason)fail(reason)
     const {video,image}=targets
@@ -591,7 +601,6 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,prev
       return '第 '+(project.shots.indexOf(s)+1)+' 段 · '+s.seconds+' 秒 · '+(s.png?'沿用已核实原图':labels[s.source])+'\n'+(needsImage(s)?'首帧：'+row.image+'\n':'')+'视频：'+row.video
     })
     const pageNames=[work.some(needsImage)&&image.t.label,video.t.label].filter(Boolean)
-    const scope=index!==undefined?'第 '+(index+1)+' 段':(work.length===project.shots.length?'全部 ':'剩余 ')+work.length+' 段'
     if(await previewOnly(written,scope+' · '+project.quality+' · '+project.ratio+'\n'+preview.join('\n\n')))return
     await noPending()
     if(!await askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
