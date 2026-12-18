@@ -593,7 +593,7 @@ async function run(){
     const make=(path,steps)=>({path,key:path.split('/').pop(),isModified:false,async load(){
       return {activeState:{version:.4,links:[],nodes:[{id:3,type:'KSampler',pos:[1,2],inputs:[],outputs:[],widgets_values:[steps]}]}}
     }})
-    const flows=[make('workflows/start.json',21),make('workflows/x/Flux.json',41),make('workflows/y/Flux.json',42)]
+    const flows=[make('workflows/start.json',21),make('workflows/x/智驾验证-Flux.json',41),make('workflows/y/Flux.json',42)]
     window.saves=0
     const workflow={activeWorkflow:flows[0],persistedWorkflows:{value:flows},saveWorkflow:async current=>{
       window.saves++
@@ -615,7 +615,7 @@ async function run(){
   assert.match(await p.innerText('#notice'),/工作流已切换/)
   assert.deepEqual(await both(),[21,32])
   await click('#cancel')
-  const only=p.locator('#tabs label').filter({hasText:'QA-A'}).getByRole('button',{name:'单独读取'})
+  const only=p.locator('#tabs .canvasRow').filter({hasText:'QA-A'}).getByRole('button',{name:'单独读取'})
   await only.click();await ready()
   assert.equal(await p.locator('#tabs input:checked').count(),1)
   assert.equal(await p.locator('#tasks article').count(),1)
@@ -625,6 +625,11 @@ async function run(){
     await task.locator('input[type=search]').fill('Flux')
     assert.equal(await task.locator('select option').count(),3)
     assert.equal(await task.locator('select').inputValue(),'')
+    const list=task.locator('.fullPicker')
+    await list.locator('.pickerChoice').first().waitFor()
+    assert.doesNotMatch(await list.innerText(),/智驾验证/)
+    await list.locator('.pickerChoice').filter({hasText:'x/Flux.json'}).click()
+    assert.equal(await task.locator('select').inputValue(),'workflows/x/智驾验证-Flux.json')
     await task.locator('input[type=search]').fill('y/Flux')
     assert.equal(await task.locator('select').inputValue(),'workflows/y/Flux.json')
   }

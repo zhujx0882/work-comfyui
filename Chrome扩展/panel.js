@@ -1,3 +1,4 @@
+import {displayName,pageInfo,matches,fullPicker} from './picker.js'
 import {connection,saveConnection,clearConnection} from './connection.js'
 import {probe,dispatch,execute,reread,checkPage,handoffKey,pendingNotice,withHandoff,readTaskList,expectedGraph,decode} from './bridge.js'
 import {protect,locked as lockChain} from './recovery.js'
@@ -59,40 +60,128 @@ function reset(){
   $('params').replaceChildren()
   $('status').textContent='请勾选目标页面，再读取画布。'
 }
+let canvasFilter='canvas'
+function syncCanvasList(){
+  const picked=tabs.filter(t=>t.box.checked)
+  const query=$('canvasSearch').value
+  const editors=tabs.filter(t=>t.isCanvas)
+  const filters={canvas:'画布 '+editors.length,picked:'已选 '+picked.length,all:'全部 '+tabs.length}
+  for(const button of $('canvasFilter').children){
+    const key=button.dataset.filter
+    button.textContent=filters[key]
+    button.setAttribute('aria-pressed',String(key===canvasFilter))
+  }
+  let visible=0,hiddenPicked=0
+  for(const t of tabs){
+    const show=canvasFilter==='picked'?t.box.checked:canvasFilter==='all'||t.isCanvas
+    t.row.hidden=!show||!matches(t.search,query)
+    if(!t.row.hidden)visible++
+    else if(t.box.checked)hiddenPicked++
+  }
+  $('canvasEmpty').hidden=!!visible
+  $('canvasEmpty').textContent=canvasFilter==='picked'&&!picked.length?'还没选画布，点「画布」返回列表。':'没有匹配的页面，试试其他关键词或点「全部」。'
+  $('canvasPicked').textContent=picked.length?'已选 '+picked.length:''
+  $('canvasSummary').textContent=picked.map(t=>t.name+' · 标签 '+String(t.id).slice(-5)).join('\n')||'还未选择画布'
+  $('canvasHint').hidden=!hiddenPicked
+  $('canvasHint').textContent=hiddenPicked?'另有 '+hiddenPicked+' 个已选页面未显示，读取时也会包括。点「已选」核对。':''
+}
+$('canvasSearch').oninput=()=>{syncCanvasList();$('tabs').scrollTop=0}
+for(const b of $('canvasFilter').children)b.onclick=()=>{
+  canvasFilter=b.dataset.filter
+  $('canvasSearch').value=''
+  syncCanvasList()
+  $('tabs').scrollTop=0
+}
+$('canvasFold').onclick=()=>{
+  const closed=!$('canvasBody').hidden
+  $('canvasBody').hidden=closed
+  $('canvasSummary').hidden=!closed
+  $('canvasFold').setAttribute('aria-expanded',String(!closed))
+}
+function markActive(id){
+  for(const t of tabs)t.current.hidden=t.id!==id
+}
+chrome.tabs.onActivated?.addListener(async()=>{
+  const [current]=await chrome.tabs.query({active:true,currentWindow:true})
+  if(tabs.every(t=>t.current))markActive(current?.id)
+})
+function updateTitle(t){
+  const path=new URL(t.url).pathname
+  t.label=t.type+' '+String(t.id).slice(-5)+' · '+t.name
+  t.heading.textContent=t.name
+  t.heading.title=t.name+' · '+path
+}
+chrome.tabs.onUpdated?.addListener((id,changes,tab)=>{
+  if(!changes.title)return
+  const t=tabs.find(item=>item.id===id&&item.url===tab.url)
+  if(!t?.heading)return
+  t.title=changes.title
+  Object.assign(t,pageInfo(t))
+  updateTitle(t)
+  syncCanvasList()
+})
 async function refresh(){
   reset()
-  tabs=await chrome.tabs.query({url:['https://*.runninghub.cn/*','https://*.runninghub.ai/*']})
+  const opened=await chrome.tabs.query({url:['https://*.runninghub.cn/*','https://*.runninghub.ai/*']})
   const [current]=await chrome.tabs.query({active:true,currentWindow:true})
+  tabs=opened.filter(t=>t.url)
   $('tabs').replaceChildren()
-  for(const [i,t] of tabs.entries()){
-    const row=el('label','',$('tabs'))
-    const box=el('input','',row)
+  const counts=new Map()
+  for(const t of tabs){
+    const info=pageInfo(t)
+    Object.assign(t,info)
+    t.isCanvas=new URL(t.url).pathname.startsWith('/workflow/')
+    if(info.flow)counts.set(handoffKey(t),(counts.get(handoffKey(t))||0)+1)
+  }
+  canvasFilter=tabs.some(t=>t.isCanvas)?'canvas':'all'
+  $('canvasSearch').value=''
+  $('canvasBody').hidden=false
+  $('canvasSummary').hidden=true
+  $('canvasFold').setAttribute('aria-expanded','true')
+  for(const t of tabs){
+    const row=t.row=el('div','',$('tabs'),'canvasRow')
+    const label=el('label','',row)
+    const box=t.box=el('input','',label)
     box.type='checkbox'
-    box.checked=t.id===current?.id || tabs.length===1
-    box.onchange=reset
-    t.box=box
+    box.checked=(t.isCanvas||canvasFilter==='all')&&(t.id===current?.id||tabs.length===1)
+    box.onchange=()=>{reset();syncCanvasList()}
     const path=new URL(t.url).pathname
-    t.label=(path.startsWith('/workflow/')?'编辑器 ':path.startsWith('/post/')?'详情 ':'页 ')+String(t.id).slice(-5)+' · '+(t.title || new URL(t.url).hostname)
-    el('span',t.label,row).title=t.label+' · '+new URL(t.url).pathname
-    const show=button(row,'查看',async()=>{
+    const type=t.type=t.isCanvas?'编辑器':path.startsWith('/post/')?'详情':'页'
+    t.heading=el('span','',label,'pickerName')
+    updateTitle(t)
+    const detail=el('div',t.detail,row,'pickerDetail')
+    detail.id='tab-detail-'+t.id
+    box.setAttribute('aria-describedby',detail.id)
+    const bar=el('div','',row,'canvasBar')
+    t.current=el('span','当前',bar,'canvasTag active')
+    if(t.discarded)el('span','休眠',bar,'canvasTag')
+    if(!t.isCanvas)el('span',type==='页'?'普通页':type,bar,'canvasTag')
+    else if(counts.get(handoffKey(t))>1)el('span','重复页',bar,'canvasTag')
+    button(bar,'查看',async()=>{
       await chrome.windows.update(t.windowId,{focused:true})
       await chrome.tabs.update(t.id,{active:true})
+      markActive(t.id)
     })
-    show.addEventListener('click',e=>e.preventDefault())
-    if(path.startsWith('/workflow/')){
-      const choose=button(row,'单独读取',async()=>{
+    if(t.isCanvas){
+      button(bar,'单独读取',async()=>{
         if(plans.length&&!confirm('将关闭当前预览，仅切换到所选标签页。继续？'))return
         const next=await probe(t)
         for(const a of tabs)a.box.checked=a===t
         reset()
+        syncCanvasList()
         targets=[next]
         $('status').textContent=next.label+' · '+next.snap.nodes.length+' 个节点'
         render()
         notice('已单独读取此页，其他页面保持原状。')
       })
-      choose.addEventListener('click',e=>e.preventDefault())
     }
   }
+  markActive(current?.id)
+  const active=tabs.find(t=>t.id===current?.id)
+  if(active)$('tabs').prepend(active.row)
+  syncCanvasList()
+  $('tabs').scrollTop=0
+  $('canvasTools').hidden=!tabs.length
   $('read').hidden=!tabs.length
   $('check').hidden=!tabs.length
   if(!tabs.length)$('status').textContent='未找到 RunningHub 标签页。打开工作流后刷新列表，或试用下方示例。'
@@ -557,6 +646,7 @@ $('route').onclick=job(async()=>{
           throw Error('画布有变化，请重新读取并规划。')
         }
         for(const tab of tabs)tab.box.checked=tab.id===t.tabId
+        syncCanvasList()
         t.snap=snap
         targets=[t]
         $('status').textContent=t.label+' · '+snap.nodes.length+' 个节点'
@@ -584,7 +674,11 @@ function workflowPicker(t,row){
     const result=await dispatch(t,{workflow:'list',sync})
     content.replaceChildren()
     const {paths,current,modified,save}=result
-    el('p','当前 · '+(current||'未命名')+' · '+(modified===true?'有未保存修改':modified===false?'已保存':'保存状态未知'),content)
+    // Show exact paths when two files would otherwise look identical.
+    const counts=new Map()
+    for(const p of paths)counts.set(displayName(p),(counts.get(displayName(p))||0)+1)
+    const pathLabel=p=>counts.get(displayName(p))>1?p:displayName(p)
+    el('p','当前 · '+(pathLabel(current)||'未命名')+' · '+(modified===true?'有未保存修改':modified===false?'已保存':'保存状态未知'),content)
     if(result.sync)button(content,'同步列表',()=>list(true))
     if(!paths.length){el('p','未找到已保存的工作流，也可在上方单独读取另一个标签页。',content);return}
     const search=el('input','',content)
@@ -616,18 +710,21 @@ function workflowPicker(t,row){
     })
     const select=()=>{
       go.disabled=!canOpen||!menu.value||menu.value===current||paths.filter(p=>p===menu.value).length!==1
-      note.textContent=menu.value||'请选择目标路径。'
+      note.textContent=pathLabel(menu.value)||'请选择目标路径。'
     }
     search.oninput=()=>{
       const query=search.value.trim().toLowerCase()
-      const items=paths.filter(p=>p!==current&&p.toLowerCase().includes(query)).sort()
+      const items=paths.filter(p=>p!==current&&matches(p+' '+pathLabel(p),query)).sort()
       menu.replaceChildren(new Option(items.length?'选择工作流 · '+items.length+' 项':'无匹配工作流',''))
-      for(const p of items)menu.add(new Option(p,p))
+      for(const p of items)menu.add(new Option(pathLabel(p),p))
       if(query&&items.length===1)menu.value=items[0]
       select()
     }
     menu.onchange=select
     search.oninput()
+    fullPicker(menu,{title:'已保存的工作流',search,describe:o=>({
+      name:o.text.split('/').at(-1),detail:o.text.includes('/')?o.text:''
+    })})
   }
   const read=button(root,'读取列表',()=>list())
   root.insertBefore(read,content)
@@ -1062,6 +1159,7 @@ async function loadFile(data,name){
   if(lastFile?.dirty && !confirm('当前文件副本尚未下载。确定放弃这些修改并打开另一份文件吗？'))return false
   reset()
   for(const t of tabs)t.box.checked=false
+  syncCanvasList()
   history=history.filter(r=>!r.t.file)
   records()
   lastFile={file,snap,label:name}
@@ -1075,6 +1173,7 @@ async function loadFile(data,name){
 $('resume').onclick=()=>{
   reset()
   for(const t of tabs)t.box.checked=false
+  syncCanvasList()
   targets=[lastFile]
   $('status').textContent='文件模式 · '+lastFile.label
   render()

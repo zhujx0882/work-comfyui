@@ -10,7 +10,7 @@
 <body>
 <header>
   <img src="icon48.png" alt="" width="34" height="34">
-  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.18.1</small></div>
+  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.18.2</small></div>
   <a id="expand" href="manual.html?full=1" target="_blank" rel="noopener" hidden>独立阅读 ↗</a>
   <button id="print" hidden>打印 / PDF</button>
   <button id="launch" hidden disabled>打开智驾侧栏</button>
@@ -51,12 +51,12 @@
 
 <section id="connect" data-label="关联工作流">
 <h1>把智驾关联到正确的画布</h1>
-<p class="intro">智驾按 Chrome 标签页读取当前画布。同名工作流可以同时打开，先确认目标页，再决定要改哪几个节点。</p>
+<p class="intro">创作首页展开步骤中的画布名称，可搜索全名、标签号或工作流编号。专业模式支持同时勾选多个画布。</p>
 <div class="flow"><b>打开编辑器</b><b>刷新列表</b><b>单独读取</b><b>核对范围</b></div>
 <h2>先连一个工作流</h2>
 <ol>
 <li>在同一个 Chrome 用户配置中登录 RunningHub，从工作台「我的工作流」打开副本，等到 ComfyUI 节点和连线显示完整。</li>
-<li>打开智驾侧栏，点「刷新列表」。找标为「编辑器」的行。页面标题相同时用「查看」切过去，核对画布和网址。行首数字是标签页编号尾数，不能当作工作流 ID。</li>
+<li>在专业模式点「刷新列表」。同一工作流打开多次会标「重复页」。用标签号和「当前」区分，点「查看」核对。筛选保留勾选，点「已选」核对全部目标。</li>
 <li>点该行的「单独读取」。检查返回的页名、节点数和「操作范围」。若想只改几项，先在网页选中节点，重新读取后选「仅读取时选中的节点」。</li>
 <li>展开「查看与编辑参数」，用「定位到画布」对照节点类型。手动改过网页、切换画布或刷新后，要重新读取。</li>
 </ol>
@@ -90,7 +90,7 @@
 
 <section id="image" data-label="文生图">
 <h1>用提示词生成一张图</h1>
-<p class="intro">首页选「文生图」，填画面描述后点「预览并确认」。也可在专业模式按下方步骤使用「智驾验证-图像全能工作流」兼容副本。节点号仅供参考。</p>
+<p class="intro">首页选「文生图」，填画面描述后点「预览并确认」。也可在专业模式按下方步骤使用「图像全能工作流」兼容副本。节点号仅供参考。</p>
 <div class="flow"><b>正负提示词</b><b>采样</b><b>VAE 解码</b><b>保存图片</b></div>
 <h2>方法一 · 确认一次，生成一张</h2>
 <ol>

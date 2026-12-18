@@ -1,3 +1,4 @@
+import {pageInfo} from './picker.js'
 import {probe,dispatch,execute,reread,handoffKey,expectedGraph,withHandoff} from './bridge.js'
 import {validate} from './plan.js'
 import {checkOriginal,videoPlan,transferOriginal,waitForTask} from './chain.js'
@@ -13,10 +14,11 @@ export async function scan(){
   const live=[],unread=[]
   for(let i=0;i<tabs.length;i+=4){
     await Promise.all(tabs.slice(i,i+4).map(async t=>{
-      t.label=(t.title||'编辑器')+' · '+String(t.id).slice(-5)
+      t.label=pageInfo(t).name+' · '+String(t.id).slice(-5)
       try{
         const page=await probe(t)
         page.active=t.active
+        page.title=t.title
         live.push(page)
       }catch(e){unread.push({label:t.label,id:t.id,message:e.message})}
     }))

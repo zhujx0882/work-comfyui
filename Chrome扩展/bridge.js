@@ -1,3 +1,4 @@
+import {displayName} from './picker.js'
 import {canvas} from './canvas.js'
 import {fieldsFor} from './plan.js'
 async function probe(t,inspect=false){
@@ -26,7 +27,8 @@ async function probe(t,inspect=false){
   }
   if(good.length>1)throw Error('同一页面检测到多个画布，无法确定目标。请单独打开工作流。')
   const snap=good[0].result
-  const label=snap.capabilities?.workflows&&snap.name&&!t.label.includes(snap.name)?t.label+' · '+snap.name:t.label
+  const name=displayName(snap.name)
+  const label=snap.capabilities?.workflows&&name&&!t.label.includes(name)?t.label+' · '+name:t.label
   return {label,tabId:t.id,url:t.url,doc:good[0].documentId,snap,embedded:good[0].frameId!==0}
 }
 async function dispatch(t,request){

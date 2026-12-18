@@ -1,3 +1,4 @@
+import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
 import {titles,presets,prepare,draft,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,noPending,scan,fail,checkFree,changesFor,preflight,writePlan,imageStage,videoStage} from './engine.js'
@@ -309,6 +310,13 @@ async function routes(initial){
       if(unresolved&&s.index>=0)applyDefaults()
       budget()
     }
+    fullPicker(select,{title:titles[s.kind]+'页面',describe:option=>{
+      const choice=s.choices[Number(option.value)]
+      const info=pageInfo(choice.t)
+      const extra=choice.t.snap.capabilities.workflows&&displayName(choice.t.snap.name)
+      const badges=[choice.t.active?'当前':'',choice.duplicate?'重复页':'',choice.why.length?'待检查':'']
+      return {...info,detail:[info.detail,...badges,extra&&!info.name.includes(extra)?extra:''].filter(Boolean).join(' · ')}
+    }})
     if(s.index>=0&&(initial||previous?.index===-1))applyDefaults()
   }
   if(reference&&kind==='video'){

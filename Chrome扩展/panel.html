@@ -4,13 +4,22 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>工作流智驾</title>
 <link rel="stylesheet" href="panel.css">
+<link rel="stylesheet" href="picker.css">
 <header><a id="guide" href="manual.html?full=1" target="_blank" rel="noopener" title="打开操作手册" aria-label="打开操作手册"><img src="icon48.png" alt="" width="36" height="36"><span>手册</span></a><div><h1>工作流智驾</h1><small>RUNNINGHUB  ·  <span id="version"></span></small></div><a href="studio.html">创作首页</a><button id="setup">连接设置</button></header>
 <button id="stopChain" hidden>停止后续接力（不取消已提交任务）</button>
 <main>
 <div id="workspace">
 <section class="source">
-<div class="line"><strong id="title">工作流标签页</strong><button id="refresh">刷新列表</button></div>
-<div id="tabs"></div>
+<div class="line"><button id="canvasFold" aria-expanded="true" aria-controls="canvasBody">选择画布 <span id="canvasPicked"></span></button><button id="refresh">刷新列表</button></div>
+<p id="canvasSummary" hidden></p>
+<div id="canvasBody">
+<div id="canvasTools">
+<input id="canvasSearch" type="search" placeholder="搜索画布名称、标签号或工作流编号" aria-label="搜索画布" autocomplete="off">
+<div id="canvasFilter" role="group" aria-label="筛选页面"><button data-filter="canvas">画布</button><button data-filter="picked">已选</button><button data-filter="all">全部</button></div>
+<div id="canvasHint" role="status" hidden></div>
+</div>
+<div id="tabs"></div><p id="canvasEmpty" hidden></p>
+</div>
 <div class="line"><button class="primary" id="read">读取所选画布</button><button id="check">只读检查</button></div>
 <div id="chainRecord" hidden><p id="chainInfo"></p><button id="clearChain">核对并清除接力记录</button></div>
 <p id="status">先在 RunningHub 打开 ComfyUI 工作流。</p>
