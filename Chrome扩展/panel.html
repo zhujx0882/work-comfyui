@@ -20,6 +20,11 @@
 <button id="resume" hidden>返回文件副本</button>
 <div class="line"><button id="import">导入 JSON</button><button id="export" hidden>下载副本</button><button id="demo">试用示例</button><input type="file" accept=".json" id="file" hidden></div>
 </section>
+<section id="routing" hidden>
+<div class="line"><h2>创作计划</h2><button id="closeRoutes">收起</button></div>
+<p>按已读取的画布连线匹配。选用后只保留该页，并切到指定节点。模型权限和云端素材仍需核对。</p>
+<div id="routeList"></div>
+</section>
 <section id="editor" hidden>
 <div id="quickImage" hidden>
 <button id="identify">识别单图正面提示词</button>
@@ -72,7 +77,7 @@
 <div id="tasks"></div></section>
 </div>
 <div id="composer" hidden>
-<div class="switch"><button id="local" aria-pressed="true">本地指令</button><button id="ai" aria-pressed="false">DeepSeek 智驾</button></div>
+<div class="switch"><button id="route" title="在本机按输入框中的需求匹配工作流">选工作流</button><button id="local" aria-pressed="true">本地指令</button><button id="ai" aria-pressed="false">DeepSeek 智驾</button></div>
 <button id="currentModel" hidden></button>
 <div id="attachments" hidden>
 <div class="line"><span id="attachmentHint" role="status"></span><button id="clearAttachments">清空</button></div>

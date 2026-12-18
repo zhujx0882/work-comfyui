@@ -62,6 +62,8 @@ async function run(){
     assert(await page.isVisible('#print'))
     assert(await page.isHidden('#launch'))
     await page.setViewportSize({width:1200,height:900})
+    const version=JSON.parse(require('node:fs').readFileSync(path.join(ext,'manifest.json'),'utf8')).version
+    assert.deepEqual(await page.locator('.folio').evaluateAll(rows=>rows.map(row=>row.dataset.version)),Array(10).fill('v'+version))
     if(process.env.MANUAL_OUT){
       await page.pdf({path:path.join(process.env.MANUAL_OUT,'manual.pdf'),format:'A4',printBackground:true,preferCSSPageSize:true,outline:true,tagged:true,displayHeaderFooter:true,headerTemplate:'<span></span>',footerTemplate:'<div style="width:100%;text-align:center;font:10px sans-serif;color:#52736b"><span class="pageNumber"></span>　/　<span class="totalPages"></span></div>'})
     }

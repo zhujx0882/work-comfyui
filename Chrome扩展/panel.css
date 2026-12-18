@@ -95,3 +95,8 @@ article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{
 #guide{display:grid;justify-items:center;color:var(--green);font-size:11px;font-weight:600;text-decoration:none;gap:2px}
 #guide:hover span{text-decoration:underline}
 #guide img{width:30px;height:30px}
+#routing .line{justify-content:space-between}
+#routeList h3{font-size:13px;color:var(--green);margin:14px 0 6px}
+#routeList article{padding:10px;background:#f3f8f5;border-radius:10px;margin-top:6px;overflow-wrap:anywhere}
+#composer .switch #route{flex:0 0 auto;color:var(--green);background:#fff;border:1px solid #b7d5c4}
+@media(max-width:360px){#composer .switch button{font-size:12px;padding:5px 2px}}

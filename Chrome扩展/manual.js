@@ -38,6 +38,7 @@ sections.forEach((page,i)=>{
   nav.append(a)
   const label=document.createElement('div')
   label.className='folio'
+  label.dataset.version=document.querySelector('.brand small').textContent.trim().split(/\s+/).pop()
   label.textContent='工作流智驾　/　'+number(i)+'　'+page.dataset.label
   page.prepend(label)
 })

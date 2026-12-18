@@ -1,4 +1,5 @@
 import {addFiles,attachedData} from './attachments.js'
+import {routePlan} from './route.js'
 import {canvas} from './canvas.js'
 import {localPlan,failureAdvice,validate,payload,ask,fieldsFor,defaultModel,builtins,listModels,supportsImages} from './plan.js'
 import {fileGraph} from './file.js'
@@ -40,6 +41,7 @@ function cancel(){
   $('diff').replaceChildren()
 }
 function reset(){
+  hideRoutes()
   cancel()
   $('allowed').replaceChildren()
   $('drive').open=false
@@ -263,6 +265,7 @@ $('composer').ondrop=e=>{
   else notice('请切换至 DeepSeek 智驾后添加附件。',true)
 }
 function updateData(){
+  hideRoutes()
   const incompatible=attachments.some(a=>a.url)&&!shownVision
   $('attachmentHint').textContent=incompatible?'图片需切换至图文模型，如 Flash。':
     attachments.length+' 个附件 · 点击预览 · 仅本次发送'
@@ -477,6 +480,65 @@ function render(preserve=false){
   taskRows()
   if(!preserve)mode(ai)
 }
+// A local route never sends the request or writes to a workflow.
+function hideRoutes(){
+  $('routing').hidden=true
+  $('routeList').replaceChildren()
+}
+$('closeRoutes').onclick=hideRoutes
+$('route').onclick=job(async()=>{
+  if(plans.length)throw Error('已有修改预览，请先应用或关闭。')
+  const text=$('instruction').value
+  const plan=routePlan(targets,text)
+  hideRoutes()
+  const list=$('routeList')
+  const title=plan.label||'请明确创作目标'
+  el('b',title,list)
+  if(!plan.intent){
+    el('p','例如「生成一张木舟照片，再做成 10 秒视频」「把这张图做成视频」「模仿视频提取分镜」。仅按操作词和连线匹配。',list)
+  }
+  if(plan.combined)el('p','可分两页完成。先核实图片任务和原图，再把该图交给视频页。下方也会列出已连通的组合画布。',list)
+  function stage({label,options},prefix){
+    el('h3',prefix+label,list)
+    if(!options.length)el('p','当前没有识别到匹配的输出链。请勾选对应编辑器并重新读取，或检查保存节点和上游连线。',list)
+    if(options.length>1)el('p','有多个候选，请按标签页编号和节点核对。',list)
+    for(const option of options){
+      const t=targets[option.index]
+      const card=el('article','',list)
+      el('b',t.label,card)
+      el('p','入口 #'+option.focus+' · 保存 #'+option.output,card)
+      for(const hint of option.hints)el('p',hint,card)
+      const cap=t.snap.capabilities
+      if(t.file)el('p','本地 JSON 仅供预览和编辑副本。',card)
+      else if(!cap.run||!cap.events||!cap.prompt)el('p','执行或核对接口不完整，请在网页检查。',card)
+      button(card,'选用此页 · 查看 #'+option.focus,async()=>{
+        if($('instruction').value!==text||targets[option.index]!==t||plans.length)
+          throw Error('指令或操作范围有变化，请重新规划。')
+        const snap=t.file?t.snap:await reread(t)
+        if(snap.token!==t.snap.token||expectedGraph({snap})!==expectedGraph(t)){
+          hideRoutes()
+          throw Error('画布有变化，请重新读取并规划。')
+        }
+        for(const tab of tabs)tab.box.checked=tab.id===t.tabId
+        t.snap=snap
+        targets=[t]
+        $('status').textContent=t.label+' · '+snap.nodes.length+' 个节点'
+        render()
+        $('scope').value='id:'+option.focus
+        params()
+        $('fields').open=true
+        $('fields').scrollIntoView({block:'start'})
+        notice('操作范围已限定为本页 #'+option.focus+'。未写入或发送，未提交生成。')
+      })
+    }
+  }
+  plan.stages.forEach((s,i)=>stage(s,plan.combined?'第 '+(i+1)+' 步 · ':'匹配 · '))
+  if(plan.combined?.options.length)stage(plan.combined,'同页组合 · ')
+  $('routing').hidden=false
+  $('routing').scrollIntoView({block:'start'})
+  notice('仅分析已读取的画布结构。不会调用模型、改图或提交任务。')
+})
+
 function workflowPicker(t,row){
   const root=el('details','',row)
   el('summary','切换已保存的工作流',root)
@@ -930,6 +992,7 @@ async function applyStructure(p,undo=false){
   }
 }
 function preview(list){
+  hideRoutes()
   plans=list
   const root=$('diff')
   root.replaceChildren()

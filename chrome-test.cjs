@@ -729,6 +729,69 @@ async function run(){
   assert.equal(await submit(),initialSubmits+1)
   assert.equal(mockedAI,aiBeforeFailure)
   console.log('PASS • scoped failure hints, private errors, node focus, guarded batch preview, apply and undo without retry')
+  // Planning is local even in AI mode. One tab has an image pipeline,
+  // the other an embedded video graph with overlapping numeric node IDs.
+  const makeRoute=(video)=>{
+    const g=window.app.graph
+    g.links={}
+    const node=(id,type,connections={},fields={})=>({id,type,
+      widgets:Object.entries(fields).map(([name,value])=>({name,value})),
+      inputs:Object.entries(connections).map(([name,from])=>{
+        const link=id+'-'+name
+        g.links[link]={origin_id:from,origin_slot:0}
+        return {name,link}
+      })
+    })
+    g._nodes=video?[
+      node(1,'LoadImage',{},{image:'private-image.png'}),
+      node(2,'MiniMaxH3EasyMediaLoader',{images:1}),
+      node(3,'MiniMaxH3Easy',{media:2},{prompt:'private-video'}),
+      node(4,'CreateVideo',{images:3}),node(5,'SaveVideo',{video:4})
+    ]:[
+      node(1,'CLIPTextEncode',{},{text:'private-image'}),
+      node(2,'EmptyLatentImage'),node(3,'KSampler',{positive:1,latent_image:2}),
+      node(4,'VAEDecode',{samples:3}),node(5,'SaveImage',{images:4})
+    ]
+  }
+  await a.evaluate(makeRoute,false)
+  await b.frames()[1].evaluate(makeRoute,true)
+  for(const box of boxes)await box.check()
+  await click('#read')
+  await click('#ai')
+  const goal='生成一张湖边木舟照片，再做成 10 秒视频'
+  await p.fill('#instruction',goal)
+  await click('#route')
+  assert.equal(await p.locator('#routeList article').count(),2)
+  assert.match(await p.innerText('#routeList'),/第 1 步 · 文生图.*QA-A.*第 2 步 · 图生视频.*QA-B/s)
+  assert.doesNotMatch(await p.innerText('#routeList'),/private-/)
+  assert.equal(await p.locator('#tabs input:checked').count(),2)
+  await p.setViewportSize({width:320,height:620})
+  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  if(process.env.ROUTE_SHOT)await p.screenshot({path:process.env.ROUTE_SHOT})
+  await b.frames()[1].evaluate(()=>window.app.graph._nodes[0].widgets[0].value='changed.png')
+  const chooseVideo=async()=>{await p.locator('#routeList article').filter({hasText:'QA-B'}).locator('button').click();await ready()}
+  await chooseVideo()
+  assert.match(await p.innerText('#notice'),/画布有变化/)
+  assert.equal(await p.locator('#tabs input:checked').count(),2)
+  await click('#read')
+  await click('#route')
+  await chooseVideo()
+  assert.equal(await p.locator('#tabs input:checked').count(),1)
+  assert.equal(await p.inputValue('#scope'),'id:3')
+  assert.match(await p.textContent('#params'),/MiniMaxH3Easy/)
+  assert.equal(await p.inputValue('#instruction'),goal)
+  assert.equal(await p.locator('#allowed input:checked').count(),0)
+  assert.equal(await b.frames()[1].evaluate(()=>window.submits),1)
+  assert.equal(await submit(),initialSubmits+1)
+  assert.equal(mockedAI,aiBeforeFailure)
+  await click('#local')
+  await p.fill('#instruction','模仿这个视频')
+  await click('#route')
+  assert.match(await p.innerText('#routeList'),/没有识别到/)
+  await p.fill('#instruction','图生视频')
+  assert(await p.isHidden('#routing'))
+  await p.setViewportSize({width:360,height:780})
+  console.log('PASS • two-tab local routing, explicit pick, stale graph refusal and prompt isolation with no generation')
   if(fixture){
     const initial=JSON.parse(fs.readFileSync(fixture,'utf8'))
     await p.setInputFiles('#file',fixture);await ready()

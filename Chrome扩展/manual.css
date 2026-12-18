@@ -84,9 +84,9 @@ pre{border-radius:9px;background:#103c33;color:#f7fff8;font:14px/1.6 ui-monospac
   h1{font-size:27px;margin-bottom:12px}
   h2{font-size:17px;margin:19px 0 7px}
   .folio{border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:18px}
-  .folio:after{content:'RUNNINGHUB    /    v0.10.0';float:right;font-size:11px}
+  .folio:after{content:'RUNNINGHUB    /    ' attr(data-version);float:right;font-size:11px}
   td,th{padding:8px 10px}
-  #parameters td,#parameters th{padding:5px 9px}
+  #connect td,#connect th,#parameters td,#parameters th{padding:5px 9px}
   pre{padding:12px 15px}
   .flow{font-size:13px}
 }
