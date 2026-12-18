@@ -63,7 +63,7 @@ try{
     await close('#save')
     await check(sample)
     await p.goto('chrome-extension://'+id+'/studio.html')
-    await p.selectOption('#brain','ai')
+    assert.equal(await p.inputValue('#brain'),'ai')
     await p.fill('#idea','生成一张山谷的照片')
     await p.click('#go')
     await p.waitForSelector('#review[open]')

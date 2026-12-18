@@ -24,7 +24,7 @@ function notice(msg,error=false){
   $('notice').textContent=msg
   $('notice').className=error?'error':''
 }
-let busy=false, targets=[], plans=[], history=[], ai=false, tabs=[], lastFile
+let busy=false, targets=[], plans=[], history=[], ai=true, tabs=[], lastFile
 function job(fn){
   return async ()=>{
     if(busy)return
@@ -54,11 +54,11 @@ function reset(){
   $('execution').hidden=true
   $('tasks').replaceChildren()
   targets=[]
-  $('composer').hidden=$('editor').hidden=$('export').hidden=true
-  setFiles([])
+  $('editor').hidden=$('export').hidden=true
+  syncComposer()
   $('data').textContent=''
   $('params').replaceChildren()
-  $('status').textContent='请勾选目标页面，再读取画布。'
+  $('status').textContent='可先输入指令，也可先读取画布查看节点。'
 }
 let canvasFilter='canvas',canvasGroups=[]
 function groupCanvases(activeId){
@@ -115,6 +115,7 @@ function syncCanvasList(){
   $('canvasEmpty').hidden=tabs.some(t=>!t.row.hidden)
   $('canvasEmpty').textContent=canvasFilter==='picked'&&!picked.length?'还没选画布，点「画布」返回列表。':'没有匹配的页面，试试其他关键词或点「全部」。'
   $('canvasPicked').textContent=picked.length?'已选 '+picked.length:''
+  syncComposer()
   $('canvasSummary').textContent=picked.map(t=>t.name+' · 标签 '+String(t.id).slice(-5)).join('\n')||'还未选择画布'
   $('canvasHint').hidden=!hiddenPicked
   $('canvasHint').textContent=hiddenPicked?'另有 '+hiddenPicked+' 个已选页面未显示，读取时也会包括。点「已选」核对。':''
@@ -215,7 +216,7 @@ async function refresh(){
   $('read').hidden=!tabs.length
   $('check').hidden=!tabs.length
   if(!tabs.length)$('status').textContent='未找到 RunningHub 标签页。打开工作流后刷新列表，或试用下方示例。'
-  notice('可勾选多个工作流，按页面预览修改。')
+  notice('可先写指令再选画布，发送前会先读取。')
 }
 function download(name,body,type){
   const a=document.createElement('a')
@@ -623,7 +624,8 @@ function render(preserve=false){
   $('chainBox').hidden=!pairFor(targets)
   const previous=$('scope').value
   if(!preserve)cancel()
-  $('composer').hidden=$('editor').hidden=!targets.length
+  $('editor').hidden=!targets.length
+  syncComposer()
   $('export').hidden=!targets[0]?.file
   if(!targets.length)return
   const s=$('scope')
@@ -645,6 +647,7 @@ $('closeRoutes').onclick=hideRoutes
 $('route').onclick=job(async()=>{
   if(plans.length)throw Error('已有修改预览，请先应用或关闭。')
   const text=$('instruction').value
+  if(!targets.length)await readSelected(true)
   const plan=routePlan(targets,text)
   hideRoutes()
   const list=$('routeList')
@@ -1166,7 +1169,7 @@ function taskRows(){
     track()
   }
 }
-$('read').onclick=job(async()=>{
+async function readSelected(requireAll=false){
   const checked=tabs.filter(t=>t.box.checked)
   if(!checked.length)throw Error('请先勾选工作流标签页。')
   reset()
@@ -1180,9 +1183,15 @@ $('read').onclick=job(async()=>{
     }else lines.push(checked[i].label+' · '+r.reason.message)
   })
   $('status').textContent=lines.join('\n')
+  if(requireAll&&targets.length!==checked.length){
+    targets=[]
+    render()
+    throw Error('部分画布未读到，已停止。请核对勾选和读取结果，未发送指令。')
+  }
   render()
   notice('成功读取 '+targets.length+' / '+checked.length+' 个页面，仅对读取成功的页面生成方案。',targets.length!==checked.length)
-})
+}
+$('read').onclick=job(()=>readSelected())
 async function loadFile(data,name){
   const file=fileGraph(data,name),snap=await canvas({},file)
   if(!snap?.nodes)throw Error(snap?.error || '无法读取文件')
@@ -1229,6 +1238,16 @@ $('export').onclick=()=>{
   targets[0].dirty=false
 }
 
+function syncComposer(){
+  const count=targets.length
+  $('composer').classList.toggle('beforeRead',!count)
+  $('generate').textContent=count
+    ?ai?'发送给 DeepSeek · '+count+' 个请求':'预览修改'
+    :ai?'读取并发送给 DeepSeek':'读取并预览'
+  $('instruction').placeholder=ai
+    ?count?'可拖入文件或粘贴截图。例：参考这张图，改写正向提示词。':'向 DeepSeek 提问或描述修改需求。\n例如：这两个工作流怎样联动？'
+    :'把步数改为 28\n或输入 #3 cfg=6.5'
+}
 function mode(enabled){
   ai=enabled
   $('attach').hidden=$('currentModel').hidden=!ai
@@ -1237,10 +1256,9 @@ function mode(enabled){
   $('local').setAttribute('aria-pressed',String(!ai))
   $('ai').setAttribute('aria-pressed',String(ai))
   $('privacy').hidden=!ai
-  $('generate').textContent=ai?'发送给 DeepSeek · '+targets.length+' 个请求':'预览修改'
+  syncComposer()
   $('auto').textContent=ai?'发送给 DeepSeek 并自驾一次':'本地自驾一次'
   $('hint').textContent=ai?'每个工作流单独发送指令、节点信息、连线和可编辑值（含提示词），按 API 用量计费。':'无需密钥。每行一条指令，支持节点编号。'
-  $('instruction').placeholder=ai?'可拖入文件或粘贴截图。例：参考这张图，改写正向提示词。':'把步数改为 28\n或输入 #3 cfg=6.5'
   $('chips').replaceChildren()
   for(const cmd of ai?['解释工作流','优化正向提示词','调整为竖图 9:16']:['步数=28','宽度=1024','cfg=6.5']){
     button($('chips'),cmd,()=>{$('instruction').value=cmd;cancel();updateData()})
@@ -1323,6 +1341,11 @@ async function generate(drive=false,runImage=false){
   cancel()
   const instruction=$('instruction').value
   if(!instruction.trim())throw Error('请先输入指令。')
+  const firstRead=!targets.length
+  if(firstRead){
+    if(drive)throw Error('请先读取画布并核对允许自驾的参数。')
+    await readSelected(true)
+  }
   const {key,model=defaultModel,modelList}=ai?await connection(true):{}
   if(ai && !key){settings();throw Error('先设置密钥，再点击发送。')}
   if(ai&&model!==shownModel)throw Error('智驾模型已在其他窗口更改，请核对后重新发送。')
@@ -1352,7 +1375,16 @@ async function generate(drive=false,runImage=false){
     if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 的 '+model+' 发送 '+targets.length+' 个请求并产生 API 用量。':'')+attachmentNote+(targets[0].file?'仅写入文件副本。':'网页可能自动保存。')+action+'\n'+scope))return
     for(const b of boxes)b.checked=false
   }
-  if(!drive&&attachmentNote&&!confirm(attachmentNote+'共 '+targets.length+' 个请求，可能产生 API 费用。确认发送？'))return
+  if(ai&&firstRead){
+    const pages=targets.map(t=>t.label+' · '+scoped(t).length+' 个节点').join('\n')
+    const extra=references().length?'另含 '+references().length+' 条已选参考。':''
+    if(!confirm('向 DeepSeek（'+model+'）发送 '+requests.length+' 个请求？\n'+pages+
+      '\n将发送指令、节点、连线和可编辑值（含提示词）。'+attachmentNote+extra+
+      '\n会消耗 API 额度，仅生成预览。取消后可调整范围。')){
+      notice('已读取画布，未发送。可先核对节点和附件。')
+      return
+    }
+  }else if(!drive&&attachmentNote&&!confirm(attachmentNote+'共 '+targets.length+' 个请求，可能产生 API 费用。确认发送？'))return
   if(attachmentNote)setFiles([])
   const list=[]
   for(const [index,t] of targets.entries()){
@@ -1612,5 +1644,6 @@ $('ai').onclick=()=>mode(true)
 $('local').onclick=()=>mode(false)
 $('cancel').onclick=cancel
 $('apply').onclick=job(()=>commit(plans.filter(p=>p.changes.length)))
+mode(true)
 job(refresh)()
 if(location.hash==='#settings')settings()

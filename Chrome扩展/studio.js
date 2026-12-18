@@ -217,7 +217,8 @@ async function createPlan(){
   }
   if(reference&&kind==='image'&&$('brain').value!=='ai')fail('本地文生图不会读取参考图。请移除图片或选择图生视频。')
   if(reference&&kind==='both')fail('已有参考图。请选择「图生视频」跳过出图，或移除参考图。')
-  if($('brain').value==='ai'){
+  // Empty task shortcuts open the existing canvas settings without a blank request.
+  if($('brain').value==='ai'&&(idea||reference)){
     const images=reference?[(await addFiles([],[new File([reference],'ref.png',{type:'image/png'})]))[0].url]:[]
     const ai=await aiDraft(idea,images)
     if(!ai)return

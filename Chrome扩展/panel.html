@@ -14,7 +14,7 @@
 <p id="canvasSummary" hidden></p>
 <div id="canvasBody">
 <div id="canvasTools">
-<input id="canvasSearch" type="search" placeholder="搜索画布名称、标签号或工作流编号" aria-label="搜索画布" autocomplete="off">
+<input id="canvasSearch" type="search" placeholder="搜画布名称、标签号或工作流编号" aria-label="搜索画布" autocomplete="off">
 <div id="canvasFilter" role="group" aria-label="筛选页面"><button data-filter="canvas">画布</button><button data-filter="picked">已选</button><button data-filter="all">全部</button></div>
 <div id="canvasHint" role="status" hidden></div>
 </div>
@@ -91,8 +91,8 @@
 <p>只跟踪本面板提交的任务。无编号时需对照网页匹配回执。提交将使用 RunningHub 算力，每次只发送一个任务。</p>
 <div id="tasks"></div></section>
 </div>
-<div id="composer" hidden>
-<div class="switch"><button id="route" title="在本机按输入框中的需求匹配工作流">选工作流</button><button id="local" aria-pressed="true">本地指令</button><button id="ai" aria-pressed="false">DeepSeek 智驾</button></div>
+<div id="composer" class="beforeRead">
+<div class="switch"><button id="ai" aria-pressed="true">DeepSeek 智驾</button><button id="local" aria-pressed="false">本地指令</button><button id="route" title="仅在本机读取并匹配所选画布，不发送给模型">选工作流</button></div>
 <button id="currentModel" hidden></button>
 <div id="attachments" hidden>
 <div class="line"><span id="attachmentHint" role="status"></span><button id="clearAttachments">清空</button></div>

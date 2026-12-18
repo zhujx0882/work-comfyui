@@ -83,6 +83,7 @@ async function run(){
     console.log(diagnostics)
     assert.match(diagnostics,/内嵌画布.*2 个节点/)
     await click('读取所选画布')
+    await click('本地指令')
     const steps=async()=>frame.evaluate(async()=> (await window.app.graphToPrompt()).output['1'].inputs.steps)
     assert.equal(await steps(),21)
     await p.fill('#instruction','#1 步数=33')

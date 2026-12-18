@@ -7,6 +7,7 @@ try{
  p.setDefaultTimeout(15000)
  await p.goto('chrome-extension://'+id+'/studio.html')
  await p.waitForSelector('#shortcuts button')
+ await p.selectOption('#brain','local')
  await p.fill('#idea','把产品广告拆成 15 秒分镜')
  await p.click('#go')
  await p.waitForSelector('#shots article')

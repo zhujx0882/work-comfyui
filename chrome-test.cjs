@@ -93,6 +93,7 @@ async function run(){
   assert.match(await p.innerText('#report'),/主画布/)
   assert(await p.isHidden('#editor'))
   await click('#read')
+  await click('#local')
   await click('#library summary')
   await p.fill('#instruction','测试用参考内容')
   await p.fill('#memoName','常用测试')

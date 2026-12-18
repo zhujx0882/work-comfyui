@@ -4,7 +4,10 @@ import {fixture} from './fixture.mjs'
 const {a,b,c,p,id,errors,png,worker}=await fixture({syncImage:true})
 const counts=async()=>[await a.evaluate(()=>window.calls),...await b.evaluate(()=>[window.uploads,window.calls])]
 const message=()=>p.innerText('#message')
-const ready=async()=>p.waitForFunction(()=>document.querySelector('#connect').innerText.includes('已连接'))
+const ready=async()=>{
+ await p.waitForFunction(()=>document.querySelector('#connect').innerText.includes('已连接'))
+ await p.selectOption('#brain','local')
+}
 const idle=async()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
 const submit=async(ok=true)=>{
  await p.click('#start')
@@ -321,6 +324,7 @@ try{
     await p.locator('#file').setInputFiles({name:'unrelated.png',mimeType:'image/png',buffer:local})
     await idle()
    }
+   await p.selectOption('#brain','local')
    await p.click(upload?'#go':'[data-kind=video]');await idle()
    await p.fill('#motion','缓慢推进')
    await p.click('#start');await p.click('#approve');await idle()

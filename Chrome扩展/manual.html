@@ -10,7 +10,7 @@
 <body>
 <header>
   <img src="icon48.png" alt="" width="34" height="34">
-  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.18.3</small></div>
+  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.18.4</small></div>
   <a id="expand" href="manual.html?full=1" target="_blank" rel="noopener" hidden>独立阅读 ↗</a>
   <button id="print" hidden>打印 / PDF</button>
   <button id="launch" hidden disabled>打开智驾侧栏</button>
@@ -26,7 +26,7 @@
 
 <section id="start" data-label="快速上手">
 <h1>第一次使用工作流智驾</h1>
-<p class="intro">点工具栏智驾图标进入创作首页。输入需求后点「生成计划」，核对页面、参数和次数。也可用「专业模式」练习本地示例。</p>
+<p class="intro">首页与专业模式默认选中 DeepSeek，也可切换到本地。首页输入需求后点「生成计划」，确认发送前不会调用模型。</p>
 <div class="flow"><b>打开侧栏</b><b>试用示例</b><b>预览修改</b><b>应用或撤销</b></div>
 <h2>从图标开始</h2>
 <p>首页「手册」打开独立阅读页。「专业模式」保留节点、连线、设置和旧指令。下文的读取、预览、运行按钮均在专业模式，点「创作首页」可返回。</p>
@@ -78,7 +78,7 @@
 <tr><td>顶部工具栏</td><td>左侧「手册」打开独立阅读页。右侧「连接设置」管理 DeepSeek 密钥和规划模型。</td></tr>
 <tr><td>工作流标签页</td><td>「查看」只切换页面。「单独读取」只操作这一页。「导入 JSON」使用内存副本，不会把文件同步到账号。</td></tr>
 <tr><td>范围与参数</td><td>单页可指定节点。展开字段，填写数值或选下拉项，点「预览此项」。接线控制的值要回到上游节点修改。</td></tr>
-<tr><td>固定输入区</td><td>本地指令按规则解析。DeepSeek 适合解释、改写及图文参考。点「发送给 DeepSeek」会产生接口请求，普通发送先给方案。</td></tr>
+<tr><td>固定输入区</td><td>选画布时就能输入或加附件。点「读取并发送给 DeepSeek」先核对目标和请求数，确认后计费。切换「本地指令」可离线预览。</td></tr>
 <tr><td>修改预览</td><td>对照页名、节点编号、字段、旧值和新值。网页点「应用到此页」，文件点「应用到副本」。多页「应用全部」可能只部分成功。</td></tr>
 <tr><td>本次修改</td><td>按页从最近操作开始撤销。切换画布、关闭侧栏或外部修改会影响撤销。撤销不能取消已提交任务。</td></tr>
 <tr><td>运行与反馈</td><td>根据网页接口显示「下载画布」「核对提交图」「运行一次」等。确认任务归属后再做下一步。</td></tr>

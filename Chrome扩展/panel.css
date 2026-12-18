@@ -98,3 +98,13 @@ article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{
 #composer .switch #route{flex:0 0 auto;color:var(--green);background:#fff;border:1px solid #b7d5c4}
 @media(max-width:360px){#composer .switch button{font-size:12px;padding:5px 2px}}
 header>a[href="studio.html"]{color:var(--green);font-size:13px;white-space:nowrap} @media(max-width:370px){header{padding:9px 6px;gap:5px;flex-wrap:wrap} header h1{font-size:15px} header small{letter-spacing:0} header button{padding:6px}}
+
+/* Leave space for the canvas picker above the fixed draft. */
+#composer.beforeRead #instruction{height:clamp(88px,14dvh,132px)}
+#workspace:has(+ #composer.beforeRead) #tabs{max-height:clamp(128px,calc(52dvh - 135px),460px);overscroll-behavior:auto}
+#composer.beforeRead #generate{font-size:13px}
+@media(max-width:340px){
+  #composer .sendBar{gap:5px}
+  #composer #attach{padding:7px 5px}
+  #composer #generate{font-size:12px}
+}
