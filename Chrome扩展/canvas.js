@@ -255,6 +255,16 @@ export async function canvas(request = {}, offline = null) {
       const output=built?.output
       if(!output||typeof output!=='object'||Array.isArray(output))throw Error('网页未返回有效提交图。')
       const mismatches=[],mapped=[],warnings=[],blockers=[],count=Object.keys(output).length
+      if(request.boundMedia){
+        const id=request.boundMedia,loader=output[id]
+        const generators=Object.values(output).filter(n=>n?.class_type==='MiniMaxH3Easy')
+        const input=generators[0]?.inputs
+        const media=input?.media
+        if(loader?.class_type!=='MiniMaxH3EasyMediaLoader'||typeof loader.inputs?.media_state!=='string'||
+           generators.length!==1||!['reference','参考生视频'].includes(input?.mode)||
+           !Array.isArray(media)||media.length!==2||String(media[0])!==id||media[1]!==0)
+          blockers.push('请核对唯一 H3 参考生视频节点与 #'+id+' 媒体列表的连接')
+      }
       for(const n of graph._nodes){
         const inputs=output[String(n.id)]?.inputs
         if(n.type==='LoadVideo'&&inputs&&!inputs.file&&!inputs.video)
@@ -399,6 +409,7 @@ export async function canvas(request = {}, offline = null) {
     }
     if(request.task==='review'||request.task==='run'){
       const report=await reviewPrompt(refs.values())
+      if(request.boundMedia&&!report)throw Error('本页无法核对交接素材，已停止提交。')
       if((request.single||request.identify)&&(!report?.image||report.mismatches.length||report.blockers.length||report.warnings.length))
         throw Error('单图检查未通过，请先核对提交图。')
       if(request.task==='review'){

@@ -323,6 +323,70 @@ async function reread(t){
   if(!r?.result?.nodes)throw Error('已操作，但刷新失败，请重新读取。')
   return r.result
 }
+// One opt-in handoff per hosted workflow for the browser session. Keep IDs
+// as strings. Never store the PNG, a local path, query string or prompt.
+function handoffKey(t){
+  const {origin,pathname}=new URL(t.url)
+  const path=pathname.replace(/\/$/,'')
+  return /^\/workflow\/[\w-]+$/.test(path)?'handoff:'+origin+path:''
+}
+const pendingNotice='本次交接已发起过视频请求。先查任务与账单，确认已结束或未受理后再清除交接记录。'
+async function withHandoff(t,fn){
+  const key=handoffKey(t)
+  if(!key)return fn(null)
+  return navigator.locks.request(key,async()=>{
+    const saved=(await chrome.storage.session.get(key))[key]
+    return fn(saved,key)
+  })
+}
+function checkBinding(saved,node,digest,task){
+  if(saved?.sent)throw Error(pendingNotice)
+  if(saved&&(saved.node!==node||saved.digest!==digest||(task&&task!==saved.task)))
+    throw Error('与已记住的图片任务、节点或原图不同。请先核对原记录。')
+}
+function handoffSummary(t,row){
+  const key=handoffKey(t)
+  if(!key)return
+  row.querySelector('.handoff')?.remove()
+  const box=el('div','',row,'handoff')
+  chrome.storage.session.get(key).then(data=>{
+    const saved=data[key]
+    if(!saved||!box.isConnected)return
+    let state='需要重新核对目标素材'
+    try{
+      state=h3Reference(t.snap.nodes,saved.node,saved.digest).matched?'当前图片名匹配':'待预览交接'
+    }catch{}
+    el('p','原图任务 '+saved.task+' · #'+saved.node+' · '+state,box)
+    if(saved.sent)el('p',new Date(saved.sent).toLocaleString()+' · '+pendingNotice,box)
+    button(box,'清除交接记录',async()=>{
+      if(!confirm('已核对图片任务 '+saved.task+' 对应的视频未提交或已结束？清除后可再次提交，可能重复扣费。仅移除本次交接记录。'))return
+      await withHandoff(t,async current=>{
+        if(!current||current.id!==saved.id||current.sent!==saved.sent)
+          throw Error('交接记录有变化，请重新读取。')
+        await chrome.storage.session.remove(key)
+      })
+      cancel()
+      render(true)
+      notice('已清除本次交接记录，未修改画布或提交任务。')
+    })
+  }).catch(()=>notice('读取交接记录失败，请先核对网页。',true))
+}
+async function reserveHandoff(t){
+  return withHandoff(t,async(saved,key)=>{
+    if(!saved)return
+    if(saved.sent)throw Error(pendingNotice)
+    const snap=await reread(t)
+    if(snap.token!==t.snap.token||expectedGraph({snap})!==expectedGraph(t)||
+        !h3Reference(snap.nodes,saved.node,saved.digest).matched)
+      throw Error('原图交接尚未核实，请重新读取目标页并恢复交接。')
+    const report=await dispatch(t,{task:'review',expected:expectedGraph(t),boundMedia:saved.node})
+    if(report.blockers.length||report.mismatches.length)
+      throw Error('本次交接未通过提交图检查。'+report.blockers.slice(0,3).join('、'))
+    // Reserve before dispatch so a lost reply or a second tab cannot retry.
+    await chrome.storage.session.set({[key]:{...saved,sent:Date.now()}})
+    return saved.node
+  })
+}
 function mediaEditor(row,t,n,f){
   row.className='media'
   const list=f.media==='list'
@@ -352,27 +416,50 @@ function mediaEditor(row,t,n,f){
   choices.onchange=cancel
   if(list){
     if(!t.file&&n.type==='MiniMaxH3EasyMediaLoader'){
+      const key=handoffKey(t)
+      const task=el('input','',row)
+      task.hidden=!key
+      task.placeholder='选填已核实的图片任务号，记住本次交接'
+      task.inputMode='numeric'
+      task.autocomplete='off'
       const input=el('input','',row)
       input.type='file';input.accept='image/png';input.hidden=true
+      const check=async file=>{
+        cancel()
+        const number=task.value.trim()
+        if(number&&!/^\d{15,24}$/.test(number))throw Error('请填写完整的 15 至 24 位图片任务号。')
+        const hash=file?await pngDigest(file):null
+        await withHandoff(t,async(saved,key)=>{
+          if(!file&&!saved)throw Error('本次浏览器会话没有此工作流的交接记录，请重新选择原图。')
+          const digest=hash||saved.digest
+          checkBinding(saved,n.id,digest,number)
+          const snap=await reread(t)
+          if(!row.isConnected||snap.token!==t.snap.token||expectedGraph({snap})!==expectedGraph(t))
+            throw Error('画布已变化，请重新读取后再核对原图。')
+          const result=h3Reference(snap.nodes,n.id,digest)
+          let binding=saved
+          if(number&&key&&!saved){
+            binding={id:crypto.randomUUID(),task:number,node:n.id,digest}
+            await chrome.storage.session.set({[key]:binding})
+            render(true)
+          }
+          const prefix=binding?'图片任务 '+binding.task+' · ':''
+          if(result.matched){
+            notice(prefix+'#'+n.id+' 当前图片名与所选 PNG 的 SHA-256 一致。请核对缩略图、启用状态和提交图。')
+            return
+          }
+          const changes=validate([n],{changes:[{id:n.id,name:f.name,value:result.value}]})
+          preview([{t,changes,handoff:expectedGraph({snap}),binding:binding?.id,summary:prefix+'本页 #'+result.source+' 当前文件名与原图 SHA-256 一致。将替换 #'+n.id+' 的图片引用。应用后请核对缩略图、启用状态和提交图。'}])
+        })
+      }
       input.onchange=job(async()=>{
         const file=input.files[0]
         input.value=''
-        if(!file)return
-        cancel()
-        const digest=await pngDigest(file)
-        const snap=await reread(t)
-        if(!row.isConnected||snap.token!==t.snap.token||expectedGraph({snap})!==expectedGraph(t))
-          throw Error('画布已变化，请重新读取后再核对原图。')
-        const result=h3Reference(snap.nodes,n.id,digest)
-        if(result.matched){
-          notice('#'+n.id+' 当前图片名与所选 PNG 的 SHA-256 一致。请核对缩略图、启用状态和提交图。')
-          return
-        }
-        const changes=validate([n],{changes:[{id:n.id,name:f.name,value:result.value}]})
-        preview([{t,changes,handoff:expectedGraph({snap}),summary:'本页 #'+result.source+' 当前文件名与原图 SHA-256 一致。将替换 #'+n.id+' 的图片引用。应用后请核对缩略图、启用状态和提交图。'}])
+        if(file)await check(file)
       })
       button(row,'用原图核对并预览交接',()=>input.click())
-      el('p','选择已核实的 PNG，仅在本地比对本页文件名，不上传、不生成。',row)
+      if(key)button(row,'恢复交接',()=>check(null))
+      el('p','本地比对，不上传、不生成。填写任务号后，在当前浏览器会话保留编号、目标及原图摘要。',row)
     }
     for(const [a,label] of [['append','追加'],['replace','替换'],['clear','清空此类']])button(row,'预览'+label,()=>{
       const names=Array.from(choices.selectedOptions,o=>o.value)
@@ -713,6 +800,7 @@ function taskRows(){
   for(const t of targets.filter(t=>!t.file)){
     const row=el('article','',root),c=t.snap.capabilities
     el('b',t.label,row)
+    handoffSummary(t,row)
     if(c.workflows)workflowPicker(t,row)
     const feedback=el('p',c.events?'等待页面事件':'页面未开放执行反馈，运行请使用网页按钮。',row)
     const expected=()=>expectedGraph(t)
@@ -923,7 +1011,9 @@ function taskRows(){
       if(!single&&!confirm('在「'+t.label+'」提交一次生成任务？将使用 RunningHub 算力，可能产生费用。'))return
       notice('正在请求运行，请勿重复提交。')
       const before=await readTaskList(t)
-      const status=await dispatch(t,{task:'run',expected:expected(),...(single?{single}:{})})
+      const boundMedia=await reserveHandoff(t)
+      if(boundMedia)handoffSummary(t,row)
+      const status=await dispatch(t,{task:'run',expected:expected(),...(boundMedia?{boundMedia}:{}),...(single?{single}:{})})
       baseline=before&&status.ticket?{doc:before.doc,ticket:status.ticket,seen:new Set(before.items.map(item=>item.id)),running:new Set()}:null
       show(status)
       if(baseline&&status.waiting){
@@ -1225,7 +1315,12 @@ async function commit(batch){
       if(p.op)await applyStructure(p)
       else {
         if(p.t.file)p.before=JSON.stringify(p.t.file.data)
-        await execute(p.t,p.changes,false,p.diagnosis,p.handoff)
+        if(p.handoff)await withHandoff(p.t,async saved=>{
+          if(saved?.sent)throw Error(pendingNotice)
+          if(saved?.id!==p.binding)throw Error('交接记录有变化，请重新读取。')
+          await execute(p.t,p.changes,false,null,p.handoff)
+        })
+        else await execute(p.t,p.changes,false,p.diagnosis)
         if(p.t.file)p.after=JSON.stringify(p.t.file.data)
       }
       if(p.t.file)p.t.dirty=true

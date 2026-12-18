@@ -10,7 +10,7 @@
 <body>
 <header>
   <img src="icon48.png" alt="" width="34" height="34">
-  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.11.1</small></div>
+  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.11.2</small></div>
   <a id="expand" href="manual.html?full=1" target="_blank" rel="noopener" hidden>独立阅读 ↗</a>
   <button id="print" hidden>打印 / PDF</button>
   <button id="launch" hidden disabled>打开智驾侧栏</button>
@@ -114,15 +114,16 @@
 <div class="flow"><b>下载原图</b><b>#979 素材</b><b>#978 H3</b><b>#985 合成</b><b>#981 保存</b></div>
 <h2>先让视频节点真正收到图片</h2>
 <ol>
-<li>单独读取视频副本，在 #979 媒体加载器点「上传媒体」。核对缩略图、启用数 1/1，确认 #979 的输出接 #978 的 media。</li>
-<li>本例后端拒绝 images 直连。若仍接着 #998，先用「断开 #979.images」预览并应用，再上传。#989 临时打开 highres_tiling，选 Global stream，再关闭开关。保留模式值，避免模型补丁冲突。</li>
-<li>打开 #977 MiniMaxH3EasyLoader。参考模式检查 REF2VA 权重、文本编码器、视频 VAE 和音频 VAE。参考模式下 FL2VA 可以留空。若 REF2VA 为“无”，或辅助模型仍为 Anima 或 ace 默认值，先修正再运行。首尾帧模式另查 FL2VA。</li>
+<li>读取视频页。#979 缺图时用「上传媒体」，核对 1/1、缩略图和到 #978 的连线。</li>
+<li>若接着 #998，先「断开 #979.images」再上传。#989 打开 highres_tiling，选 Global stream 后关闭开关。</li>
+<li>在侧栏 #979 填已核实的图片任务号，点「用原图核对并预览交接」选 PNG。同一会话刷新后可「恢复交接」。</li>
+<li>#977 检查 REF2VA、文本编码器、视频和音频 VAE。首尾帧模式另查 FL2VA。</li>
 </ol>
 <h2>写动作和镜头，核对参数</h2>
 <p>本例在 #978 选「参考生视频」，设置 720P、9:16、10 秒、24 fps。#992 的 6 步仅对应这套 6 步模型。保持提示词优化关闭可避免另行请求优化服务。手动改网页后重新读取。</p>
 <pre>#978 prompt=图像1中的木舟随微波轻轻起伏。镜头贴近湖面缓慢前移，保持船形与雪山轮廓稳定。连续镜头，无人物、无字幕。</pre>
 <p>预览并应用。确认 #985 接收图像、帧率和所需音频，#981 SaveVideo 已连接。点「核对提交图」，检查跳过项，再用「运行一次」。下载后核对时长、画幅、运动及音轨，实测 720P、10 秒返回 736×1280、243 帧，请以原件为准。</p>
-<p class="warn">已有无回执的请求时先查历史任务。平台节点权限、权重可用性与费用以当前页面为准，DeepSeek 密钥不能代替视频服务的授权。</p>
+<p class="warn">已记住任务号的交接会拦截再次提交。先查任务与账单，确认已结束或未受理后，在「运行与反馈」清除交接记录。</p>
 </section>
 
 <section id="imitate" data-label="视频模仿">

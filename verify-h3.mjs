@@ -5,7 +5,9 @@ import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
 import {canvas} from './Chrome扩展/canvas.js'
 
-const [file,image]=process.argv.slice(2)
+const [file,image,option]=process.argv.slice(2)
+const bound=option==='--bound'
+if(bound)assert(image,'--bound 需要原图')
 assert(file,'node verify-h3.mjs 工作流.json [参考图.png]')
 const graph=JSON.parse(readFileSync(file,'utf8'))
 const active=graph.nodes.filter(n=>!n.mode)
@@ -38,7 +40,8 @@ const invoke=runInNewContext('('+canvas.toString()+')',{window:{app},crypto,loca
   protocol:'https:',hostname:'www.runninghub.cn',pathname:'/comfyui/'},document:{querySelectorAll:()=>[]}})
 const {nodes,token}=await invoke()
 const expected=JSON.stringify(nodes.map(n=>[n.id,n.type,[],n.meta.map(f=>[f.name,f.value]),[]]))
-const review=await invoke({task:'review',token,expected})
+const boundMedia=bound?String(output[generated[0].id].inputs.media?.[0]):undefined
+const review=await invoke({task:'review',token,expected,boundMedia})
 assert(review.ok,'无法模拟核对提交图')
 if(image){
   assert(generated.length===1,'仅为单个 H3 节点比对参考图')
@@ -49,6 +52,13 @@ if(image){
   }
   const media=source(output[generated[0].id].inputs.media,'MiniMaxH3EasyMediaLoader')
   const hash=createHash('sha256').update(readFileSync(image)).digest('hex')
+  if(bound){
+    const {h3Reference}=await import('./Chrome扩展/media.js')
+    const target={id:boundMedia,type:'MiniMaxH3EasyMediaLoader',
+      inputs:active.find(n=>String(n.id)===boundMedia).inputs.filter(i=>i.link!=null),
+      fields:[{name:'media_state',media:'list',value:media.media_state}]}
+    assert(h3Reference([target],boundMedia,hash).matched,'目标节点缺少匹配的原图')
+  }
   const list=typeof media.media_state==='string'?JSON.parse(media.media_state||'{}'):media.media_state
   const files=(list?.images??[]).map(item=>typeof item==='string'?item:item?.filename)
   for(const [key,link] of Object.entries(media))if(/^images(?:_[2-9])?$/.test(key))
