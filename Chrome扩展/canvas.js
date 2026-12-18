@@ -717,19 +717,43 @@ export async function canvas(request = {}, offline = null) {
       if (!valueOK(value) || typeof value!==typeof old || (f.maxLength && value.length>f.maxLength) || (f.choices && !f.choices.includes(value) && !restoringColor) ||
           (typeof value==='number' && ((f.int && !Number.isInteger(value)) ||
             (f.min!=null && value<f.min) || (f.max!=null && value>f.max)))) throw Error(name+' 的值不符合节点要求。')
-      return {...ref,old,value}
+      return {...ref,old,value,hadDoc:ref.h3Text&&h3Doc(ref.n)!=null}
     })
-    async function set({n,w,h3Text},v) {
-      const el=w.inputEl || w.element
+    const nativeInput=w=>{
+      const el=w.inputEl||w.element
+      if(/^(TEXTAREA|INPUT)$/.test(el?.tagName))return el
+      const fields=el?.querySelectorAll?.('textarea')
+      return fields?.length===1?fields[0]:null
+    }
+    function promptMatches(j,value){
+      if(!j.h3Text)return true
+      const doc=h3Doc(j.n),el=nativeInput(j.w)
+      return (doc==null?!j.hadDoc:plainDoc(doc,value))&&(!el||el.value===value)
+    }
+    async function set(j,v) {
+      const {n,w,h3Text}=j
+      const before=w.value,el=h3Text?nativeInput(w):w.inputEl||w.element
       const doc=h3Text?h3Doc(n):null
-      if(doc!=null&&!plainDoc(doc,w.value)&&!plainDoc(doc,v))throw Error('H3 提示词已在页面中修改，请重新读取。')
-      w.value=v
-      if (w._state && typeof w._state==='object' && 'value' in w._state) w._state.value=v
-      if (typeof v==='string' && /^(TEXTAREA|INPUT)$/.test(el?.tagName) && el.value!==v) {
-        el.value=v
-        el.dispatchEvent(new Event('input',{bubbles:true}))
+      if(doc!=null&&!plainDoc(doc,before)&&!plainDoc(doc,v))throw Error('H3 提示词已在页面中修改，请重新读取。')
+      if(h3Text&&el&&(el.value!==before&&el.value!==v||el.disabled||el.readOnly||el.type==='password'))
+        throw Error('H3 原始输入框不可写或内容已变化，请核对。')
+      // H3 can update the native value without firing input. Detect a real
+      // notification during assignment, rather than inferring it from equality.
+      let notified=false
+      const notice=()=>{if(el.value===v)notified=true}
+      if(h3Text)el?.addEventListener?.('input',notice,true)
+      try{
+        w.value=v
+        if (w._state && typeof w._state==='object' && 'value' in w._state) w._state.value=v
+        if(typeof v==='string'&&/^(TEXTAREA|INPUT)$/.test(el?.tagName)&&(el.value!==v||h3Text&&!notified)){
+          if(el.value!==v)el.value=v
+          if(!notified)el.dispatchEvent(new Event('input',{bubbles:true}))
+        }
+      }finally{if(h3Text)el?.removeEventListener?.('input',notice,true)}
+      if(doc!=null){
+        const live=h3Doc(n)
+        if(plainDoc(live,before)&&before!==v)live.text=live.parts[0].text=v
       }
-      if(doc!=null&&h3Doc(n)===doc&&doc.text!==v)doc.text=doc.parts[0].text=v
       await w.callback?.(v,view,n,[0,0],undefined)
       if(!offline&&w.name==='media_state'){
         n.properties??={}
@@ -757,6 +781,10 @@ export async function canvas(request = {}, offline = null) {
             if(saved!==undefined&&saved!==value)stale.push('#'+n.id+' '+field.name)
           }
           const report=await reviewPrompt(jobs)
+          for(const j of jobs){
+            if(j.h3Text&&(j.w.value!==j.value||!promptMatches(j,j.value)))
+              stale.push('#'+j.n.id+' H3 结构化提示词')
+          }
           if(request.handoff&&report?.compared!==jobs.length)
             throw Error('提交图缺少媒体列表，无法确认原图交接。')
           const bad=[...new Set([...stale,...(report?.mismatches||[])])]
@@ -767,7 +795,7 @@ export async function canvas(request = {}, offline = null) {
       }
       if(fingerprint()!==token)throw Error('操作期间画布已切换。')
       for (const j of jobs) {
-        if(j.h3Text&&h3Doc(j.n)!=null&&!plainDoc(h3Doc(j.n),j.value))
+        if(!promptMatches(j,j.value))
           throw Error('H3 结构化提示词与提交值不一致。')
         if (j.w.value!==j.value || (!j.field.meta && !j.n.widgets.includes(j.w)) || !graph._nodes.includes(j.n))
           throw Error(j.field.name+' 未能保持新值。')
@@ -777,12 +805,19 @@ export async function canvas(request = {}, offline = null) {
       for (const j of done.reverse()) {
         try{
           if(fingerprint()!==token||!graph._nodes.includes(j.n)){failed=true;continue}
-          if(j.w.value===j.old)continue
-          if(j.w.value!==j.value){failed=true;continue}
+          if(j.w.value===j.old&&promptMatches(j,j.old))continue
+          if(j.w.value!==j.value&&j.w.value!==j.old){failed=true;continue}
           await set(j,j.old)
         }catch{failed=true}
       }
-      throw Error(e.message+(failed || done.some(j=>j.w.value!==j.old)?' 请检查画布，部分值可能未恢复。':' 已恢复原参数。'))
+      const prompts=done.filter(j=>j.h3Text)
+      if(!failed&&prompts.length){
+        try{
+          const report=await reviewPrompt(prompts)
+          if(report?.compared!==prompts.length||report.mismatches.length)failed=true
+        }catch{failed=true}
+      }
+      throw Error(e.message+(failed || done.some(j=>j.w.value!==j.old||!promptMatches(j,j.old))?' 请检查画布，部分值可能未恢复。':' 已恢复原参数。'))
     } finally {
       graph.afterChange?.()
       graph.setDirtyCanvas?.(true,true)

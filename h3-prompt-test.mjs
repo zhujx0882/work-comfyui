@@ -46,10 +46,38 @@ try{
  await preview();await p.click('#approve');await idle()
  assert.match(await p.innerText('#message'),/不一致/)
  assert.deepEqual(await read(),['original','original','original',0,0])
- await b.evaluate(()=>window.stale=false)
+ // Replacing the native widget value can update the textarea immediately,
+ // while the structured editor still rebuilds its document from a private draft.
+ await b.evaluate(()=>{
+  window.stale=false
+  const gen=window.app.graph._nodes.find(n=>n.id===6)
+  const w=gen.widgets[0],input=document.createElement('textarea')
+  input.value=w.value;w.inputEl=input
+  let draft=w.value
+  window.notified=0
+  const sync=()=>{gen.properties.minimax_h3_prompt_reference_doc={version:1,text:draft,parts:[{type:'text',text:draft}]}}
+  input.addEventListener('input',()=>{window.notified++;if(!window.blocked)draft=input.value;sync()})
+  Object.defineProperty(w,'value',{get:()=>input.value,set:v=>{input.value=v;sync()},configurable:true})
+  const build=window.app.graphToPrompt
+  window.app.graphToPrompt=async()=>{
+   sync()
+   const result=await build()
+   result.output[6].inputs.prompt=w.value
+   return result
+  }
+ })
+ await p.click('#scan');await idle()
+ await b.evaluate(()=>window.blocked=true)
+ await preview();await p.click('#approve');await idle()
+ assert.match(await p.innerText('#message'),/H3 结构化提示词.*已恢复原参数/)
+ assert.deepEqual(await read(),['original','original','original',0,0])
+ console.log('PASS • stale structured editor blocks upload and queue even if submission mirrors widget')
+ await b.evaluate(()=>{window.blocked=false;window.notified=0})
  await p.click('#scan');await idle()
  await preview();await p.click('#approve');await idle()
  assert.deepEqual(await read(),['镜头平移','镜头平移','镜头平移',1,1],await p.innerText('#message'))
+ assert.equal(await b.evaluate(()=>window.notified),1)
+ console.log('PASS • widget setter updates textarea silently, input event synchronizes replacement document')
  console.log('PASS • stale execution rolls back, consistent plain mirrors submit once in fixture')
  for(const [key,reason] of [['rich','结构化'],['readonly','只读'],['linked','上游'],['duplicate','同名']]){
   await b.evaluate(key=>{
