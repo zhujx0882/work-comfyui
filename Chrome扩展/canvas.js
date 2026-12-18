@@ -553,7 +553,7 @@ export async function canvas(request = {}, offline = null) {
       let job=window[slot]
       // An editor can outlive an extension reload. Refresh obsolete listeners
       // only when starting a new, unlocked job. Never discard pending tickets.
-      const obsolete=request.task==='run'&&job&&job.version!==8&&!job.active&&!job.waiting&&!job.sending
+      const obsolete=request.task==='run'&&job&&job.version!==9&&!job.active&&!job.waiting&&!job.sending
       if(!job||obsolete||job.graph!==graph||job.api!==api||job.flow!==flow){
         if(request.task!=='status'&&request.task!=='run')throw Error('执行环境已变更。')
         job?.clear?.()
@@ -561,10 +561,13 @@ export async function canvas(request = {}, offline = null) {
         // Until the queue response supplies an ID, keep events separate by prompt.
         // A start event alone never grants permission to interrupt a job.
         const validId=v=>typeof v==='string'&&/^[\w.:_-]{1,180}$/.test(v)?v:''
+        // Only pass the category to the extension. Never forward server error text.
+        const blocked=/余额不足|积分不足|算力不足|不足以支付|欠费|无权限|登录失效|请先登录|鉴权失败|参数错误|参数无效|模型不存在|缺少模型|模型缺失|审核不通过|违规|已取消|已中断|insufficient (balance|credits)|invalid (input|parameter|model)|unauthorized|forbidden|cancelled|interrupted|missing required|model not found/i
+        const transient=/返回失败|响应失败|请求失败|提交失败|网络异常|网络错误|网络连接|超时|failed to fetch|network(?:error| error)|timed? ?out|connection (reset|refused)|bad gateway|service unavailable/i
         const candidates=new Map()
         const empty=()=>({id:'',phase:'尚未提交任务',time:0,active:false,waiting:false,stopping:false,
           sending:false,confirmed:false,ambiguous:false,ticket:'',terminal:false,failure:null,picture:undefined})
-        job={version:8,api,graph,flow,...empty(),
+        job={version:9,api,graph,flow,...empty(),
           status(){
             const {phase,time,active,id,stopping,confirmed,ticket,sending,waiting,failure}=this
             return {ok:true,phase,time,active,id,stopping,confirmed,ticket,sending,waiting:waiting||sending,failure,ambiguous:this.ambiguous,
@@ -587,8 +590,13 @@ export async function canvas(request = {}, offline = null) {
             let result
             try{result=await app.queuePrompt(0,1)}catch(e){
               const hint=/timeout|timed out|超时/i.test(e?.name+' '+e?.message)?'排队请求超时':
-                /fetch|network|offline|网络/i.test(e?.message)?'排队连接异常':'排队接口异常'
-              this.phase=hint+'，受理状态未知，请核对任务和账单。不会自动重试。'
+                /fetch|network|offline|网络/i.test(e?.message)?(/Failed to fetch/i.test(e?.message)?'排队连接异常（Failed to fetch）':'排队连接异常'):'排队接口异常'
+              if(blocked.test(e?.message)){
+                this.ambiguous=true
+                this.phase='提交被拒绝，请核对余额、权限、参数及模型。'
+                return
+              }
+              this.phase=hint+'，受理状态未知，请核对任务和账单。'
               return
             }finally{this.sending=false}
             // Accept only unambiguous string IDs from the queue response.
@@ -598,13 +606,18 @@ export async function canvas(request = {}, offline = null) {
             const id=ids.size===1?[...ids][0]:''
             // Conflicting or rounded IDs can still represent a paid job.
             // Keep them out of the automatic retry path, even on an error.
-            this.ambiguous=[result,result?.data].some(r=>
-              typeof r==='number'||typeof r==='string'&&r.length>0||
+            const reason=[result,result?.data].flatMap(r=>[r,r?.error,r?.message,r?.msg,r?.error?.message])
+              .filter(v=>typeof v==='string').map(v=>v.slice(0,2048)).join(' ')
+            const rejected=blocked.test(reason)
+            this.ambiguous=rejected||[result,result?.data].some(r=>
+              typeof r==='number'||typeof r==='string'&&r.length>0&&(!transient.test(r)||/\d{15,}/.test(r))||
               [r?.prompt_id,r?.promptId,r?.task_id,r?.taskId].some(v=>v!=null&&v!==''))
             // Some frontends return false even after POST /prompt was accepted.
             // Preserve any early events and prevent an unconfirmed resubmission.
             if(ids.size>1)this.phase='排队返回的编号不一致，请对照平台账单。'
             else if(id&&!result?.error)this.bind(id)
+            else if(rejected)this.phase='提交被拒绝，请核对余额、权限、参数及模型。'
+            else if(transient.test(reason))this.phase='排队返回失败，受理状态待核对。'
             else if(result===false||result?.error)this.phase='编辑器返回'+(result===false?' false':'错误')+'，提交结果待核对，请先查网页任务列表，勿重复提交。'
             else this.phase=(result===true?'编辑器返回 true':result==null?'编辑器返回空值':'排队返回格式未识别')+'，页面未返回任务编号，请对照网页任务列表核对回执。'
           },
@@ -663,6 +676,7 @@ export async function canvas(request = {}, offline = null) {
                   /FileNotFoundError|no such file|file not found|找不到文件/i.test(reason)?['file','找不到文件']:
                   /shape mismatch|shapes cannot be multiplied|size mismatch|尺寸不匹配/i.test(reason)?['shape','输入尺寸或模型不匹配']:
                   /missing required input|required input is missing|缺少必需输入/i.test(reason)?['input','缺少必需输入']:
+                  !blocked.test(reason)&&transient.test(reason)?['network','网络或响应失败']:
                   ['other','请在网页查看错误详情']
                 const node=String(d.node_id??'')
                 s.failure={node:/^\d{1,16}$/.test(node)?node:'?',kind}

@@ -5,7 +5,7 @@ import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
 import {titles,presets,prepare,draft,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,noPending,scan,fail,checkFree,changesFor,inspectRoute,preflight,writePlan,imageStage,videoStage} from './engine.js'
-import {locked,archive,findCards,pending,persistReceipt,returnToPreview,forceRelease,resumeWatch} from './recovery.js'
+import {locked,archive,findCards,pending,persistReceipt,returnToPreview,forceRelease,resumeWatch,retryLimit,usedRetries} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
 import {defaultModel,supportsImages,ask} from './plan.js'
 import {addFiles} from './attachments.js'
@@ -792,7 +792,7 @@ async function displayPending(){
   el('h2',box,'待核对任务 · '+shotLabel(record)+titles[record.kind]+' · '+(task||'回执待核对'))
   el('p',box,fmt(record.time)+' · '+(evidence?.status?.complete?'平台已完成':record.phase)+'。先核对网页和费用，避免重复提交。')
   if(record.cardId&&!task)el('p',box,'任务列表曾显示 '+record.cardId+'，尚未核实执行回执。请勿重复提交。')
-  if(record.replaces)el('p',box,'本段已自动补发一次，不再补发。')
+  if(record.replaces||record.retryCount)el('p',box,'本段已补发 '+(usedRetries(record)||1)+' / '+retryLimit+' 次。')
   if(record.shot&&!task){
     const detail=record.eventCount?'原页有 '+record.eventCount+' 条执行事件，需按任务号核对。':
       '还没有可确认的任务号。请在账单中核对上方提交时间和工作流，旧任务不能用于本次续接。'

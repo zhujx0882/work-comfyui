@@ -2,9 +2,9 @@
 
 接手开发请先看 [开发任务](开发任务.md)。文档包含 Windows 环境准备、17 条原版命令对照、待办优先级与验收步骤。
 
-在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.25.0 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.25.1 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
 
-v0.25.0 加入同工作流跨页取片、任务卡延迟保护及有条件的一次补发。整批续拍的上限和例外见[续接稳定性清单](续接稳定性.md)。
+v0.25.1 连续视频在排队返回空值、返回失败、响应失败、超时或 Failed to fetch 后，每轮等满 2 分钟再核对列表与账单。同一段最多补发 3 次，保留 v0.25.0 的使用次数。整批续拍的上限和例外见[续接稳定性清单](续接稳定性.md)。
 
 v0.24.1 在视频提交前识别上传网络错误，重新核对后只重传相同 PNG。不会重发付费请求。
 
@@ -69,17 +69,17 @@ node structure-test.mjs
 
 需要离线交接时可用以下步骤。
 
-1. 将 `RunningHub-Copilot-0.25.0.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
+1. 将 `RunningHub-Copilot-0.25.1.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
 
 ```powershell
-git clone -b main .\RunningHub-Copilot-0.25.0.bundle RunningHub-Copilot
+git clone -b main .\RunningHub-Copilot-0.25.1.bundle RunningHub-Copilot
 Set-Location .\RunningHub-Copilot
 git status
 git tag --list
 git switch -c windows-dev
 ```
 
-2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.25.0。
+2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.25.1。
 3. 在 Windows Chrome 里单独登录 RunningHub，打开两个工作流，勾选后点「只读检查」。先核对报告，勿直接用生产工作流做写入、上传、扣费测试。
 4. 如需 AI，请用新建的 DeepSeek 密钥在扩展内连接。浏览器会话、账号、密钥、私有工作流和本机经验不随 Git 传输。
 5. 首次提交前按需要用 `git config user.name` 和 `git config user.email` 设置本仓库的作者信息。检查 `git status` 与 `git diff` 后再提交。示例只暂存插件源码。

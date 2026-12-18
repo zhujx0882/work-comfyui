@@ -2,7 +2,7 @@ import {writerStage} from './writer.js'
 import {conversation,remember,reply,sensitive} from './conversations.js'
 import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
 import {syncNextShot,changesFor,checkVideoPrompt,scan,inspectRoute,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
-import {locked,archive,pending,forcedResult} from './recovery.js'
+import {locked,archive,pending,forcedResult,retryLimit,usedRetries} from './recovery.js'
 import {download,saveLong,allItems,removeItem} from './library.js'
 import {sample,tailFrame,compose} from './film.js'
 import {fullPicker,pageInfo} from './picker.js'
@@ -341,7 +341,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
   const allDone=()=>project.shots.every(s=>s.state==='done'&&s.file)
   function cost(list){
     const {images,videos,amount}=estimate(list,project.pic,project.sec)
-    return '剩余最多 '+(images+videos)+' 次生成（'+images+' 图、'+videos+' 视频）。'+
+    return '剩余计划 '+(images+videos)+' 次生成（'+images+' 图、'+videos+' 视频，不含补发）。'+
       (amount===null?'可填单价估算，实际以平台账单为准。':'约 '+amount.toFixed(2)+' 积分，以账单为准。')
   }
   function issue(work){
@@ -452,7 +452,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
       })
       if(s.imageTask)el('p',row,'图片任务 '+s.imageTask)
       if(s.videoTask)el('p',row,'视频任务 '+s.videoTask)
-      if(s.retryOf)el('p',row,'本段已使用自动补发机会。')
+      if(usedRetries(s))el('p',row,'本段已预留补发 '+usedRetries(s)+' / '+retryLimit+' 次。')
       if(s.summary)el('p',row,s.summary)
       const actions=el('div',row,'','row')
       if(s.file)button(actions,'下载分段',()=>download(s.file,'shot-'+String(i+1).padStart(3,'0')+(s.file.type.includes('webm')?'.webm':'.mp4')))
@@ -508,6 +508,11 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
       if(!receipt)continue
       if(!receipt.task&&['已核对未受理','提交前停止',forcedResult].includes(receipt.result)&&
          receipt.shot?.index===item.shots.indexOf(s)+1&&receipt.shot.total===item.shots.length){
+        if(s.state==='video'&&receipt.result==='已核对未受理'&&s.retryOf!==receipt.id){
+          s.retryCount=Math.min(retryLimit,Math.max(usedRetries(s),usedRetries(receipt))+1)
+          s.retryOf=receipt.id
+          s.retrySince=receipt.firstAttempt||receipt.time
+        }
         delete s.receipt
         s.state=s.png?'ready':'waiting'
         restored=true
@@ -605,7 +610,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     if(await previewOnly(written,scope+' · '+project.quality+' · '+project.ratio+'\n'+preview.join('\n\n')))return
     await noPending()
     if(!await askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
-      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一新任务与本次唯一执行事件编号一致时自动接续。上传明确报网络错误时仅重传同一张素材。成片按任务号从任务卡或编辑器取回，网络异常时自动重试读取。\n续拍时若 3 分钟仍无编号和事件，智驾会打开临时账单页。仅在任务列表及账单都能核实上一段且无新任务时，本段最多额外补发一次。平台延迟入账仍可能重复扣费。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
+      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一执行事件与任务卡或账单编号一致时自动接续。上传明确报网络错误时仅重传同一张素材。成片按任务号从任务卡或编辑器取回，网络异常时自动重试读取。\n续拍排队返回失败、响应失败、超时、空值或 Failed to fetch 时，每次等待 2 分钟。列表与新账单均核实上一段且无新任务或事件，才可补发。已受理的网络失败还需任务卡及账单确认失败且未扣费。每段最多补发 3 次（含首次共 4 次）。平台延迟入账仍可能重复扣费。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
     await written.verify()
     reading=new AbortController()
     running(true)
@@ -665,15 +670,19 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
             const file=await fetchClip()
             await attach(s,file,false)
           }
-          // One retry per shot, including after a panel restart. Persist
-          // the reservation before releasing the original pending ticket.
-          if(i>0&&!s.retryOf&&project.shots[i-1].state==='done'&&!project.shots[i-1].manual){
+          // Reserve before releasing the old ticket. A prior 0.25.0
+          // reservation counts once, including after a panel restart.
+          if(i>0&&project.shots[i-1].state==='done'&&!project.shots[i-1].manual){
             options.retryAnchor=project.shots[i-1].videoTask
-            options.reserveRetry=async record=>{
+            options.retryCount=usedRetries(s)
+            options.firstAttempt=s.retrySince
+            options.reserveRetry=async(record,n)=>{
               check()
-              if(s.retryOf||s.receipt!==record.id||record.project!==project.id||record.shot?.index!==i+1)
+              if(n!==usedRetries(s)+1||n>retryLimit||s.receipt!==record.id||record.project!==project.id||record.shot?.index!==i+1)
                 fail('分段状态已变化，未补发。')
               s.retryOf=record.id
+              s.retryCount=n
+              s.retrySince=record.firstAttempt
               await save()
             }
           }

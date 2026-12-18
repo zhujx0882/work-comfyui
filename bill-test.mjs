@@ -13,16 +13,45 @@ try{
   let mode='clear',bills=0
   await c.route(billUrl,async r=>{
     bills++
+    if(mode==='reconnect'&&bills===1)return r.fulfill({contentType:'text/html; charset=utf-8',body:'响应失败，请稍后重试'})
     if(mode==='empty')await b.evaluate(()=>document.querySelector('.history-list').replaceChildren())
     if(mode==='late')await b.evaluate(()=>window.app.api.dispatchEvent(new CustomEvent('execution_start',{detail:{prompt_id:'9100000000000000011'}})))
+    const time=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace('T',' ')
+    const extra=['terminal','paid','event'].includes(mode)?
+      '<tr><td>9100000000000000017</td><td>'+time+'</td><td><a href="/post/'+workflow+'">Video</a></td><td>'+(mode==='event'?'成功':'失败')+'</td><td>01:37</td><td>01:37</td><td>'+(mode==='paid'?'16.49':'0.00')+'</td><td>0</td></tr>':''
     const row='<tr><td>'+anchor+'</td><td>'+stamp+'</td><td><a href="/post/'+workflow+'">Video</a></td><td>'+(mode==='busy'?'运行中':'成功')+'</td></tr>'
-    return r.fulfill({contentType:'text/html; charset=utf-8',body:'<input placeholder="日期范围" value="'+stamp.slice(0,10)+'"><input placeholder="日期范围" value="'+day+'"><input placeholder="输入任务 ID 或任务名称">全部状态 全部来源 请选择密钥 共 1 条记录<table><thead><tr><th>任务ID</th><th>发起时间</th><th>任务名称</th><th>状态</th></tr></thead><tbody>'+row+'</tbody></table>'})
+    return r.fulfill({contentType:'text/html; charset=utf-8',body:'<input placeholder="日期范围" value="'+stamp.slice(0,10)+'"><input placeholder="日期范围" value="'+day+'"><input placeholder="输入任务 ID 或任务名称">全部状态 全部来源 请选择密钥 共 '+(extra?2:1)+' 条记录<table><thead><tr><th>任务ID</th><th>发起时间</th><th>任务名称</th><th>状态</th><th>时长</th><th>计费时长</th><th>积分</th><th>优惠后金额(￥)</th></tr></thead></table><table><tbody>'+extra+row+'</tbody></table>'})
   })
   await b.evaluate(({anchor,stamp})=>{
     document.body.innerHTML='<div class="workflow-title"><div class="title"><div class="show"><p>Video</p></div></div></div>任务列表<div class="history-list"><div class="history-item"><p class="history-name__title">Video</p><p class="history-create-time">'+stamp+'</p><div class="history-id">taskid: '+anchor+'</div>运行时长: 02:38 下载</div></div>'
     window.app.graph._nodes.find(n=>n.id===5).widgets[0].value=JSON.stringify({images:[{filename:'example.png'}]})
     window.app.queuePrompt=async()=>{
-      if(++window.calls===1)return true
+      const n=++window.calls
+      if(window.mode==='limit'||window.mode==='recover'){
+        if(n===1)throw TypeError('Failed to fetch secret-sample')
+        if(n===2)return false
+        if(n===3)return {error:'返回失败'}
+        if(window.mode==='limit')return undefined
+      }else if(n===1){
+        const prompt_id='9100000000000000017'
+        if(window.mode==='event'){
+          window.app.api.dispatchEvent(new CustomEvent('execution_success',{detail:{prompt_id}}))
+          return null
+        }
+        if(['terminal','paid'].includes(window.mode)){
+          const card=document.querySelector('.history-item').cloneNode(true)
+          card.id='failure'
+          card.querySelector('.history-create-time').textContent=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace('T',' ')
+          card.querySelector('.history-id').textContent='taskid: '+prompt_id
+          card.lastChild.textContent='任务失败'
+          document.querySelector('.history-list').prepend(card)
+          window.app.api.dispatchEvent(new CustomEvent('execution_error',{detail:{prompt_id,message:'返回失败 secret-sample'}}))
+          return {prompt_id}
+        }
+        if(window.mode==='reconnect')return '响应失败，请稍后重试'
+        if(window.mode==='resume')throw new Error('timeout')
+        return true
+      }
       const prompt_id='9100000000000000002'
       window.app.api.dispatchEvent(new CustomEvent('execution_success',{detail:{prompt_id}}))
       return {prompt_id}
@@ -42,7 +71,7 @@ try{
       return (await chrome.tabs.query({url:spec.url}))[0]
     }
   })
-  const run=()=>p.evaluate(async anchor=>{
+  const run=()=>p.evaluate(async ({anchor,mode})=>{
     const {scan,submit}=await import('./engine.js')
     const {handoffKey,dispatch}=await import('./bridge.js')
     const {pending,archive}=await import('./recovery.js')
@@ -50,11 +79,15 @@ try{
     t.embedded=true
     const to=handoffKey(t),messages=[]
     const now=Date.now
-    let reserved=0
+    let reserved=mode==='resume'?2:0,offset=0
+    Date.now=()=>now()+offset
     const opts={check(){},status(s){
       messages.push(s)
-      if(s.includes('秒后核对账单'))Date.now=()=>now()+181000
-    },onVideo(){},retryAnchor:anchor,reserveRetry:()=>{reserved++},confirmReceipt:async()=>true}
+      if(s.includes('等待对应任务卡或账单'))offset+=50000
+      if(s.includes('秒后核对账单'))offset+=120001
+    },onVideo(){},retryAnchor:anchor,retryCount:reserved,reserveRetry:(record,n)=>{
+      if(++reserved!==n||record.firstAttempt>now()+5000)throw Error('unexpected retry')
+    },confirmReceipt:async()=>true}
     try{
       const {record}=await submit({t,kind:'video'},{to,from:to,project:'mock',shot:{index:2,total:6}},{videoSave:'8',boundMedia:'5'},null,opts)
       await archive(record,'视频完成')
@@ -66,25 +99,39 @@ try{
       if(rec)await archive(rec,'仅清理模拟测试')
       return {reserved,error:e.message,messages}
     }finally{Date.now=now}
-  },anchor)
-  for(const variant of ['clear','busy','late','empty']){
+  },{anchor,mode})
+  for(const variant of ['terminal','paid','event','clear','busy','late','limit','recover','reconnect','resume','empty']){
     mode=variant
-    await b.evaluate(()=>window.calls=0)
+    bills=0
+    await b.evaluate(mode=>{document.getElementById('failure')?.remove();window.mode=mode;window.calls=0},mode)
     const result=await run()
-    assert.ok(result.messages.some(s=>s.includes('秒后核对账单')),JSON.stringify(result))
-    if(mode==='clear'){
+    const waits=result.messages.map(s=>s.match(/(\d+) 秒后核对账单/)).filter(Boolean)
+    if(mode==='event'){
+      assert.equal(result.task,'9100000000000000017',JSON.stringify(result))
+      assert.equal(result.reserved,0)
+      assert.equal(await b.evaluate(()=>window.calls),1)
+      assert.equal(bills,1)
+      console.log('PASS • execution event with a stale task list matches exact bill without resubmitting')
+      continue
+    }
+    assert.ok(waits.length&&waits.every(m=>Number(m[1])>=110&&Number(m[1])<=120),JSON.stringify(result))
+    assert.doesNotMatch(JSON.stringify(result),/secret-sample/)
+    if(['clear','recover','reconnect','resume','terminal'].includes(mode)){
       assert.equal(result.task,'9100000000000000002',JSON.stringify(result))
       assert.ok(result.replaced)
-      assert.equal(result.reserved,1)
+      assert.equal(result.reserved,['resume','recover'].includes(mode)?3:1)
+    }else if(mode==='limit'){
+      assert.match(result.error,/已达到 3 次补发上限/)
+      assert.equal(result.reserved,3)
     }else{
-      assert.match(result.error,mode==='busy'?/账单有新任务/:mode==='empty'?/列表未读全/:/出现回执/)
+      assert.match(result.error,['busy','paid'].includes(mode)?/账单有新任务/:mode==='empty'?/列表未读全|列表为空/:/出现回执/)
       assert.equal(result.reserved,0)
     }
-    assert.equal(await b.evaluate(()=>window.calls),mode==='clear'?2:1)
+    assert.equal(await b.evaluate(()=>window.calls),1+result.reserved-(mode==='resume'?2:0))
+    assert.equal(bills,({limit:4,recover:3,reconnect:2})[mode]||1)
     console.log('PASS • verified retry guard',mode)
   }
-  assert.equal(bills,4)
-  for(const reply of [{taskId:9110000000000000001},{prompt_id:'old',data:{taskId:anchor}}]){
+  for(const reply of [{error:'余额不足'},{message:'返回失败，参数无效'},{taskId:9110000000000000001},{prompt_id:'old',data:{taskId:anchor}}]){
     await b.evaluate(reply=>{window.app.queuePrompt=async()=>reply},reply)
     const ambiguous=await p.evaluate(async()=>{
       const {scan}=await import('./engine.js')
@@ -115,3 +162,6 @@ for(const change of [n=>n.inputs.push({name:'test'}),n=>n.meta[1].value='旁路'
 a.nodes[0].fields[1].value=moved.nodes[0].fields[1].value='fixed'
 assert.throws(()=>checkNextShot(a,moved),/seed/)
 console.log('PASS • layout and auto-seed drift accepted, model, fixed seed, mode and connection changes blocked')
+
+const {usedRetries}=await import('./Chrome扩展/recovery.js')
+assert.deepEqual([{}, {retryOf:'old'}, {retryCount:2}, {retryCount:-1}, {retryCount:4}].map(usedRetries),[0,1,2,3,3])

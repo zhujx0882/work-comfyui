@@ -126,6 +126,8 @@ export async function archive(record,result){
   if(record.shot)entry.shot=record.shot
   if(record.cardId)entry.cardId=record.cardId
   if(record.replaces)entry.replaces=record.replaces
+  if(record.retryCount)entry.retryCount=record.retryCount
+  if(record.firstAttempt)entry.firstAttempt=record.firstAttempt
   if(record.tabId!=null)entry.tabId=record.tabId
   if(record.saveNode!=null)entry.saveNode=record.saveNode
   if(kind==='video'&&record.sourcePNG)entry.sourcePNG=record.sourcePNG
@@ -181,12 +183,33 @@ async function releaseUnnumbered(record,live,force){
 
 // The queue may resolve without an ID. A blank or stale editor alone never
 // authorizes a second dispatch. Require a known prior clip on every read.
-export async function unchangedQueue(t,record,anchor,doc){
-  const peers=(await chrome.tabs.query({url:['https://*.runninghub.cn/workflow/*']}))
-    .filter(p=>p.url&&handoffKey(p)===record.to)
-  const pages=await Promise.all(peers.map(p=>p.discarded?null:readTaskList({tabId:p.id,url:p.url,embedded:true})))
-  const original=pages[peers.findIndex(p=>p.id===t.tabId)]
-  if(!doc||original?.doc!==doc||!original.items.some(c=>c.id===anchor&&c.named&&!c.other&&c.stamp)||
-    pages.some(p=>!p||p.hint||!p.items.length||p.items.some(c=>c.live||!record.seen.includes(c.id))))
-    throw Error('任务列表未读全、页面已变化或发现新任务，未自动补发。')
+export const retryLimit=3
+export function usedRetries(s){
+  const count=s.retryCount??(s.retryOf?1:0)
+  return Number.isInteger(count)&&count>=0&&count<=retryLimit?count:retryLimit
+}
+export async function unchangedQueue(t,record,anchor,doc,check,status,failedId){
+  for(let attempt=0;attempt<4;attempt++){
+    check()
+    const peers=(await chrome.tabs.query({url:['https://*.runninghub.cn/workflow/*']}))
+      .filter(p=>p.url&&handoffKey(p)===record.to)
+    const pages=await Promise.all(peers.map(p=>p.discarded?null:readTaskList({tabId:p.id,url:p.url,embedded:true},6000)))
+    const original=pages[peers.findIndex(p=>p.id===t.tabId)]
+    if(!doc||!peers.some(p=>p.id===t.tabId)||original&&original.doc!==doc)
+      throw Error('原编辑器已关闭或刷新，未自动补发。')
+    const failedCard=c=>c.id===failedId&&c.phase==='失败'&&recentCard(c,record)
+    if(pages.some(p=>p?.items.some(c=>c.live||!record.seen.includes(c.id)&&!failedCard(c))))
+      throw Error('同工作流发现新任务或在途任务，未自动补发。')
+    const missing=pages.findIndex(p=>!p||p.hint||!p.items.length)
+    if(missing<0&&failedId&&!original.items.some(failedCard))throw Error('原页未核实对应失败任务，未自动补发。')
+    if(missing<0&&original.items.some(c=>c.id===anchor&&c.named&&!c.other&&c.stamp))return
+    const reason=missing<0?'原页未找到上一段的完成记录':'标签 '+String(peers[missing].id).slice(-5)+
+      (!pages[missing]?' 任务列表未读全':pages[missing].hint?' 任务列表暂不可用':' 任务列表为空')
+    if(attempt===3)throw Error(reason+'，未自动补发。')
+    status(reason+'，正在重读 '+(attempt+1)+' / 3，不计入补发。')
+    for(let i=0;i<[4,8,16][attempt];i++){
+      check()
+      await new Promise(ok=>setTimeout(ok,250))
+    }
+  }
 }

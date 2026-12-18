@@ -137,20 +137,20 @@ function readTaskCards(url){
   }
   // An outer-page notice is never a task receipt.
   const hint=text.includes('设置水印提醒')&&text.includes('无需设置')?'watermark':
-    text.includes('响应失败，请稍后重试')?'network':
+    /响应失败|返回失败|请求失败|请求超时|Failed to fetch/i.test(text)?'network':
     !ids.size&&text.includes('暂无数据')&&text.includes('重新加载')&&
       [...document.querySelectorAll('[role="alert"] button')].some(btn=>
         btn.getClientRects().length&&btn.innerText.trim()==='重新加载')?'reload':
     text.includes('暂无数据')&&text.includes('Thinking')?'loading':''
   return {items:[...ids].map(([id,phase])=>({id,phase,...metadata.get(id)})),hint}
 }
-async function readTaskList(t){
+async function readTaskList(t,timeout=1600){
   if(!t.embedded||!new URL(t.url).pathname.startsWith('/workflow/'))return null
   let timer
   try{
     const [page]=await Promise.race([
       chrome.scripting.executeScript({target:{tabId:t.tabId,frameIds:[0]},func:readTaskCards,args:[t.url]}),
-      new Promise(resolve=>{timer=setTimeout(()=>resolve([]),1600)})
+      new Promise(resolve=>{timer=setTimeout(()=>resolve([]),timeout)})
     ])
     return page?.documentId&&Array.isArray(page.result?.items)?{doc:page.documentId,items:page.result.items,hint:page.result.hint}:null
   }catch{return null}
