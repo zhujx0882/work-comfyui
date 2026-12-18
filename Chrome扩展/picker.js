@@ -24,6 +24,27 @@ function make(parent,tag,cls,text=''){
   return node
 }
 
+// Only fold pages with a known identity. A title is never an identity.
+export function pageGroups(items,key){
+  const groups=new Map()
+  for(const item of items){
+    const id=key(item)||item
+    if(!groups.has(id))groups.set(id,[])
+    groups.get(id).push(item)
+  }
+  return [...groups.values()]
+}
+export function pageToggle(parent,change){
+  const toggle=make(parent,'button','pageToggle')
+  toggle.type='button'
+  toggle.onclick=()=>change(toggle.getAttribute('aria-expanded')!=='true')
+  return (open,count,filtered=false)=>{
+    toggle.hidden=count<2
+    toggle.setAttribute('aria-expanded',String(open))
+    toggle.textContent=open?'收起其他页面':(filtered?'匹配 ':'已打开 ')+count+' 页'
+  }
+}
+
 // The original select remains the single source of truth for value and change.
 // Display long titles, file paths and tab IDs without the OS menu's width limit.
 export function fullPicker(select,{title,describe,search}){
@@ -60,11 +81,9 @@ export function fullPicker(select,{title,describe,search}){
   }
   function render(){
     list.replaceChildren()
-    for(const opt of select.options){
-      if(!opt.value)continue
-      const item=describe(opt)
-      if(ownsSearch&&!matches(item.search||item.name,search.value))continue
-      const choice=make(list,'button','pickerChoice')
+    const options=[...select.options].filter(o=>o.value).map(opt=>({opt,item:describe(opt)}))
+    function add(opt,parent){
+      const choice=make(parent,'button','pickerChoice')
       choice.type='button'
       label(choice,opt)
       choice.setAttribute('aria-pressed',String(opt.selected))
@@ -74,6 +93,21 @@ export function fullPicker(select,{title,describe,search}){
         select.dispatchEvent(new Event('change',{bubbles:true}))
         close()
       }
+    }
+    for(const group of pageGroups(options,o=>o.item.group)){
+      const hits=group.filter(({item})=>!ownsSearch||matches(item.search||item.name,search.value))
+      if(!hits.length)continue
+      const first=hits.find(o=>o.opt.selected)||hits[0]
+      add(first.opt,list)
+      if(hits.length===1)continue
+      const update=pageToggle(list,open=>{
+        others.hidden=!open
+        update(open,hits.length,hits.length!==group.length)
+      })
+      const others=make(list,'div','otherPages')
+      others.hidden=true
+      update(false,hits.length,hits.length!==group.length)
+      for(const hit of hits)if(hit!==first)add(hit.opt,others)
     }
     if(!list.children.length)make(list,'p','pickerNone','没有匹配项，试试更短的关键词。')
     list.scrollTop=0
@@ -95,7 +129,7 @@ export function fullPicker(select,{title,describe,search}){
     if(e.key==='Escape'&&root.open){e.preventDefault();close();return}
     if(!['ArrowDown','ArrowUp'].includes(e.key))return
     if(!root.open){root.open=true;return}
-    const choices=[...list.querySelectorAll('button:enabled')]
+    const choices=[...list.querySelectorAll('button:enabled')].filter(b=>!b.closest('[hidden]'))
     if(!choices.length)return
     e.preventDefault()
     const index=choices.indexOf(e.target)

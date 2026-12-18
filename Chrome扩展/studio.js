@@ -174,7 +174,7 @@ async function refresh(){
   const result=await scan()
   live=result.live
   const unique=new Set(live.map(handoffKey)).size
-  $('connect').textContent=live.length?'已连接 '+unique+' 个工作流'+(live.length>unique?' · '+(live.length-unique)+' 个重复页':''):'打开 RunningHub 编辑器后点刷新'
+  $('connect').textContent=live.length?'已连接 '+unique+' 个工作流'+(live.length>unique?' · '+live.length+' 个标签页':''):'打开 RunningHub 编辑器后点刷新'
   $('pages').replaceChildren()
   for(const t of [...live,...result.unread]){
     const article=el('article',$('pages'))
@@ -314,8 +314,8 @@ async function routes(initial){
       const choice=s.choices[Number(option.value)]
       const info=pageInfo(choice.t)
       const extra=choice.t.snap.capabilities.workflows&&displayName(choice.t.snap.name)
-      const badges=[choice.t.active?'当前':'',choice.duplicate?'重复页':'',choice.why.length?'待检查':'']
-      return {...info,detail:[info.detail,...badges,extra&&!info.name.includes(extra)?extra:''].filter(Boolean).join(' · ')}
+      const badges=[choice.t.active?'当前':'',choice.why.length?'待检查':'']
+      return {...info,group:choice.key,detail:[info.detail,...badges,extra&&!info.name.includes(extra)?extra:''].filter(Boolean).join(' · ')}
     }})
     if(s.index>=0&&(initial||previous?.index===-1))applyDefaults()
   }

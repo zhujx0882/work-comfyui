@@ -1,4 +1,4 @@
-import {displayName,pageInfo,matches,fullPicker} from './picker.js'
+import {displayName,pageInfo,matches,fullPicker,pageGroups,pageToggle} from './picker.js'
 import {connection,saveConnection,clearConnection} from './connection.js'
 import {probe,dispatch,execute,reread,checkPage,handoffKey,pendingNotice,withHandoff,readTaskList,expectedGraph,decode} from './bridge.js'
 import {protect,locked as lockChain} from './recovery.js'
@@ -60,25 +60,59 @@ function reset(){
   $('params').replaceChildren()
   $('status').textContent='请勾选目标页面，再读取画布。'
 }
-let canvasFilter='canvas'
+let canvasFilter='canvas',canvasGroups=[]
+function groupCanvases(activeId){
+  const first=tabs.find(t=>t.id===activeId)
+  const ordered=first?[first,...tabs.filter(t=>t!==first)]:tabs
+  canvasGroups=pageGroups(ordered,handoffKey).map(pages=>{
+    const group={pages,open:false}
+    if(pages.length===1)$('tabs').append(pages[0].row)
+    else{
+      group.root=el('div','',$('tabs'),'canvasGroup')
+      group.update=pageToggle(group.root,open=>{
+        group.open=open
+        syncCanvasList()
+      })
+      for(const t of pages)group.root.append(t.row)
+    }
+    return group
+  })
+}
+function showGroup(group,query){
+  const {pages,root}=group
+  const pickedOnly=canvasFilter==='picked'
+  const hits=pages.filter(t=>(pickedOnly?t.box.checked:canvasFilter==='all'||t.isCanvas)&&matches(t.search,query))
+  if(!root){
+    pages[0].row.hidden=!hits.length
+    return
+  }
+  root.hidden=!hits.length
+  if(hits.length){
+    // Keep rows stable while expanded. Collapsing never transfers a checkbox.
+    const lead=(group.open&&hits.includes(group.lead)&&group.lead)||
+      hits.find(t=>t.box.checked&&!t.current.hidden)||hits.find(t=>t.box.checked)||
+      hits.find(t=>!t.current.hidden)||hits.find(t=>!t.discarded)||hits[0]
+    if(lead!==group.lead)root.prepend(lead.row)
+    group.lead=lead
+    group.update(group.open,pickedOnly?0:hits.length,hits.length!==pages.length)
+    root.classList.toggle('expanded',!pickedOnly&&group.open&&hits.length>1)
+  }
+  for(const t of pages)t.row.hidden=!hits.includes(t)||(!pickedOnly&&!group.open&&t!==group.lead)
+}
+
 function syncCanvasList(){
   const picked=tabs.filter(t=>t.box.checked)
   const query=$('canvasSearch').value
-  const editors=tabs.filter(t=>t.isCanvas)
-  const filters={canvas:'画布 '+editors.length,picked:'已选 '+picked.length,all:'全部 '+tabs.length}
+  const editors=canvasGroups.filter(g=>g.pages[0].isCanvas)
+  const filters={canvas:'画布 '+editors.length,picked:'已选 '+picked.length,all:'全部 '+canvasGroups.length}
   for(const button of $('canvasFilter').children){
     const key=button.dataset.filter
     button.textContent=filters[key]
     button.setAttribute('aria-pressed',String(key===canvasFilter))
   }
-  let visible=0,hiddenPicked=0
-  for(const t of tabs){
-    const show=canvasFilter==='picked'?t.box.checked:canvasFilter==='all'||t.isCanvas
-    t.row.hidden=!show||!matches(t.search,query)
-    if(!t.row.hidden)visible++
-    else if(t.box.checked)hiddenPicked++
-  }
-  $('canvasEmpty').hidden=!!visible
+  for(const group of canvasGroups)showGroup(group,query)
+  const hiddenPicked=picked.filter(t=>t.row.hidden).length
+  $('canvasEmpty').hidden=tabs.some(t=>!t.row.hidden)
   $('canvasEmpty').textContent=canvasFilter==='picked'&&!picked.length?'还没选画布，点「画布」返回列表。':'没有匹配的页面，试试其他关键词或点「全部」。'
   $('canvasPicked').textContent=picked.length?'已选 '+picked.length:''
   $('canvasSummary').textContent=picked.map(t=>t.name+' · 标签 '+String(t.id).slice(-5)).join('\n')||'还未选择画布'
@@ -100,6 +134,7 @@ $('canvasFold').onclick=()=>{
 }
 function markActive(id){
   for(const t of tabs)t.current.hidden=t.id!==id
+  syncCanvasList()
 }
 chrome.tabs.onActivated?.addListener(async()=>{
   const [current]=await chrome.tabs.query({active:true,currentWindow:true})
@@ -126,12 +161,10 @@ async function refresh(){
   const [current]=await chrome.tabs.query({active:true,currentWindow:true})
   tabs=opened.filter(t=>t.url)
   $('tabs').replaceChildren()
-  const counts=new Map()
   for(const t of tabs){
     const info=pageInfo(t)
     Object.assign(t,info)
     t.isCanvas=new URL(t.url).pathname.startsWith('/workflow/')
-    if(info.flow)counts.set(handoffKey(t),(counts.get(handoffKey(t))||0)+1)
   }
   canvasFilter=tabs.some(t=>t.isCanvas)?'canvas':'all'
   $('canvasSearch').value=''
@@ -156,7 +189,6 @@ async function refresh(){
     t.current=el('span','当前',bar,'canvasTag active')
     if(t.discarded)el('span','休眠',bar,'canvasTag')
     if(!t.isCanvas)el('span',type==='页'?'普通页':type,bar,'canvasTag')
-    else if(counts.get(handoffKey(t))>1)el('span','重复页',bar,'canvasTag')
     button(bar,'查看',async()=>{
       await chrome.windows.update(t.windowId,{focused:true})
       await chrome.tabs.update(t.id,{active:true})
@@ -176,10 +208,8 @@ async function refresh(){
       })
     }
   }
+  groupCanvases(current?.id)
   markActive(current?.id)
-  const active=tabs.find(t=>t.id===current?.id)
-  if(active)$('tabs').prepend(active.row)
-  syncCanvasList()
   $('tabs').scrollTop=0
   $('canvasTools').hidden=!tabs.length
   $('read').hidden=!tabs.length

@@ -24,7 +24,16 @@ details.fullPicker,#tasks details.fullPicker{margin:6px 0;padding:0;background:w
 #canvasFilter button:hover{background:#edf6f2}
 #tabs{max-height:clamp(196px,43dvh,490px);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;margin:7px 0 11px}
 .canvasRow{border-radius:11px;border:1px solid #dce7e1;margin-bottom:7px;padding:10px;min-width:0}
-.canvasRow:last-child{margin-bottom:0}
+.canvasRow:last-child,.canvasGroup:last-child{margin-bottom:0}
+.canvasGroup{margin-bottom:7px}
+.canvasGroup>.canvasRow:first-child:has(+.pageToggle:not([hidden])){margin-bottom:0;border-radius:11px 11px 0 0}
+.canvasGroup.expanded>.canvasRow:not(:first-child){margin:6px 0 6px 10px;border-left:3px solid #99cbb9}
+button.pageToggle{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;margin:0;padding:6px 9px;font-size:12px;font-weight:600;line-height:1.45;color:#10684f;background:#eff7f3;border:1px solid #caddd5;border-top:0;border-radius:0 0 11px 11px}
+button.pageToggle:hover{background:#def1e8}
+button.pageToggle:after{content:'';width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+button.pageToggle[aria-expanded=true]:after{transform:translateY(1px) rotate(225deg)}
+.fullPicker button.pageToggle{border:none;border-radius:0}
+.fullPicker .otherPages{margin-left:9px;border-left:3px solid #99cbb9}
 .canvasRow:has(:checked){background:#f0faf5;border-color:#65aa94}
 .canvasRow:hover{border-color:#7cb6a4}
 .canvasRow label{display:flex;cursor:pointer;gap:9px;align-items:flex-start;line-height:1.45;min-width:0}
