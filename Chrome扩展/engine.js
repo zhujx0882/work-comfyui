@@ -1,10 +1,10 @@
-import {verifyBill,matchBill} from './billing.js'
+import {verifyBill,matchBill,completedBill} from './billing.js'
 import {pageInfo} from './picker.js'
 import {probe,dispatch,execute,reread,handoffKey,expectedGraph,withHandoff,readTaskList} from './bridge.js'
 import {videoFile} from './clip.js'
 import {validate} from './plan.js'
 import {checkOriginal,videoPlan,transferOriginal,waitForTask} from './chain.js'
-import {pending,watch,ledgerKey,archive,baseline,recentCard,unchangedQueue,returnToPreview,retryLimit,usedRetries} from './recovery.js'
+import {pending,watch,ledgerKey,archive,baseline,recentCard,findCards,unchangedQueue,returnToPreview,retryLimit,usedRetries} from './recovery.js'
 import {pngDigest,parseMedia} from './media.js'
 export const fail=message=>{throw Error(message)}
 export const field=(n,name)=>n?.fields.find(f=>f.name===name)
@@ -205,6 +205,29 @@ export const encode=file=>new Promise((resolve,reject)=>{
   reader.onerror=()=>reject(Error('文件读取失败。'))
   reader.readAsDataURL(file)
 })
+// Confirm an accepted video even if its last progress event never advances.
+// Require the exact watched document, ticket, same-workflow download card and
+// successful bill. Missing evidence can only delay the read, never retry.
+export async function confirmFinishedVideo(t,record,state,check,status){
+  const workflow=t.url.match(/^https:\/\/www\.runninghub\.cn\/workflow\/(\d{15,24})\/?(?:[?#]|$)/)?.[1]
+  const id=record.task
+  if(!workflow||record.kind!=='video'||!record.shot||!t.embedded||record.tabId!==t.tabId||
+    handoffKey(t)!==record.to||record.watch?.doc!==t.doc||record.watch?.id!==record.id||
+    !record.watch.ticket||record.watch.ticket!==state.ticket||!state.confirmed||state.id!==id||
+    !/^\d{15,24}$/.test(id)||record.seen?.includes(id)||state.sending||state.stopping||state.failure||
+    !record.saveNode||!(state.active||state.waiting))return state
+  const downloadable=async()=> (await findCards(record)).some(c=>c.id===id&&c.phase.startsWith('结果可下载'))
+  if(!await downloadable())return state
+  check()
+  status('任务卡已有视频，正核实账单是否成功 · '+id+'，不会重新生成。')
+  if(!await completedBill(workflow,id,record.time,check))return state
+  check()
+  const current=await pending()
+  if(current?.id!==record.id||current.task!==id||current.watch?.ticket!==state.ticket||
+    !await downloadable())fail('视频完成证据已变化，请按任务号核对。')
+  check()
+  return dispatch(t,{task:'finishVideoWatch',ticket:state.ticket,id,node:record.saveNode})
+}
 export async function submit(item,meta,request,output,options){
   const {t,kind}=item
   const {check,status}=options
@@ -254,7 +277,7 @@ export async function submit(item,meta,request,output,options){
   await save()
   await watch(record,t,initial)
   let lastRead=0,card=null,observed=false,grace=0
-  let billAfter=record.time+45000
+  let billAfter=record.time+45000,finishAfter=record.time+30000
   const retry=new Error()
   let failedId
   const failed=[...(options.failedIds||[])]
@@ -360,6 +383,11 @@ export async function submit(item,meta,request,output,options){
       record.task=next.id
       record.phase='已收到任务编号'
       await save()
+    }
+    if(kind==='video'&&options.onVideo&&next.confirmed&&next.ticket===initial.ticket&&
+       (next.active||next.waiting)&&Date.now()>=finishAfter){
+      next=await confirmFinishedVideo(t,record,next,check,status)
+      finishAfter=Date.now()+15000
     }
     return next
   }

@@ -17,8 +17,8 @@ try{
     if(mode==='empty')await b.evaluate(()=>document.querySelector('.history-list').replaceChildren())
     if(mode==='late')await b.evaluate(()=>window.app.api.dispatchEvent(new CustomEvent('execution_start',{detail:{prompt_id:'9100000000000000011'}})))
     const time=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace('T',' ')
-    const extra=['terminal','paid','event'].includes(mode)?
-      '<tr><td>9100000000000000017</td><td>'+time+'</td><td><a href="/post/'+workflow+'">Video</a></td><td>'+(mode==='event'?'成功':'失败')+'</td><td>01:37</td><td>01:37</td><td>'+(mode==='paid'?'16.49':'0.00')+'</td><td>0</td></tr>':''
+    const extra=['terminal','paid','event','stuck','wrong'].includes(mode)?
+      '<tr><td>9100000000000000017</td><td>'+time+'</td><td><a href="/post/'+workflow+'">Video</a></td><td>'+(['event','stuck'].includes(mode)?'成功':'失败')+'</td><td>01:37</td><td>01:37</td><td>'+(mode==='paid'?'16.49':'0.00')+'</td><td>0</td></tr>':''
     const row='<tr><td>'+anchor+'</td><td>'+stamp+'</td><td><a href="/post/'+workflow+'">Video</a></td><td>'+(mode==='busy'?'运行中':'成功')+'</td></tr>'
     return r.fulfill({contentType:'text/html; charset=utf-8',body:'<input placeholder="日期范围" value="'+stamp.slice(0,10)+'"><input placeholder="日期范围" value="'+day+'"><input placeholder="输入任务 ID 或任务名称">全部状态 全部来源 请选择密钥 共 '+(extra?2:1)+' 条记录<table><thead><tr><th>任务ID</th><th>发起时间</th><th>任务名称</th><th>状态</th><th>时长</th><th>计费时长</th><th>积分</th><th>优惠后金额(￥)</th></tr></thead></table><table><tbody>'+extra+row+'</tbody></table>'})
   })
@@ -38,13 +38,18 @@ try{
           window.app.api.dispatchEvent(new CustomEvent('execution_success',{detail:{prompt_id}}))
           return null
         }
-        if(['terminal','paid'].includes(window.mode)){
+        if(['terminal','paid','stuck','wrong'].includes(window.mode)){
           const card=document.querySelector('.history-item').cloneNode(true)
           card.id='failure'
           card.querySelector('.history-create-time').textContent=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace('T',' ')
           card.querySelector('.history-id').textContent='taskid: '+prompt_id
           card.lastChild.textContent='任务失败'
           document.querySelector('.history-list').prepend(card)
+          if(['stuck','wrong'].includes(window.mode)){
+            card.lastChild.textContent='运行时长: 01:11 下载'
+            window.app.api.dispatchEvent(new CustomEvent('progress',{detail:{prompt_id,value:67,max:100}}))
+            return {prompt_id}
+          }
           window.app.api.dispatchEvent(new CustomEvent('execution_error',{detail:{prompt_id,message:'返回失败 secret-sample'}}))
           return {prompt_id}
         }
@@ -83,6 +88,7 @@ try{
     Date.now=()=>now()+offset
     const opts={check(){},status(s){
       messages.push(s)
+      if(s.includes('当前节点 67%'))offset+=mode==='wrong'&&offset?1300000:35000
       if(s.includes('等待对应任务卡或账单'))offset+=50000
       if(s.includes('秒后核对账单'))offset+=120001
     },onVideo(){},retryAnchor:anchor,retryCount:reserved,reserveRetry:(record,n)=>{
@@ -95,17 +101,27 @@ try{
     }catch(e){
       const rec=await pending()
       const state=await dispatch(t,{task:'status'})
-      if(state.waiting)await dispatch(t,{task:'release',ticket:state.ticket})
+      if(state.waiting||state.active)await dispatch(t,{task:'release',ticket:state.ticket})
       if(rec)await archive(rec,'仅清理模拟测试')
       return {reserved,error:e.message,messages}
     }finally{Date.now=now}
   },{anchor,mode})
-  for(const variant of ['terminal','paid','event','clear','busy','late','limit','recover','reconnect','resume','empty']){
+  for(const variant of ['stuck','wrong','terminal','paid','event','clear','busy','late','limit','recover','reconnect','resume','empty']){
+    if(process.env.STUCK_ONLY&&!['stuck','wrong'].includes(variant))continue
     mode=variant
     bills=0
     await b.evaluate(mode=>{document.getElementById('failure')?.remove();window.mode=mode;window.calls=0},mode)
     const result=await run()
     const waits=result.messages.map(s=>s.match(/(\d+) 秒后核对账单/)).filter(Boolean)
+    if(['stuck','wrong'].includes(mode)){
+      assert.equal(result.reserved,0)
+      assert.equal(await b.evaluate(()=>window.calls),1)
+      assert.equal(bills,1,JSON.stringify(result))
+      if(mode==='stuck')assert.equal(result.task,'9100000000000000017',JSON.stringify(result))
+      else assert.match(result.error,/等待超时/)
+      console.log('PASS • stale 67% progress with exact card and '+(mode==='stuck'?'successful bill continues':'failed bill stays blocked'))
+      continue
+    }
     if(mode==='event'){
       assert.equal(result.task,'9100000000000000017',JSON.stringify(result))
       assert.equal(result.reserved,0)
@@ -131,6 +147,25 @@ try{
     assert.equal(bills,({limit:4,recover:3,reconnect:2})[mode]||1)
     console.log('PASS • verified retry guard',mode)
   }
+  // Already-open bills are positive evidence only. Never use a stale absence.
+  mode='stuck'
+  const existing=await c.newPage()
+  await existing.goto(billUrl)
+  await p.bringToFront()
+  const reads=bills
+  const verified=await p.evaluate(async workflow=>{
+    const {completedBill}=await import('./billing.js')
+    const now=Date.now()
+    return [
+      await completedBill(workflow,'9100000000000000017',now,()=>{}),
+      await completedBill('1110000000000000009','9100000000000000017',now,()=>{}),
+      await completedBill(workflow,'9100000000000000017',now-600000,()=>{})
+    ]
+  },workflow)
+  assert.deepEqual(verified,[true,false,false])
+  assert.equal(bills-reads,2)
+  await existing.close()
+  console.log('PASS • existing successful bill accepted only for same workflow, exact ID and start window')
   for(const reply of [{error:'余额不足'},{message:'返回失败，参数无效'},{taskId:9110000000000000001},{prompt_id:'old',data:{taskId:anchor}}]){
     await b.evaluate(reply=>{window.app.queuePrompt=async()=>reply},reply)
     const ambiguous=await p.evaluate(async()=>{

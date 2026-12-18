@@ -695,6 +695,14 @@ export async function canvas(request = {}, offline = null) {
         }
       }
       if(request.task==='status')return job.status()
+      if(request.task==='finishVideoWatch'){
+        // Settle only this extension's local watcher, never send a ComfyUI event.
+        if(!job.video||!job.confirmed||job.id!==request.id||job.ticket!==request.ticket||
+          job.sending||job.stopping||job.failure||job.saveNode!==request.node||
+          job.terminal&&job.phase!=='执行完成')throw Error('视频任务或回执已变化，未更改跟踪。')
+        if(!job.terminal)Object.assign(job,{waiting:false,active:false,terminal:true,phase:'执行完成',time:Date.now()})
+        return job.status()
+      }
       if(request.task==='match'){job.match(request.id,request.ticket);return job.status()}
       if(request.task==='release'){
         if(request.ifNoEvidence){

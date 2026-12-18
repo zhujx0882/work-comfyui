@@ -4,7 +4,7 @@ import {workflowMenu} from './workspace.js'
 import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
 import {titles,presets,prepare,draft,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
-import {field,originalFor,noPending,scan,fail,checkFree,changesFor,inspectRoute,preflight,writePlan,imageStage,videoStage} from './engine.js'
+import {field,originalFor,confirmFinishedVideo,noPending,scan,fail,checkFree,changesFor,inspectRoute,preflight,writePlan,imageStage,videoStage} from './engine.js'
 import {locked,archive,findCards,pending,persistReceipt,returnToPreview,forceRelease,resumeWatch,retryLimit,usedRetries} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
 import {defaultModel,supportsImages,ask} from './plan.js'
@@ -837,6 +837,8 @@ async function displayPending(){
         state=await dispatch(t,{task:'match',ticket:w.ticket,id})
       }
       if(state.ticket!==w.ticket||!state.confirmed||!state.id||task&&task!==state.id)fail('未取得一致的回执。请核对平台记录。')
+      if(record.kind==='video'&&record.shot&&record.task===state.id&&(state.waiting||state.active))
+        state=await confirmFinishedVideo(t,record,state,()=>{},say)
       const complete=!state.waiting&&!state.active&&state.phase==='执行完成'
       const done=await persistReceipt(record,{id:state.id,complete,failed:!!state.failure})
       if(!done)fail('回执与本次记录不一致，请先核对平台任务。')

@@ -1,4 +1,5 @@
-// Only inspect the visible first page in a newly opened, unfiltered bill tab.
+// Only a newly opened, unfiltered first page may prove absence. A known
+// completed ID can also be corroborated by a visible matching receipt.
 // No API credentials, prompts, prices or unrelated task numbers leave the page.
 export function billSnapshot(workflow,anchor,since,failed=[],expected=null){
   if(location.href!=='https://www.runninghub.cn/call-api/bill-task'||document.readyState!=='complete')return null
@@ -9,6 +10,21 @@ export function billSnapshot(workflow,anchor,since,failed=[],expected=null){
     /响应失败|返回失败|请求失败|加载失败|网络异常|重新加载|请求超时|暂无数据/.test(text)||
     [...document.querySelectorAll('[aria-busy=true],.ant-spin-spinning,[role=alert]')].some(visible)||
     !['全部状态','全部来源','请选择密钥','任务ID','发起时间','任务名称'].every(s=>text.includes(s)))return null
+  if(expected?.completed){
+    if(anchor!==expected.id)return {busy:true}
+    const rows=[...document.querySelectorAll('table tbody tr')].filter(row=>visible(row)&&
+      row.cells[0]?.innerText.trim()===anchor)
+    if(rows.length!==1)return rows.length?{busy:true}:null
+    const [,stamp,title,state]=rows[0].cells
+    const links=[...title?.querySelectorAll('a')||[]].filter(visible)
+    const time=stamp?.innerText.trim()||''
+    const started=Date.parse(time.replace(' ','T')+'+08:00')
+    if(!/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(time)||!Number.isFinite(started)||
+       started<since-60000||started>Math.min(since+120000,Date.now()+60000)||
+       links.length!==1||links[0].href.split(/[?#]/)[0]!==location.origin+'/post/'+workflow||
+       state?.innerText.trim()!=='成功')return {busy:true}
+    return {clear:true}
+  }
   const inputs=[...document.querySelectorAll('input')].filter(visible)
   const query=inputs.filter(el=>el.placeholder==='输入任务 ID 或任务名称')
   const dates=inputs.filter(el=>el.placeholder==='日期范围').map(el=>el.value)
@@ -81,6 +97,20 @@ export async function verifyBill(workflow,anchor,since,check,status,failed=[]){
 // This positive check is separate from authorization to submit again.
 export async function matchBill(workflow,anchor,since,check,failed,id,time){
   return await readNewBill(workflow,anchor,since,check,failed,{id,time},25000)===true
+}
+// A terminal check is positive evidence for exactly one known task. It
+// never authorizes generation or treats an absent row as a failed request.
+export async function completedBill(workflow,id,since,check){
+  const expected={id,completed:true}
+  for(const tab of await chrome.tabs.query({url:billUrl})){
+    if(tab.discarded||tab.status!=='complete')continue
+    check()
+    const [row]=await chrome.scripting.executeScript({target:{tabId:tab.id,frameIds:[0]},
+      func:billSnapshot,args:[workflow,id,since,[],expected]}).catch(()=>[])
+    if(row?.result?.clear)return true
+    if(row?.result?.busy)break
+  }
+  return await readNewBill(workflow,id,since,check,[],expected,30000)===true
 }
 async function readNewBill(workflow,anchor,since,check,failed,expected=null,timeout=90000){
   const tab=await chrome.tabs.create({url:billUrl,active:false})
