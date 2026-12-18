@@ -604,7 +604,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     if(await previewOnly(written,scope+' · '+project.quality+' · '+project.ratio+'\n'+preview.join('\n\n')))return
     await noPending()
     if(!await askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
-      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一新任务与本次唯一执行事件编号一致时自动接续。成片按任务号从任务卡或编辑器取回，网络异常时自动重试读取，不重复提交。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
+      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一新任务与本次唯一执行事件编号一致时自动接续。上传明确报网络错误时仅重传同一张素材。成片按任务号从任务卡或编辑器取回，网络异常时自动重试读取，不重复提交。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
     await written.verify()
     reading=new AbortController()
     running(true)
@@ -676,7 +676,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     }catch(e){
       const pending=project.shots.findIndex(unresolved)
       const reason=pending>=0?'第 '+(pending+1)+' 段需核对，请勿重复提交。':''
-      const message=(stop?'':'已停止后续步骤。')+reason+e.message
+      const message=(stop?'':'已停止后续步骤。')+reason+(stop&&e.name==='AbortError'?'已停止取回，已生成的片段可按任务号恢复。':e.message)
       project.error=reply(message)
       try{await save()}catch{throw Error(message+' 最新状态未能保存，请核对任务后再继续。')}
       throw Error(message)

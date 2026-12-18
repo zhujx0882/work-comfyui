@@ -275,6 +275,32 @@ export async function originalFor(t,done,image){
   await checkOriginal(file,image)
   return file
 }
+// Upload retries run only inside the long-video handoff, before submit().
+// An unknown timeout or a graph change must not enter this loop.
+async function uploadFrame(t,upload,options){
+  if(!options.onVideo)return dispatch(t,{upload})
+  for(let attempt=0;;attempt++){
+    options.check()
+    const result=await dispatch(t,{upload:{...upload,batch:true}})
+    if(!result.uploadFailed)return result
+    const seconds=[3,8,15][attempt]||30
+    options.status('参考图或尾帧上传网络异常，'+seconds+' 秒后再次交接同一张图。尚未提交视频。')
+    for(let i=0;i<seconds*4;i++){
+      options.check()
+      await new Promise(ok=>setTimeout(ok,250))
+    }
+    options.check()
+    await noPending()
+    const snap=await reread(t)
+    const current=field(snap.nodes.find(n=>n.id===upload.id),'image')?.value
+    if(current===upload.filename){
+      await fresh(t,{id:upload.id,name:upload.filename})
+      return {value:current}
+    }
+    await checkFree(t)
+    await checkSubmissionPage(t)
+  }
+}
 export async function videoStage(item,file,meta,options,imageTask){
   const {t}=item
   await noPending()
@@ -288,7 +314,7 @@ export async function videoStage(item,file,meta,options,imageTask){
       if(prior)fail('已存在手动交接，请先核对。')
       await transferOriginal({video:t,plan,digest,encoded,check:options.check,
         read:name=>fresh(t,name?{id:plan.load,name}:null),
-        upload:upload=>dispatch(t,{upload}),
+        upload:upload=>uploadFrame(t,upload,options),
         write:change=>execute(t,[change],false,null,expectedGraph(t))})
     })
     // Only retain the verified file digest and an explicitly linked task.

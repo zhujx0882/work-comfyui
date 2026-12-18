@@ -715,13 +715,27 @@ export async function canvas(request = {}, offline = null) {
       data.items.add(new File([bytes],filename,{type:mime}))
       const event=new DragEvent('drop',{dataTransfer:data,cancelable:true})
       // Only hand the file to this loader. A generic canvas drop may replace an entire workflow.
+      const batch=request.upload.batch===true
+      // A failure in onDragDrop is before any queue request. Only signal a
+      // retry after the loader has settled, with a verified unchanged field.
+      const network=/Upload failed: (?:Failed to fetch|NetworkError|network request failed)/i
+      const notices=()=>[...document.querySelectorAll('[role=alert],[role=status],[data-sonner-toast],.p-toast-message,li')].filter(x=>x.getClientRects().length&&network.test(x.innerText))
+      const oldNotices=batch?new Set(notices()):null
       let timer
       const expired='页面没有确认素材变更。请在网页核对上传状态，勿重复提交。'
       try{
-        const result=await Promise.race([ref.n.onDragDrop(event),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(expired)),45000)})])
-        if(result===false)throw Error('页面拒绝拖入素材。')
+        const result=await Promise.race([ref.n.onDragDrop(event),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(expired)),batch?120000:45000)})])
+        if(result===false&&!(batch&&notices().some(x=>!oldNotices.has(x))))throw Error('页面拒绝拖入素材。')
+      }catch(e){
+        if(batch&&ref.w.value===old&&/^(Failed to fetch|NetworkError when attempting to fetch resource\.?|Network request failed)$/i.test(e?.message))
+          return {ok:true,uploadFailed:true}
+        throw e
       }finally{clearTimeout(timer)}
-      for(let i=0;i<80 && ref.w.value===old;i++)await new Promise(r=>setTimeout(r,125))
+      for(let i=0;i<80 && ref.w.value===old;i++){
+        await new Promise(r=>setTimeout(r,125))
+        if(batch&&ref.w.value===old&&i%8===7&&notices().some(x=>!oldNotices.has(x)))
+          return {ok:true,uploadFailed:true}
+      }
       if(!graph._nodes.includes(ref.n)||!ref.n.widgets.includes(ref.w)||ref.w.value===old||!valueOK(ref.w.value)||!ref.w.value)throw Error(expired)
       return {ok:true,value:ref.w.value}
     }

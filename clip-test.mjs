@@ -69,6 +69,20 @@ try{
    const api=window.editor.app.api
    api.apiURL=x=>x
    document.body.insertAdjacentHTML('beforeend','<div class="workflow-title"><div class="title"><div class="show"><p>Video</p></div></div></div><div>任务列表</div><div class="history-list"></div>')
+   const loader=window.editor.app.graph._nodes.find(n=>n.type==='LoadImage')
+   const original=loader.onDragDrop
+   window.handoffs=[]
+   loader.onDragDrop=async e=>{
+     window.handoffs.push(e.dataTransfer.files[0].name)
+     if(window.handoffs.length===1)throw new TypeError('Failed to fetch')
+     if(window.handoffs.length===3){
+       const error=document.createElement('li')
+       error.textContent='Upload failed: Failed to fetch'
+       window.editor.document.body.append(error)
+       return true
+     }
+     return original(e)
+   }
    window.editor.app.queuePrompt=async()=>{
      const i=++window.calls,prompt_id='920000000000000000'+i
      const stamp=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace('T',' ')
@@ -92,6 +106,11 @@ try{
  assert.deepEqual(reads.map(x=>x.split('/').at(-1)),['1.mp4','2.mp4','2.mp4','4.mp4','5.mp4','6.mp4'])
  assert.deepEqual(views,['2.mp4','3.mp4','4.mp4'])
  assert.equal(await b.evaluate(()=>window.calls),6)
+ const names=await b.evaluate(()=>window.handoffs)
+ assert.equal(names[0],names[1])
+ assert.equal(names[2],names[3])
+ assert.ok(names[3]&&names[0]!==names[3])
+ console.log('PASS • thrown upload failure and fresh UI network notice retry only the same PNG before queueing')
  assert.equal(await a.evaluate(()=>window.calls),0)
  assert.deepEqual(errors,[])
  assert.equal((await worker.evaluate(async()=>(await chrome.storage.local.get('studioLog')).studioLog)).length,6)
