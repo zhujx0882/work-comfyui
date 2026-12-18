@@ -190,3 +190,94 @@ try{
   console.log('PASS • unavailable page recovered via matching ID after confirmation, no refresh or generation')
  }finally{await c.close()}
 }
+
+// Simulate two real-length IDs that would collide if coerced to JS numbers.
+// A checked tab may still be initializing when the user presses Send.
+{
+ const {a,b,c,p,id,errors}=await fixture()
+ try{
+  const flow='1000000000000000001',other='1000000000000000002'
+  assert.equal(Number(flow),Number(other))
+  const setPage=(tab,path)=>tab.evaluate(path=>{
+    history.replaceState({},'',path)
+    document.title='图像全能工作流'
+  },'/workflow/'+path)
+  await setPage(a,other)
+  await setPage(b,flow+'?source=workspace')
+  await b.evaluate(()=>{
+    window.savedApp=window.app
+    window.app={graph:{_nodes:[]}}
+    window.draft='未保存的画布草稿'
+  })
+  const open=async()=>{
+    await b.bringToFront()
+    await p.goto('chrome-extension://'+id+'/panel.html')
+    await p.waitForSelector('#tabs input:checked')
+    await p.fill('#instruction','把步数改为 28')
+  }
+  const picked=()=>p.locator('#tabs input:checked').getAttribute('aria-describedby')
+  const click=async selector=>{
+    await p.click(selector)
+    await p.waitForFunction(()=>!document.querySelector('main').inert,null,{timeout:7500})
+  }
+  const dialogs=[]
+  let accept=false
+  p.on('dialog',async d=>{
+    dialogs.push(d.message())
+    if(accept&&d.message().includes('改选并只读检查'))await d.accept()
+    else await d.dismiss()
+  })
+  await open()
+  const initial=await picked()
+  const steps=()=>a.evaluate(()=>window.app.graph._nodes.find(n=>n.id===3).widgets.find(w=>w.name==='steps').value)
+  assert.equal(await steps(),8)
+  assert.equal(await p.getAttribute('#ai','aria-pressed'),'true')
+  await click('#generate')
+  assert.match(await p.innerText('#status'),/画布没有节点/)
+  assert.match(await p.innerText('#notice'),/未发送指令/)
+  assert.equal(await picked(),initial)
+  assert.equal(dialogs.length,0)
+  console.log('PASS • same title and numerically colliding 19-digit workflow IDs cannot substitute for each other')
+
+  await setPage(a,flow+'/')
+  await open()
+  await click('#generate')
+  assert.equal(dialogs.length,1)
+  assert.match(dialogs[0],/改选并只读检查/)
+  assert.equal(await picked(),initial)
+  assert.match(await p.innerText('#notice'),/未发送指令/)
+  accept=true
+  await click('#generate')
+  assert.equal(dialogs.length,2)
+  assert.equal(await p.locator('#tabs input:checked').count(),1)
+  assert.notEqual(await picked(),initial)
+  assert.match(await p.innerText('#status'),/7 个节点/)
+  assert.equal(await steps(),8)
+  assert.match(await p.innerText('#notice'),/请先核对标签.*尚未发送指令/)
+  assert.equal(await p.isVisible('#preview'),false)
+  assert.equal(await p.isVisible('#settings'),false)
+  assert.equal(await p.inputValue('#instruction'),'把步数改为 28')
+  assert.equal(await b.evaluate(()=>window.draft),'未保存的画布草稿')
+  console.log('PASS • cancelling preserves the active tab, accepting during Send stops before model access and edits')
+
+  // The original page becomes readable on the second probe. It wins over
+  // an already usable duplicate, without a refresh or a second user click.
+  await open()
+  await b.evaluate(()=>{
+    const empty=window.app
+    window.probes=0
+    Object.defineProperty(window,'app',{configurable:true,get(){
+      return ++window.probes===1?empty:window.savedApp
+    }})
+  })
+  await click('#read')
+  assert.ok(await b.evaluate(()=>window.probes>=2))
+  assert.match(await p.innerText('#notice'),/成功读取 1 \/ 1/)
+  assert.equal(await picked(),initial)
+  assert.equal(dialogs.length,2)
+  assert.equal(await a.evaluate(()=>window.calls),0)
+  assert.equal(await b.evaluate(()=>window.calls),0)
+  assert.deepEqual(errors,[])
+  console.log('PASS • delayed graph ready on retry stays on the original page, no reload, queue or network')
+ }finally{await c.close()}
+}
