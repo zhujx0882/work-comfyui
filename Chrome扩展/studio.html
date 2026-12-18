@@ -41,6 +41,7 @@
 </details>
 <div id="modeBlock"><label>执行方式<select id="strategy"><option value="review">出图后让我选，再做视频</option><option value="auto">自动接力一次</option><option value="manual">只写入参数，不提交</option></select></label></div>
 <div id="budget" class="hint"></div>
+<button id="checkPrior" class="link" hidden>核对旧任务</button>
 </div>
 </section>
 <section class="card" id="queue" hidden>
@@ -86,6 +87,7 @@
 <p id="longBill"></p>
 <label id="longAutoLabel"><input id="longAuto" type="checkbox" checked> 收齐短片后自动拼接</label>
 <p id="longGuide"></p>
+<button id="longCheckPrior" class="link" hidden>核对旧任务</button>
 <button id="longResolve" hidden class="primary" aria-describedby="longGuide">核对本段</button>
 <button id="longStart" class="primary" aria-describedby="longGuide">预览并确认</button>
 <button id="longCompose" class="primary" hidden>合成成片</button>

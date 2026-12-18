@@ -3,6 +3,7 @@
 import {displayName} from './picker.js'
 import {probe,handoffKey} from './bridge.js'
 import {fresh,noPending} from './engine.js'
+import {pending as pendingReceipt} from './recovery.js'
 import {connection} from './connection.js'
 import {defaultModel,ask} from './plan.js'
 import {sensitive} from './conversations.js'
@@ -49,9 +50,9 @@ export function validateWritten(rows,data){
   })
 }
 
-function permission(model,profile,groups){
+function permission(model,profile,groups,held){
   const dialog=$('writerReview')
-  $('writerNote').textContent='将把下列提示词及写作助手的风格参考发送给 DeepSeek（'+model+'），共 '+groups.length+' 次请求，可能消耗 API 额度。仅发送文字，不传图，不运行写作画布。优化完成后另行确认生成。'
+  $('writerNote').textContent='将把下列提示词及写作助手的风格参考发送给 DeepSeek（'+model+'），共 '+groups.length+' 次请求，可能消耗 API 额度。仅发送文字，不传图，不运行写作画布。'+(held?'上一笔任务待核对，本次仅预览优化稿。':'优化完成后另行确认生成。')
   $('writerText').textContent=[profile.guide?'场景指导 · '+profile.guide:'',profile.style?'画布风格参考\n'+profile.style:'',...groups.flatMap(g=>g.rows.map(r=>
     '第 '+r.id+' 项'+(r.seconds?' · '+r.seconds+' 秒':'')+'\n'+[r.image&&'画面 · '+r.image,r.negative&&'负面 · '+r.negative,r.video&&'视频 · '+r.video].filter(Boolean).join('\n')))].filter(Boolean).join('\n\n')
   dialog.returnValue=''
@@ -69,7 +70,7 @@ export function writerStage(id,live,say){
     matches.length?'请核对同名标签与 H3 节点。未匹配前不会生成。':'预览时自动打开同名工作流。也可从「我的工作流」先打开。')}
   show()
   return async rows=>{
-    await noPending()
+    const held=!!await pendingReceipt()
     const {key,model=defaultModel}=await connection(true)
     if(!key)throw Error('写作助手需要 DeepSeek，请先在专业模式的连接设置中填写密钥。未提交生成。')
     if(!rows.length||sensitive(rows))throw Error('请核对提示词并移除敏感内容。')
@@ -80,7 +81,6 @@ export function writerStage(id,live,say){
       const pages=await tabs()
       if(pages.length!==1||pages[0].id!==t.tabId||pages[0].url!==t.url)throw Error('写作助手已切换或存在多个同名标签，请刷新。')
       await fresh(t)
-      await noPending()
     }
     await verify()
     const node=t.snap.nodes[0]
@@ -103,7 +103,7 @@ export function writerStage(id,live,say){
       g.output=cache.get(g.cacheKey)
     }
     const pending=groups.filter(g=>!g.output)
-    if(pending.length&&!await permission(model,profile,pending)){say('已取消优化，未写入或提交。');return null}
+    if(pending.length&&!await permission(model,profile,pending,held)){say('已取消优化，未写入或提交。');return null}
     for(const [i,g] of pending.entries()){
       await verify()
       const settings=await connection(true)
@@ -118,6 +118,11 @@ export function writerStage(id,live,say){
     }
     await verify()
     root.textContent='写作助手 · 已核对 '+rows.length+' 项 · '+model+' · '+(pending.length?'优化完成':'复用本次优化稿')
-    return {rows:groups.flatMap(g=>g.output),verify,model}
+    // A draft begun while blocked stays read-only even if another window
+    // resolves that receipt during optimization.
+    return {rows:groups.flatMap(g=>g.output),held,model,verify:async()=>{
+      await verify()
+      await noPending()
+    }}
   }
 }

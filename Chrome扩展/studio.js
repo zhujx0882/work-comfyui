@@ -4,7 +4,7 @@ import {workflowMenu} from './workspace.js'
 import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
 import {titles,presets,prepare,draft,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
-import {field,originalFor,noPending,scan,fail,checkFree,changesFor,preflight,writePlan,imageStage,videoStage} from './engine.js'
+import {field,originalFor,noPending,scan,fail,checkFree,changesFor,inspectRoute,preflight,writePlan,imageStage,videoStage} from './engine.js'
 import {locked,archive,findCards,pending,persistReceipt,returnToPreview,resumeWatch} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
 import {defaultModel,supportsImages,ask} from './plan.js'
@@ -26,7 +26,7 @@ function say(text,error=false){
   $('message').textContent=text
   $('message').className=error?'error':''
 }
-let busy=false
+let busy=false,receiptDirty=false,focusReceipt=false,priorReceipt
 function act(fn){
   return async e=>{
     if(busy)return
@@ -36,7 +36,12 @@ function act(fn){
     catch(error){say(error.name==='AbortError'?'已停止，未继续后面的操作。':error.message,true)}
     finally{
       busy=false
+      if(receiptDirty){
+        receiptDirty=false
+        displayPending().catch(e=>say(e.message,true))
+      }
       for(const id of ['composer','planActions','plan','shortcuts','workflows','alert','projects','shots','filePreview','longBody','longBack'])$(id).inert=false
+      if(focusReceipt){focusReceipt=false;goToReceipt()}
     }
   }
 }
@@ -45,11 +50,13 @@ function button(parent,text,fn,cls=''){
   btn.onclick=act(fn)
   return btn
 }
-function askUser(title,details,accept){
+function askUser(title,details,accept,cancel='取消'){
   const box=$('review')
   $('dialogTitle').textContent=title
   $('details').textContent=details
   $('approve').textContent=accept
+  box.querySelector('[value=cancel]').textContent=cancel
+  $('details').scrollTop=0
   box.returnValue=''
   return new Promise(done=>{box.onclose=()=>done(box.returnValue==='ok');box.showModal()})
 }
@@ -211,7 +218,29 @@ async function aiDraft(text,images=[],task='plan'){
   say('正在生成可编辑的草稿…')
   return validateCreative(await ask(key,model,JSON.stringify({task,text}),images,true))
 }
-const long=longEditor({act,el,button,page,say,askUser,aiDraft,home:()=>page('home'),displayReceipt:displayPending})
+function holdNote(){
+  return priorReceipt?fmt(priorReceipt.time)+' 的'+titles[priorReceipt.kind]+'任务待核对。可先优化并预览，暂不写入或生成。':''
+}
+function goToReceipt(){
+  const box=$('alert')
+  if(box.hidden)return
+  box.tabIndex=-1
+  box.focus({preventScroll:true})
+  box.scrollIntoView({block:'start'})
+}
+$('checkPrior').onclick=$('longCheckPrior').onclick=goToReceipt
+async function previewOnly(written,details){
+  const current=await pending()
+  if(!current&&!written.held)return false
+  await displayPending()
+  const reason=holdNote()||'旧任务状态已更新。请刷新画布，再次预览后确认。'
+  say('已完成提示词优化，未写入或提交生成。')
+  const jump=await askUser('优化稿 · 仅预览',reason+'\n\n'+details,current?'核对旧任务':'返回编辑',current?'返回编辑':'关闭')
+  if(jump&&current)focusReceipt=true
+  say('已保留优化稿。'+reason)
+  return true
+}
+const long=longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,previewOnly,home:()=>page('home'),displayReceipt:displayPending})
 async function openLong(text,values){
   chat=null
   long.setup(text,values,reference,imageTasks.get(reference),referenceTarget)
@@ -319,6 +348,7 @@ function routeTarget(s){
 }
 async function routes(initial){
   writePrompts=writerStage('writerStage',live,say)
+  const receipt=await pending()
   const prior=stages
   const {preferred={}}=await chrome.storage.local.get('preferred')
   stages=prepare(live,kind,preferred,kind==='both'||!!reference)
@@ -337,7 +367,7 @@ async function routes(initial){
           const adjustments=changes.filter(c=>['seconds','resolution','aspect_ratio','width','height'].includes(c.name))
           item.rank+=0.1*adjustments.length/variants.length
         }
-        await preflight(item,kind==='both'||!!reference)
+        await inspectRoute(item,kind==='both'||!!reference,receipt)
       }catch(error){item.why.push(error.message)}
     }
   }
@@ -399,6 +429,7 @@ async function routes(initial){
       if(!o.why.length&&o===suggested[i])note.textContent=o.kind==='image'?
         '推荐 · 正向提示词 #'+o.focus+' → 保存图片 #'+o.output+'。已通过单图检查。':
         '推荐 · H3 #'+o.focus+' → 保存视频 #'+o.output+'。'+note.textContent
+      if(o.deferred)note.textContent='待核对任务所在画布，仅检查了节点和参数。'
       if(!o.why.length&&o.key===preferred[s.kind])note.textContent+=' 上次成功使用此工作流。'
       if(o.duplicate||s.choices.length>1)note.textContent+=' 请核对所选标签页。'
       note.className=o.why.length?'error':''
@@ -438,11 +469,14 @@ function budget(){
   const chosen=stages.map(s=>s.choices[s.index])
   const incompatible=valid&&kind==='both'&&(chosen[0].key===chosen[1].key||new URL(chosen[0].t.url).origin!==new URL(chosen[1].t.url).origin)
   const longDuration=!sequence&&kind!=='image'&&+$('seconds').value>10
-  $('start').textContent=longDuration?'规划分段':'预览并确认'
+  const held=holdNote()
+  $('checkPrior').hidden=!held
+  $('start').textContent=longDuration?'规划分段':held?'优化并预览':'预览并确认'
   $('start').disabled=!longDuration&&(!valid||!!incompatible||sequenceStarted)
   if(longDuration){$('budget').textContent='将按每段最多 10 秒规划，暂不提交生成。';return}
   if(sequenceStarted){$('budget').textContent='本组已经启动。请核对作品与回执，避免重复生成。';return}
   if(incompatible){$('budget').textContent='请在同一站点打开两个不同的工作流，再刷新。';return}
+  if(valid&&held){$('budget').textContent=held;return}
   $('budget').textContent=!valid?'工作流尚未就绪，先解决上面的提示。':strategy==='manual'?'仅写入参数，不提交生成。':
     '本次最多 '+(kind==='both'&&strategy==='auto'?2*n:n)+' 次生成。'+(kind==='both'&&strategy==='review'?'选中成图后再单独确认视频。':'')+'积分以平台账单为准。'
 }
@@ -480,6 +514,11 @@ function videoDestination(record){
   if(record.kind==='image'&&record.to&&record.to!==record.from)return {key:record.to}
 }
 async function resumeImage(file,record){
+  // Retrieving a prior project's image must not replace the open long plan.
+  if(!$('long').hidden){
+    say('原图已保存到「我的作品」，当前长视频计划已保留。')
+    return
+  }
   chat=null
   setImage(file,'已恢复的原图',videoDestination(record))
   kind=selected='video'
@@ -591,12 +630,14 @@ async function executePlan(){
     return {...step,t:work[j].t}
   }))
   const count=automatic?2*n:n
-  const preview='写作助手已优化 · 请核对最终提示词\n'+batches.map((list,i)=>{
-    const row=written.rows[i]
+  const describeDraft=(row,i)=>{
     return [(sequence?'镜头 '+row.id+(automatic?' · '+inputs[i].seconds+' 秒':''):n>1?'第 '+row.id+' 项':''),
       row.image&&'画面 · '+row.image,row.negative&&'负面 · '+row.negative,row.video&&'视频 · '+row.video,
-      summarize(list,sequence?1:n,manual)].filter(Boolean).join('\n')
-  }).join('\n\n')
+    ].filter(Boolean).join('\n')
+  }
+  if(await previewOnly(written,written.rows.map(describeDraft).join('\n\n')))return
+  const preview='写作助手已优化 · 请核对最终提示词\n'+batches.map((list,i)=>
+    describeDraft(written.rows[i],i)+'\n'+summarize(list,sequence?1:n,manual)).join('\n\n')
   const transfer=!manual&&(automatic||kind==='video'&&reference)
   const extra=transfer?'\n允许把 PNG 原图上传到指定视频页并替换参考图。':kind==='video'&&!manual?'\n沿用视频画布中的参考图，请先核对缩略图。':''
   await noPending()
@@ -614,7 +655,7 @@ async function executePlan(){
     await locked(async()=>{
       await noPending()
       for(const item of work){
-        if(sequence)await preflight(item,item.kind==='video'&&automatic)
+        if(sequence||item.deferred)await preflight(item,item.kind==='video'&&!!transfer)
         else await checkFree(item.t)
       }
       for(let index=0;index<n;index++){
@@ -689,6 +730,10 @@ function sourceReceipt(parent,record){
   })
 }
 
+async function syncAfterRelease(record){
+  await long.syncReceipt(record)
+  if(!$('home').hidden&&!$('plan').hidden)await refresh()
+}
 let renderVersion=0
 async function displayPending(){
   const version=++renderVersion
@@ -696,6 +741,9 @@ async function displayPending(){
     pending(),chrome.storage.session.get(['studioEvidence','studioWatch'])
   ])
   if(version!==renderVersion)return
+  priorReceipt=record
+  if(!$('plan').hidden)budget()
+  long.refreshBudget()
   const box=$('alert')
   const typed=box.querySelector('input:not([type=file]):not([readonly])')
   if(record&&!record.task&&box.dataset.pending===record.id&&typed?.value)return
@@ -706,7 +754,7 @@ async function displayPending(){
   if(version!==renderVersion)return
   const evidence=studioEvidence?.id===record.id?studioEvidence:null
   const task=record.task||evidence?.status?.id
-  el('h2',box,shotLabel(record)+titles[record.kind]+' · '+(task||'回执待核对'))
+  el('h2',box,'待核对任务 · '+shotLabel(record)+titles[record.kind]+' · '+(task||'回执待核对'))
   el('p',box,fmt(record.time)+' · '+(evidence?.status?.complete?'平台已完成':record.phase)+'。先核对网页和费用，避免重复提交。')
   if(record.shot&&!task){
     const detail=record.eventCount?'原页有 '+record.eventCount+' 条执行事件，需按任务号核对。':
@@ -762,7 +810,7 @@ async function displayPending(){
         file=await originalFor(t,state,record.proof)
         await rememberImage(file,done,{})
       }else await archive(done,'视频完成')
-      await long.syncReceipt(record)
+      await syncAfterRelease(record)
       say('已从原页核实结果，未重复提交。')
     })
     await displayPending()
@@ -796,6 +844,7 @@ async function displayPending(){
         await rememberImage(file,{...record,task:number.value.trim()},{})
       })
       await displayPending()
+      if(!$('long').hidden)await long.syncReceipt(record)
       await resumeImage(file,record)
     })
   }
@@ -808,7 +857,7 @@ async function displayPending(){
         await returnToPreview(record,now)
       })
       await displayPending()
-      await long.syncReceipt(record)
+      await syncAfterRelease(record)
       say('已恢复第 '+record.shot.index+' 段预览，未重新提交。可从「我的作品」打开原项目。')
     })
   }
@@ -825,7 +874,7 @@ async function displayPending(){
       await archive({...record,task},'手动核对')
     })
     await displayPending()
-    await long.syncReceipt(record)
+    await syncAfterRelease(record)
     say('已结束本次跟踪，没有重试。未取得视频时，请核对后导入或重置该段。')
   },'link')
 }
@@ -1026,7 +1075,10 @@ $('render').onclick=act(async()=>{
 $('cancelRender').onclick=()=>editorController?.abort()
 $('start').onclick=act(runPlan)
 chrome.storage.onChanged.addListener((changes,area)=>{
-  if(!busy&&((area==='local'&&changes.studioPending)||(area==='session'&&changes.studioEvidence)))displayPending().catch(e=>say(e.message,true))
+  if((area==='local'&&changes.studioPending)||(area==='session'&&changes.studioEvidence)){
+    if(busy)receiptDirty=true
+    else displayPending().catch(e=>say(e.message,true))
+  }
 })
 async function restoreChat(item){
   reset()

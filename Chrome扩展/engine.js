@@ -104,6 +104,17 @@ async function checkSubmissionPage(t){
     fail(page.hint==='watermark'?'请先在原页处理水印提示。尚未提交。':'原页显示网络响应失败。请先恢复连接，尚未提交。')
   return page
 }
+// A receipt can keep the canvas busy. Never enter its review/write lock to
+// build a text preview. Execution always calls the strict checks separately.
+export async function inspectRoute(item,transfer,receipt){
+  if(receipt && item.key===(receipt.kind==='video'?receipt.to:receipt.from)){
+    await fresh(item.t)
+    item.deferred=true
+    item.rank+=10
+    return
+  }
+  await preflight(item,transfer)
+}
 export async function preflight(item,transfer){
   const {t,kind,focus}=item
   await checkFree(t)

@@ -1,8 +1,8 @@
 import {writerStage} from './writer.js'
 import {conversation,remember,reply,sensitive} from './conversations.js'
 import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
-import {changesFor,checkVideoPrompt,scan,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
-import {locked,archive} from './recovery.js'
+import {changesFor,checkVideoPrompt,scan,inspectRoute,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
+import {locked,archive,pending} from './recovery.js'
 import {download,saveLong,allItems,removeItem} from './library.js'
 import {sample,tailFrame,compose} from './film.js'
 import {fullPicker,pageInfo} from './picker.js'
@@ -59,7 +59,7 @@ function subtitles(shots){
   }).filter(Boolean).join('\n')
 }
 
-export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayReceipt}){
+export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,previewOnly,home,displayReceipt}){
   let writePrompts,project,targets={},paused=false,stop=false,editor,url='',refURL=''
   let stage='',holding=false,joined=0
   const active=()=>!$('longControls').hidden
@@ -273,6 +273,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     if(!work.length){budget();say(allDone()?'全部短片已就绪，可在本机合成。':$('longGuide').textContent);return}
     say('正在核对已打开的画布…')
     const {live}=await scan()
+    const receipt=await pending()
     writePrompts=writerStage('longWriter',live,say)
     const {preferred}=await chrome.storage.local.get('preferred')
     const stages=prepare(live,work.some(needsImage)?'both':'video',preferred,true)
@@ -282,7 +283,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
         if(c.why.length)continue
         try{
           for(const s of work)if(c.kind==='video'||needsImage(s))step(c,s)
-          await preflight(c,true)
+          await inspectRoute(c,true,receipt)
         }catch(e){c.why.push(e.message)}
       }
       if(dest){
@@ -306,7 +307,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       const choose=()=>{
         const item=select.value===''?null:stage.choices[+select.value]
         targets[key]=item
-        note.textContent=!item?(dest?'原定画布未连接，请核对后重新选择。':'请打开可用的'+label+'工作流并刷新。'):item.why.join(' ')||'画布读取检查通过'
+        note.textContent=!item?(dest?'原定画布未连接，请核对后重新选择。':'请打开可用的'+label+'工作流并刷新。'):item.why.join(' ')||(item.deferred?'待核对任务所在画布，仅检查了节点和参数。':'画布读取检查通过')
         note.className=!item||item.why.length?'error':''
         if(item&&!item.why.length)project.destinations[key]={key:item.key,tabId:item.t.tabId}
         budget()
@@ -323,6 +324,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
   $('longProbe').onclick=act(async()=>{
     const item=targets.video,s=project.shots.find(todo)
     if(!item||item.why.length||!s?.motion.trim())fail('请核对视频画布和待制作分段的运镜。')
+    await noPending()
     const written=await writePrompts([requestFor(s,false)])
     if(!written)return
     const change=step(item,s,written.rows[0]).changes.find(c=>c.name==='prompt')
@@ -346,9 +348,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     if(!work.length)return '没有待执行镜头。'
     if([project.pic,project.sec].some(x=>x!==''&&(!Number.isFinite(+x)||+x<0)))return '请检查估算单价。'
     const {image,video}=targets
-    if(!video||video.why.length)return '请检查图生视频画布。'
+    if(!video||video.why.length)return video?.why[0]||'请检查图生视频画布。'
     if(work.some(needsImage)){
-      if(!image||image.why.length)return '请检查文生图画布。'
+      if(!image||image.why.length)return image?.why[0]||'请检查文生图画布。'
       if(image.key===video.key||new URL(image.t.url).origin!==new URL(video.t.url).origin)return '请选同一站点的两个不同画布。'
     }
     for(const s of work){
@@ -367,20 +369,22 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     const message=waiting>=0?'第 '+(waiting+1)+' 段'+(missing?'缺少短片。先取回或导入，避免重复生成。':'的任务尚未核实，后续已暂停。请核对提交时间和账单。'):allDone()?'':issue(shots.filter(todo))
     const done=allDone(),busy=active()
     const scope=finished?'剩余 '+(shots.length-finished)+' 段':'全部 '+shots.length+' 段'
+    const held=holdNote()
     $('longReview').hidden=busy
-    $('longReviewTitle').textContent=done?'全部短片已就绪':message?'需要处理':'整片确认 · '+project.seconds+' 秒'
-    $('longProbe').hidden=busy||done||waiting>=0||!targets.video||!!targets.video.why.length
+    $('longReviewTitle').textContent=done?'全部短片已就绪':message?'需要处理':held?'整片预览 · '+project.seconds+' 秒':'整片确认 · '+project.seconds+' 秒'
+    $('longCheckPrior').hidden=busy||done||waiting>=0||!held
+    $('longProbe').hidden=!!held||busy||done||waiting>=0||!targets.video||!!targets.video.why.length
     $('longBill').hidden=done||waiting>=0
     $('longBill').textContent=cost(shots)
     $('longAutoLabel').hidden=done
     $('longGuide').className=message?'error':''
     $('longGuide').textContent=done?'本机合成不消耗生成积分。合成时请保持页面在前台。':
-      message||'预览不扣积分。弹窗中点「确认生成」才会提交。'
+      message||held||'预览不扣 RunningHub 积分。点「确认生成」才会提交。'
     $('longResolve').hidden=busy||waiting<0
     $('longResolve').textContent=waiting<0?'核对本段':(missing?'处理第 ':'核对第 ')+(waiting+1)+(missing?' 段短片':' 段回执')
     $('longStart').hidden=busy||done||waiting>=0
     $('longStart').disabled=busy||!!message||done
-    $('longStart').textContent='预览并确认'+scope
+    $('longStart').textContent=(held?'优化并预览':'预览并确认')+scope
     $('longCompose').hidden=$('longCompose').disabled=busy||!done
     $('longVoiceName').textContent=project.voice?.name||'未添加旁白，保留原声。'
     $('longMute').hidden=!project.voice
@@ -491,8 +495,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     await reconcile(item)
   }
   async function syncReceipt(record){
-    if(project?.id===record.project&&!$('long').hidden&&project.shots.some(s=>s.receipt===record.id))
-      await reconcile(project)
+    if(!project||$('long').hidden||$('longPlan').hidden)return
+    if(project.id===record.project&&project.shots.some(s=>s.receipt===record.id))await reconcile(project)
+    else await routes()
   }
   async function reconcile(item){
     const {studioLog=[]}=await chrome.storage.local.get('studioLog')
@@ -573,7 +578,6 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     const reason=issue(work)
     if(reason)fail(reason)
     const {video,image}=targets
-    await noPending()
     const written=await writePrompts(work.map(s=>requestFor(s,needsImage(s))))
     if(!written)return
     project.optimized=written.rows
@@ -588,6 +592,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     })
     const pageNames=[work.some(needsImage)&&image.t.label,video.t.label].filter(Boolean)
     const scope=index!==undefined?'第 '+(index+1)+' 段':(work.length===project.shots.length?'全部 ':'剩余 ')+work.length+' 段'
+    if(await previewOnly(written,scope+' · '+project.quality+' · '+project.ratio+'\n'+preview.join('\n\n')))return
+    await noPending()
     if(!await askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
       '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。遇到异常停止，不重试。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
     await written.verify()
@@ -675,7 +681,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       await refresh()
     },'link')
   }
-  return {setup,list,syncReceipt,saveDraft,flush:()=>writing,open:async item=>{
+  function refreshBudget(){
+    if(project&&!$('long').hidden&&!$('longPlan').hidden)budget()
+  }
+  return {setup,list,syncReceipt,saveDraft,refreshBudget,flush:()=>writing,open:async item=>{
     if(item.type==='long')return open(item)
     setup(item.goal,item,item.ref,item.refTask,item.destinations.video,item)
   }}
