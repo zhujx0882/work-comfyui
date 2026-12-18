@@ -154,7 +154,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     $('longMode').value=/混合/.test(idea)?'mixed':/智能分镜|独立分镜/.test(idea)?'story':'continuous'
     $('longRatio').value=values.ratio||'16:9'
     $('longQuality').value=values.quality||'720P'
-    $('longSource').textContent=reference?'首镜已带入参考图。图片留在本机，确认生成后才交给视频画布。':'未带入图片，第一镜需要文生图画布。'
+    $('longSource').textContent=reference?'首镜已带入参考图。拆分后自动匹配视频画布，确认生成后才上传图片。':'未带入图片，第一镜需要文生图画布。'
     showReference();hint();say('先选总时长和拍摄方式，再拆分镜头。')
   }
   async function build(ai){

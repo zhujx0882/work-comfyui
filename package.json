@@ -1,6 +1,6 @@
 {
   "name": "runninghub-workflow-copilot",
-  "version": "0.20.2",
+  "version": "0.20.3",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,14 +12,14 @@
     "test:manual": "node manual-test.cjs",
     "test:long": "node long-test.mjs",
     "test:h3-prompt": "node h3-prompt-test.mjs",
-    "test:automatic": "node automatic-test.mjs",
+    "test:automatic": "node auto-reference-test.mjs && node automatic-test.mjs",
     "test:composer": "node composer-test.mjs",
     "test:picker": "node picker-test.mjs",
     "test:chrome": "node chrome-test.cjs",
     "test:graph": "node litegraph-test.cjs",
     "test:connection": "node connection-test.mjs",
     "test:studio": "node studio-test.mjs && node film-test.mjs",
-    "test:all": "node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node handoff-test.mjs && node chain-test.mjs && node picker-test.mjs && node composer-test.mjs && node automatic-test.mjs && node h3-prompt-test.mjs && node long-test.mjs && node chrome-test.cjs && node connection-test.mjs && node studio-test.mjs && node film-test.mjs && node manual-test.cjs"
+    "test:all": "node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node handoff-test.mjs && node chain-test.mjs && node picker-test.mjs && node composer-test.mjs && node auto-reference-test.mjs && node automatic-test.mjs && node h3-prompt-test.mjs && node long-test.mjs && node chrome-test.cjs && node connection-test.mjs && node studio-test.mjs && node film-test.mjs && node manual-test.cjs"
   },
   "devDependencies": {
     "@comfyorg/litegraph": "0.17.2",

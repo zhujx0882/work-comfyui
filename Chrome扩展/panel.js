@@ -306,7 +306,7 @@ const addToPrompt=files=>job(async()=>{
   const items=await addFiles(attachments,files)
   cancel()
   setFiles(items)
-  notice('已添加到本次指令。点击文件名检查内容，确认后再发送。')
+  notice(items.length===1&&items[0].url?'自动选画布会带上这张参考图。点击文件名可检查。':'已添加到本次指令。点击文件名检查内容，确认后再发送。')
 })()
 $('attach').onclick=()=>$('attachmentFiles').click()
 $('attachmentFiles').onchange=()=>{
@@ -649,9 +649,17 @@ $('autoCanvas').onclick=job(async()=>{
   const idea=$('instruction').value.trim()
   if(!idea)throw Error('输入创作需求，例如「做 2 个分镜，逐镜出图再生成视频。文案：…」。无需勾选画布。')
   if(secret(idea))throw Error('请先移除密钥或令牌。')
-  if(attachments.length||idea.length>5000)throw Error('自动选画布支持 5000 字内的文字。请在创作首页添加素材或精简需求。')
+  if(idea.length>5000)throw Error('自动选画布最多支持 5000 字，当前 '+idea.length+' 字。请精简需求。')
+  if(attachments.some(a=>!a.url))throw Error('自动选画布不能读取文档附件。请把需要的文案粘贴到指令框，再移除文档。')
+  if(attachments.length>1)throw Error('自动选画布一次使用一张参考图。请仅保留要用作首帧的图片。')
   if(plans.length)throw Error('请先处理或取消当前修改预览。')
-  sessionStorage.setItem('autoCanvas',JSON.stringify({idea,brain:ai?'ai':'local'}))
+  // Pass only the sanitized preview, never the original, filename or other context.
+  const picture=attachments[0]?.url
+  try{
+    sessionStorage.setItem('autoCanvas',JSON.stringify({idea,brain:ai?'ai':'local',picture}))
+  }catch{
+    throw Error('临时空间不足，草稿和附件已保留。请缩小图片后重试。')
+  }
   location.href='studio.html#auto'
 })
 $('route').onclick=job(async()=>{

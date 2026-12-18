@@ -140,6 +140,17 @@ function setImage(file,label,destination,task){
   $('filePreview').hidden=false
 }
 $('removeFile').onclick=clearFile
+async function picturePNG(file){
+  const img=await createImageBitmap(file)
+  const canvas=document.createElement('canvas')
+  try{
+    canvas.width=img.width;canvas.height=img.height
+    canvas.getContext('2d').drawImage(img,0,0)
+  }finally{img.close()}
+  const png=await new Promise(ok=>canvas.toBlob(ok,'image/png'))
+  if(!png)fail('转换图片失败。')
+  return png
+}
 async function chooseFile(file){
   if(!file)return
   clearFile()
@@ -158,13 +169,7 @@ async function chooseFile(file){
     const [item]=await addFiles([],[file])
     if(item.text)$('idea').value=item.text.slice(0,5000)
     else{
-      const img=await createImageBitmap(file)
-      const canvas=document.createElement('canvas')
-      canvas.width=img.width;canvas.height=img.height
-      canvas.getContext('2d').drawImage(img,0,0);img.close()
-      const png=await new Promise(ok=>canvas.toBlob(ok,'image/png'))
-      if(!png)fail('转换图片失败。')
-      setImage(png,'已在本机转换为 PNG')
+      setImage(await picturePNG(file),'已在本机转换为 PNG')
       if(!selected)selected='video'
     }
   }
@@ -920,12 +925,30 @@ async function initialize(){
   const start=location.hash==='#auto'&&raw
   if(start){
     history.replaceState(null,'','studio.html')
-    const {idea,brain}=JSON.parse(raw)
+    const {idea,brain,picture}=JSON.parse(raw)
     $('idea').value=idea
     $('brain').value=brain==='local'?'local':'ai'
+    if(picture!==undefined){
+      try{
+        const prefix='data:image/jpeg;base64,'
+        if(typeof picture!=='string'||!picture.startsWith(prefix))throw Error()
+        const bytes=Uint8Array.from(atob(picture.slice(prefix.length)),c=>c.charCodeAt(0))
+        const png=await picturePNG(new Blob([bytes],{type:'image/jpeg'}))
+        setImage(png,'专业模式参考图 · 已转为 PNG')
+        selected=storySpec(idea).output==='both'?'video':''
+        highlight()
+      }catch{
+        fail('参考图读取失败，已保留文字。请重新添加图片后再选画布。')
+      }
+    }
+    await act(async()=>{
+      await refresh()
+      await displayPending()
+      await createPlan()
+    })()
+    return
   }
   await refresh()
   await displayPending()
-  if(start)await act(createPlan)()
 }
 initialize().catch(e=>say(e.message,true))
