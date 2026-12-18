@@ -108,3 +108,8 @@ header>a[href="studio.html"]{color:var(--green);font-size:13px;white-space:nowra
   #composer #attach{padding:7px 5px}
   #composer #generate{font-size:12px}
 }
+#composer #autoCanvas{color:var(--green);white-space:nowrap;font-size:13px;padding:8px 6px}
+@media(max-width:360px){
+  #composer .sendBar{gap:4px}
+  #composer #attach,#composer #autoCanvas,#composer #generate{font-size:12px;padding:7px 3px}
+}

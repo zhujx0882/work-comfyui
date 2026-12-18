@@ -1,6 +1,6 @@
 import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
-import {titles,presets,prepare,draft,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
+import {titles,presets,prepare,draft,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,noPending,scan,fail,checkFree,changesFor,preflight,writePlan,imageStage,videoStage} from './engine.js'
 import {locked,archive,findCards,pending,persistReceipt} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
@@ -57,6 +57,7 @@ function openTab(id){
 const main=document.querySelector('main')
 const fmt=time=>new Date(time).toLocaleString()
 let live=[],kind='',selected='',reference=null,frames=[],shots=[],stages=[],last={},paused=false,stop=false
+let sequence=null,sequenceStarted=false
 let activeProject='',editorController,clips=[],voice,referenceTarget
 const urls=new Map()
 const imageTasks=new WeakMap()
@@ -81,6 +82,7 @@ function edit(){
 }
 function reset(){
   if(kind)last=form()
+  sequence=null
   $('queue').hidden=true;shots=[];drawShots()
   selected=kind='';$('idea').value='';activeProject=''
   clearFile();edit();highlight()
@@ -88,7 +90,7 @@ function reset(){
 }
 for(const b of document.querySelectorAll('.back'))b.onclick=()=>page('home')
 $('reset').onclick=reset
-$('edit').onclick=()=>{last=form();selected=kind;edit();highlight()}
+$('edit').onclick=()=>{last=form();selected=sequence?'':kind;sequence=null;edit();highlight()}
 for(const k of Object.keys(presets))$('style').add(new Option(k,k))
 const tools=[
   ['image','文生图','M3 4h18v16H3z M3 16l6-6 6 6 3-3 3 3 M16 8h.1'],
@@ -200,13 +202,17 @@ async function aiDraft(text,images=[],task='plan'){
 async function createPlan(){
   const idea=$('idea').value.trim()
   if(secret(idea))fail('请先移除密钥或令牌。')
-  const d=draft(idea,selected,last,reference?'image':frames.length?'video':'')
+  const spec=storySpec(idea)
+  const mode=selected||(!frames.length&&spec.explicit&&!/模仿|复刻|拆解视频|视频.*提取分镜/.test(spec.request)?'story':'')
+  const d=draft(spec.copy?spec.request:idea,mode,last,reference?'image':frames.length?'video':'')
+  if(spec.copy&&!spec.explicit&&d.kind!=='imitate')d.scene=spec.copy
   if(!d.kind)fail('请选择文生图、图生视频或一键成片，或说明想要图片还是视频。')
   if(d.kind==='imitate'&&!frames.length)fail('请先添加要分析的本机视频。')
   if(d.kind==='story'||d.kind==='imitate'||d.seconds>10){
     kind=d.kind==='imitate'?'imitate':'story'
     if(d.seconds>120)fail('请分段规划，每个项目最多 120 秒。')
-    return board(d)
+    if(reference)fail('分镜会逐镜重新出图。请先移除参考图，或选择图生视频。')
+    return board(d,spec)
   }
   if(d.count>6)fail('单批最多 6 项，请拆分任务。')
   kind=d.kind
@@ -224,18 +230,37 @@ async function createPlan(){
     if(!ai)return
     for(const k of ['scene','motion','negative'])if(ai[k])d[k]=ai[k]
   }
+  shots=[]
   await present(d)
 }
 $('go').onclick=act(createPlan)
 $('idea').onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter')$('go').click()}
-async function present(d){
-  if(!live.length)await refresh()
+async function present(d,batch=null){
+  $('plan').hidden=true
+  await refresh()
+  sequence=batch
+  sequenceStarted=false
+  const summary=$('sequence')
+  summary.hidden=!batch
+  summary.replaceChildren()
+  if(batch){
+    const video=kind==='both'
+    const seconds=batch.reduce((n,s)=>n+s.seconds,0)
+    el('h3',summary,batch.length+' 镜 · '+(video?'逐镜出图 → 视频 · 共 '+seconds+' 秒':'逐镜出图'))
+    const list=el('details',summary)
+    el('summary',list,'核对分镜脚本')
+    batch.forEach((shot,i)=>el('p',list,(i+1)+' · '+shot.scene+(video?' / '+shot.motion+' · '+shot.seconds+' 秒':'')))
+    el('p',summary,'最多 '+batch.length*(video?2:1)+' 次生成。'+(video?'每镜使用自己的原图，输出独立短片。可在分镜页剪辑。':'每镜生成一张，原图存入本机作品库。'))
+  }
+  for(const id of ['countLabel','variantsLabel','modeBlock'])$(id).hidden=!!batch
   $('plan').hidden=false;$('guide').hidden=true;$('shortcuts').hidden=true
-  $('imagePrompt').hidden=$('styleLabel').hidden=kind==='video'
-  $('videoPrompt').hidden=$('qualityLabel').hidden=$('duration').hidden=kind==='image'
+  $('styleLabel').hidden=kind==='video'
+  $('imagePrompt').hidden=!!batch||kind==='video'
+  $('qualityLabel').hidden=kind==='image'
+  $('videoPrompt').hidden=$('duration').hidden=!!batch||kind==='image'
   $('strategy').options[1].disabled=kind!=='both'
   $('strategy').options[0].textContent=kind==='both'?'出图后让我选，再做视频':'确认后生成'
-  $('strategy').value='review'
+  $('strategy').value=batch&&kind==='both'?'auto':'review'
   $('queue').hidden=true
   fill({scene:'',motion:'',quality:'',ratio:'',style:'自然',seconds:'',count:1,negative:'',variants:'',continuity:'',...d})
   page('home')
@@ -249,16 +274,43 @@ function routeTarget(s){
 async function routes(initial){
   const prior=stages
   const {preferred={}}=await chrome.storage.local.get('preferred')
-  stages=prepare(live,kind,preferred)
+  stages=prepare(live,kind,preferred,kind==='both'||!!reference)
+  // Probe candidates without writing. A busy or incompatible page must
+  // not outrank a compatible pair just because it was used last time.
+  const params=form()
+  const variants=sequence?sequence.map(shot=>({...params,...shot})):[params]
+  for(const stage of stages){
+    for(const item of stage.choices){
+      if(item.why.length)continue
+      try{
+        // Check every shot against this canvas before choosing it.
+        for(const values of variants){
+          const input=kind==='both'&&item.kind==='video'?{...values,count:1}:values
+          const {changes}=actions(item,input,0)
+          const adjustments=changes.filter(c=>['seconds','resolution','aspect_ratio','width','height'].includes(c.name))
+          item.rank+=0.1*adjustments.length/variants.length
+        }
+        await preflight(item,kind==='both'||!!reference)
+      }catch(error){item.why.push(error.message)}
+    }
+  }
+  const suggested=bestRoute(stages)
   $('steps').replaceChildren()
-  if(shots.length)button($('steps'),'返回分镜',()=>{drawShots();page('board')},'link')
+  if(shots.length)button($('steps'),sequence?'编辑分镜':'返回分镜',()=>{
+    $('plan').hidden=true;$('guide').hidden=false;$('shortcuts').hidden=false
+    $('queue').hidden=true;sequence=null
+    drawShots();page('board')
+  },'link')
   for(const [i,s] of stages.entries()){
     const card=el('article',$('steps'))
     const head=el('h3',card)
     el('b',head,String(i+1));el('span',head,titles[s.kind])
     const previous=prior.find(step=>step.kind===s.kind)
-    s.destination=initial?(s.kind==='video'?referenceTarget:null):routeTarget(previous)
-    s.index=routeIndex(s.choices,s.destination)
+    const previousChoice=previous?.choices[previous.index]
+    s.destination=initial?(s.kind==='video'?referenceTarget:null):
+      previousChoice?.why.length&&!previous.destination?null:routeTarget(previous)
+    const candidate=suggested[i]||s.choices.find(o=>!o.why.length)
+    s.index=!s.destination&&candidate?s.choices.indexOf(candidate):routeIndex(s.choices,s.destination)
     let warning
     if(s.destination&&s.index<0){
       warning=el('div',card)
@@ -297,6 +349,9 @@ async function routes(initial){
       if(s.kind==='video'&&reference)referenceTarget=routeTarget(s)
       note.textContent=o.why.join(' ')||(s.kind==='video'&&kind==='both'?'自动接收上一步原图，将替换当前参考图。':
         s.kind==='video'&&reference?'已准备本机参考图，跳过文生图。':o.hints[0]||'已找到可用页面。')
+      if(!o.why.length&&o===suggested[i])note.textContent=o.kind==='image'?
+        '推荐 · 正向提示词 #'+o.focus+' → 保存图片 #'+o.output+'。已通过单图检查。':
+        '推荐 · H3 #'+o.focus+' → 保存视频 #'+o.output+'。'+note.textContent
       if(!o.why.length&&o.key===preferred[s.kind])note.textContent+=' 上次成功使用此工作流。'
       if(o.duplicate||s.choices.length>1)note.textContent+=' 请核对所选标签页。'
       note.className=o.why.length?'error':''
@@ -305,11 +360,12 @@ async function routes(initial){
     function applyDefaults(){
       const defaults=defaultsFor(s.choices[s.index])
       const values=form()
-      for(const [k,v] of Object.entries(defaults))if(!values[k]&&v&&k!=='ratio')$(k).value=v
+      for(const [k,v] of Object.entries(defaults))if(!sequence&&!values[k]&&v&&k!=='ratio')$(k).value=v
     }
     select.onchange=()=>{
       const unresolved=s.index<0
       s.index=select.value===''?-1:Number(select.value)
+      s.destination=routeTarget(s)
       describe()
       if(unresolved&&s.index>=0)applyDefaults()
       budget()
@@ -330,11 +386,15 @@ async function routes(initial){
   budget()
 }
 function budget(){
-  const n=Number($('count').value),strategy=$('strategy').value
+  const n=sequence?.length||Number($('count').value),strategy=$('strategy').value
   const valid=stages.length&&stages.every(s=>s.choices[s.index]&&!s.choices[s.index].why.length)
-  $('start').disabled=!valid
+  const chosen=stages.map(s=>s.choices[s.index])
+  const incompatible=valid&&kind==='both'&&(chosen[0].key===chosen[1].key||new URL(chosen[0].t.url).origin!==new URL(chosen[1].t.url).origin)
+  $('start').disabled=!valid||!!incompatible||sequenceStarted
+  if(sequenceStarted){$('budget').textContent='本组已经启动。请核对作品与回执，避免重复生成。';return}
+  if(incompatible){$('budget').textContent='请在同一站点打开两个不同的工作流，再刷新。';return}
   $('budget').textContent=!valid?'工作流尚未就绪，先解决上面的提示。':strategy==='manual'?'仅写入参数，不提交生成。':
-    '本次最多 '+(kind==='both'&&strategy==='auto'?2:n)+' 次生成。'+(kind==='both'&&strategy==='review'?'选中成图后再单独确认视频。':'')+'积分以平台账单为准。'
+    '本次最多 '+(kind==='both'&&strategy==='auto'?2*n:n)+' 次生成。'+(kind==='both'&&strategy==='review'?'选中成图后再单独确认视频。':'')+'积分以平台账单为准。'
 }
 $('count').oninput=$('strategy').onchange=budget
 
@@ -400,12 +460,13 @@ function imageCard(container,item){
   })
 }
 async function runPlan(){
-  const base=form(),n=+base.count,manual=$('strategy').value==='manual'
+  const base=form(),n=sequence?.length||+base.count,manual=$('strategy').value==='manual'
   const automatic=kind==='both'&&$('strategy').value==='auto'
-  if(!Number.isInteger(n)||n<1||n>6||((automatic||manual)&&n!==1))fail('自动接力和仅写入均限一项，其他模式支持 1 至 6 项。')
+  if(sequence&&(sequenceStarted||!n||manual||kind==='both'&&!automatic))fail('请返回分镜，重新核对未完成的镜头。')
+  if(!sequence&&(!Number.isInteger(n)||n<1||n>6||((automatic||manual)&&n!==1)))fail('自动接力和仅写入均限一项，其他模式支持 1 至 6 项。')
   if(base.variants.split('\n').filter(x=>x.trim()).length>n)fail('变体数量超过本批数量，请检查。')
   if(secret(JSON.stringify(base)))fail('请先移除密钥。')
-  if(kind!=='video'&&!base.scene||kind!=='image'&&!base.motion)fail('请填写画面描述和需要的运镜。')
+  if(!sequence&&(kind!=='video'&&!base.scene||kind!=='image'&&!base.motion))fail('请填写画面描述和需要的运镜。')
   if(base.seconds&&(!Number.isInteger(+base.seconds)||+base.seconds<1||+base.seconds>10))fail('H3 单镜时长需要 1 至 10 秒。')
   const chosen=stages.map(s=>s.choices[s.index])
   if(chosen.some(c=>!c||c.why.length))fail('请先选择可用工作流。')
@@ -416,17 +477,19 @@ async function runPlan(){
   const work=kind==='both'&&!automatic&&!manual?[chosen[0]]:chosen
   // Each preview uses the previous variant's values, including a return to the original text.
   const simulated=structuredClone(work)
-  const batches=Array.from({length:n},(_,i)=>simulated.map((c,j)=>{
-    const step=actions(c,base,i)
+  const inputs=sequence?sequence.map(shot=>({...base,...shot})):Array(n).fill(base)
+  const batches=inputs.map((values,i)=>simulated.map((c,j)=>{
+    const step=actions(c,values,i)
     for(const change of step.changes)field(c.t.snap.nodes.find(x=>x.id===change.id),change.name).value=change.value
     return {...step,t:work[j].t}
   }))
-  const count=automatic?2:n
-  const preview=batches.map((list,i)=>(n>1?'第 '+(i+1)+' 项\n':'')+summarize(list,n,manual)).join('\n\n')
+  const count=automatic?2*n:n
+  const preview=batches.map((list,i)=>(sequence?'镜头 '+(i+1)+(automatic?' · '+inputs[i].seconds+' 秒':'')+'\n'+inputs[i].scene+(automatic?'\n'+inputs[i].motion:'')+'\n':n>1?'第 '+(i+1)+' 项\n':'')+summarize(list,sequence?1:n,manual)).join('\n\n')
   const transfer=!manual&&(automatic||kind==='video'&&reference)
   const extra=transfer?'\n允许把 PNG 原图上传到指定视频页并替换参考图。':kind==='video'&&!manual?'\n沿用视频画布中的参考图，请先核对缩略图。':''
   await noPending()
   if(!await askUser(manual?'核对参数':'确认最多 '+count+' 次生成',preview+extra,manual?'写入参数':'确认生成'))return
+  if(sequence){sequenceStarted=true;budget()}
   stop=paused=false
   $('queue').hidden=false;$('pause').hidden=$('stop').hidden=manual
   $('pause').textContent='暂停后续'
@@ -436,10 +499,14 @@ async function runPlan(){
   try{
     await locked(async()=>{
       await noPending()
-      for(const item of work)await checkFree(item.t)
+      for(const item of work){
+        if(sequence)await preflight(item,item.kind==='video'&&automatic)
+        else await checkFree(item.t)
+      }
       for(let index=0;index<n;index++){
         await nextStep()
         status('核对第 '+(index+1)+' 项')
+        if(sequence)el('h3',$('results'),'镜头 '+(index+1)+' / '+n)
         const batch=batches[index]
         await writePlan(batch,async()=>{
           if(!manual)for(const item of batch)await preflight(item,item.kind==='video'&&!!transfer)
@@ -451,11 +518,12 @@ async function runPlan(){
           if(item.kind==='image'){
             const result=await imageStage(item,meta,options)
             image=result.file
-            const entry=await rememberImage(image,result.record,base)
+            const entry=await rememberImage(image,result.record,inputs[index])
             imageCard($('results'),entry)
             status(automatic?'原图已核实。':'图片已保存到本机作品库。')
           }else{
             const record=await videoStage(item,image,meta,options,imageTasks.get(image))
+            if(sequence)el('p',$('results'),'视频完成 · '+record.task)
             status('视频执行完成 · '+record.task)
             button($('results'),'查看视频页',()=>openTab(item.t.tabId))
           }
@@ -465,7 +533,8 @@ async function runPlan(){
       const {preferred={}}=await chrome.storage.local.get('preferred')
       await chrome.storage.local.set({preferred:{...preferred,...preferences}})
     })
-    last=base
+    if(sequence)status('已完成 '+n+' 镜，生成 '+n+' 张图'+(automatic?'、'+n+' 段视频':'')+'。')
+    last=inputs.at(-1)
     if(!manual&&kind==='both'&&!automatic)status('请选择一张原图继续。尚未提交视频。')
   }catch(e){
     status('已停止后续步骤。'+e.message)
@@ -707,16 +776,36 @@ function drawShots(){
     button(row,'移除',()=>{shots.splice(i,1);drawShots()},'link')
   })
 }
-async function board(d={}){
+async function planShots(output,settings=form()){
+  if(!shots.length)fail('请先添加镜头。')
+  if(reference)fail('请先移除参考图，避免与分镜原图混用。')
+  const batch=structuredClone(shots)
+  for(const [i,s] of batch.entries()){
+    if(!s.scene.trim()||output==='both'&&(!s.motion.trim()||!Number.isInteger(s.seconds)||s.seconds<1||s.seconds>10))
+      fail('请检查镜头 '+(i+1)+' 的画面、运镜和时长（1 至 10 秒）。')
+  }
+  if(secret(JSON.stringify(batch)))fail('请先移除分镜中的密钥。')
+  if(output==='both'&&batch.reduce((n,s)=>n+s.seconds,0)>120)fail('每组最多 120 秒，请拆分任务。')
+  kind=output
+  referenceTarget=null
+  await present({...settings,...batch[0],count:1,variants:''},batch)
+}
+$('allImages').onclick=act(()=>planShots('image'))
+$('allClips').onclick=act(()=>planShots('both'))
+async function board(d={},spec=storySpec('')){
   const text=$('idea').value
   kind=frames.length?'imitate':'story'
+  const auto=!frames.length&&spec.output
+  const scene=spec.copy||d.scene||text||'填写画面描述'
+  const local=frames.length?[]:storyShots(spec,scene)
   if($('brain').value==='ai'&&(frames.length||text)){
     const result=await aiDraft(text,frames.map(f=>f.url),'story')
     if(!result)return
-    shots=result.shots.length?result.shots:shotList(result.scene,d.seconds||15)
+    shots=frames.length?(result.shots.length?result.shots:shotList(result.scene,d.seconds||15)):
+      storyShots(spec,result.scene||scene,result.shots)
   }else if(frames.length){
     shots=frames.map(f=>({scene:'参考 '+f.time+' 秒画面，填写场景和主体',motion:'保持构图，平稳运镜',seconds:5,caption:''}))
-  }else shots=shotList(d.scene||text||'填写画面描述',Number(d.seconds)||15)
+  }else shots=local
   $('frames').replaceChildren()
   for(const f of frames){
     const unit=el('div',$('frames'))
@@ -733,7 +822,9 @@ async function board(d={}){
       await present({motion:'保持主体一致，镜头平稳推进'})
     },'link')
   }
+  fill({continuity:'',variants:'',...d,count:1})
   drawShots();page('board')
+  if(auto)return planShots(auto)
   say(frames.length?'取样帧仅用于参考。核对运镜和脚本后逐镜制作。':'分镜可逐镜修改，保存项目后可再次打开。')
 }
 $('addShot').onclick=()=>{if(shots.length>=24)return say('最多 24 镜。',true);shots.push({scene:'',motion:'',seconds:5,caption:''});drawShots()}
@@ -791,4 +882,18 @@ $('start').onclick=act(runPlan)
 chrome.storage.onChanged.addListener((changes,area)=>{
   if(!busy&&((area==='local'&&changes.studioPending)||(area==='session'&&changes.studioEvidence)))displayPending().catch(e=>say(e.message,true))
 })
-refresh().then(displayPending).catch(e=>say(e.message,true))
+async function initialize(){
+  const raw=sessionStorage.getItem('autoCanvas')
+  sessionStorage.removeItem('autoCanvas')
+  const start=location.hash==='#auto'&&raw
+  if(start){
+    history.replaceState(null,'','studio.html')
+    const {idea,brain}=JSON.parse(raw)
+    $('idea').value=idea
+    $('brain').value=brain==='local'?'local':'ai'
+  }
+  await refresh()
+  await displayPending()
+  if(start)await act(createPlan)()
+}
+initialize().catch(e=>say(e.message,true))

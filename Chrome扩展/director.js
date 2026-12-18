@@ -1,5 +1,6 @@
 import {intentOf,routePlan} from './route.js'
 import {handoffKey} from './bridge.js'
+import {parseMedia} from './media.js'
 import {videoPlan} from './chain.js'
 import {field,named} from './engine.js'
 
@@ -21,7 +22,7 @@ export function draft(text,mode,previous={},fileType=''){
     negative:previous.negative||'',style:hint||previous.style||'自然',ratio:ratio||previous.ratio||'',
     quality:res?res+'P':previous.quality||'',seconds:duration||previous.seconds||'',count}
 }
-export function prepare(live,kind,preferred={}){
+export function prepare(live,kind,preferred={},transfer=kind==='both'){
   const route=routePlan(live,titles[kind])
   return route.stages.map(step=>{
     const choices=step.options.map(o=>{
@@ -30,10 +31,15 @@ export function prepare(live,kind,preferred={}){
       if(!t.snap.capabilities.run||!t.snap.capabilities.events||!t.snap.capabilities.prompt)why.push('缺少运行或反馈接口')
       if(step.kind==='image'&&(!named(t,'SaveImage').length||!named(t,'CLIPTextEncode').some(n=>n.id===o.focus)))
         why.push('需要标准单图输出。写作节点可在专业模式核对。')
+      let rank=o.rank
       if(step.kind==='video'){
-        try{videoPlan(t.snap.nodes)}catch(e){why.push(e.message)}
+        try{
+          const plan=videoPlan(t.snap.nodes)
+          // For a new PNG, favor an empty destination over overwriting a reference.
+          if(transfer)rank=parseMedia(plan.raw).images.length?1:0
+        }catch(e){why.push(e.message)}
       }
-      return {...o,t,key,kind:step.kind,why,rank:o.rank+(why.length?100:0)-(preferred[step.kind]===key?0.25:0)}
+      return {...o,t,key,kind:step.kind,why,rank:rank+(why.length?100:0)-(preferred[step.kind]===key?0.25:0)}
     }).sort((a,b)=>a.rank-b.rank||Number(b.t.active)-Number(a.t.active))
     const seen=new Set()
     for(const option of choices){
@@ -60,9 +66,10 @@ export function defaultsFor(item){
 export const secret=s=>/sk-[a-z0-9_-]{12,}|bearer\s+\S+|-----BEGIN .*PRIVATE KEY|(?:password|api[_ -]?key|access[_ -]?token)\s*[:=]/i.test(s)
 export function shotList(scene,seconds=15){
   const count=Math.min(24,Math.max(1,Math.ceil(seconds/5)))
-  const lines=scene.split(/[\n。]+/).filter(Boolean)
+  const lines=scene.split(/[\n。；]+/).map(x=>x.trim()).filter(Boolean)
+  const group=i=>lines.length<count?lines[i%lines.length]:lines.slice(Math.floor(i*lines.length/count),Math.floor((i+1)*lines.length/count)).join('。')
   return Array.from({length:count},(_,i)=>({
-    scene:(lines[i]||lines[0]||scene)+'，'+(i===0?'全景交代环境':i===count-1?'远景收束':'中近景突出细节'),
+    scene:(group(i)||scene)+'，'+(i===0?'全景交代环境':i===count-1?'远景收束':'中近景突出细节'),
     motion:['缓慢推进，保持主体位置','跟随主体平移','镜头缓慢拉远'][i%3],seconds:Math.min(5,seconds-i*5),caption:''}))
 }
 export function validateCreative(raw){
@@ -73,4 +80,57 @@ export function validateCreative(raw){
   const scene=clean(raw?.scene),motion=clean(raw?.motion),negative=clean(raw?.negative)
   if(!scene&&!motion&&!shots.length&&!clean(raw?.review))throw Error('没有取得有效的创作草稿。')
   return {scene,motion,negative,shots,review:clean(raw.review,500)}
+}
+
+// Only interpret directions before a marked script. Dialogue in the copy
+// must never add a video stage or change the requested budget.
+export function storySpec(text){
+  const parts=text.split(/(?:文案|脚本|旁白|原文)\s*[:：]/)
+  const request=parts.shift().trim()
+  const copy=parts.join('。').trim()
+  const digit=x=>'零一二三四五六七八九'.indexOf(x.replace('两','二'))
+  const s=request.replace(/\s+/g,'').replace(/[一二两三四五六七八九十]+(?=个?(?:分镜|镜|秒))/g,x=>{
+    const [tens,ones]=x.split('十')
+    return String(ones===undefined?digit(x):(tens?digit(tens):1)*10+digit(ones))
+  })
+  const count=s.match(/(\d+)个?(?:分镜|镜头|镜)/)
+  const per=s.match(/每(?:个)?(?:分镜|镜头|镜)(?:时长|约|为)?(\d+)秒/)
+  const total=sec(s.replace(per?.[0]||'',''))
+  const video=/视频|短片|动画|动起来|成片|宣传片|广告片/.test(s)&&!/视频封面|视频海报/.test(s)
+  const image=/出图|生图|画图|生成.*(?:图|照片)|配图|绘制/.test(s)
+  const excluded=/不要|不用|无需|不需要|别做|只做分镜|只要分镜|或者|还是|仅解释/.test(s)
+  const output=excluded?'':video?'both':image?'image':''
+  const explicit=!!count||!!per||/分镜|故事板/.test(s)||video&&(/文案|剧本|脚本|旁白/.test(s)||!!copy)&&!image&&!/这张图|参考图|上一张|图生视频/.test(s)
+  return {request,copy,output,explicit,count:count?Number(count[1]):null,per:per?Number(per[1]):null,total}
+}
+export function storyShots(spec,scene,generated=[]){
+  const {copy,count,per,total}=spec
+  const n=count??(total?Math.ceil(total/(per??5)):generated.length||3)
+  const duration=total||(per?n*per:0)
+  if(!Number.isInteger(n)||n<1||n>24||duration>120)throw Error('请拆分为每组 1 至 24 镜、总长不超过 120 秒。')
+  if(per!==null&&(per<1||per>10||total&&total!==n*per)||duration&&(duration<n||duration>10*n))
+    throw Error('镜头数量和时长不匹配。每镜可用 1 至 10 秒，请核对总时长。')
+  if(generated.length&&n!==generated.length&&(count!==null||total&&per!==null))
+    throw Error('规划返回了 '+generated.length+' 镜，要求为 '+n+' 镜。请重新规划或切换本地规划。')
+  const shots=generated.length?generated:shotList(copy||scene,n*5)
+  const size=shots.length
+  if(duration&&(duration<size||duration>10*size))throw Error('分镜数量与总时长不符，请调整需求。')
+  return shots.map((shot,i)=>({...shot,seconds:duration?Math.floor(duration/size)+Number(i<duration%size):shot.seconds}))
+}
+
+// A pair must work together. Score whole routes before binding tab IDs.
+export function bestRoute(stages){
+  const [first,second]=stages
+  const good=s=>s.choices.filter(o=>!o.why.length)
+  if(!first)return []
+  if(!second)return [good(first).sort((a,b)=>a.rank-b.rank)[0]]
+  let score=Infinity,best=[]
+  for(const a of good(first))for(const b of good(second)){
+    if(a.key===b.key||new URL(a.t.url).origin!==new URL(b.t.url).origin)continue
+    if(a.rank+b.rank<score){
+      best=[a,b]
+      score=a.rank+b.rank
+    }
+  }
+  return best
 }

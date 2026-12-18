@@ -4,6 +4,7 @@ import {probe,dispatch,execute,reread,checkPage,handoffKey,pendingNotice,withHan
 import {protect,locked as lockChain} from './recovery.js'
 import {pairFor,videoPlan,checkOriginal,waitForTask,transferOriginal} from './chain.js'
 import {addFiles,attachedData} from './attachments.js'
+import {secret} from './director.js'
 import {routePlan} from './route.js'
 import {canvas} from './canvas.js'
 import {localPlan,failureAdvice,validate,payload,ask,fieldsFor,defaultModel,builtins,listModels,supportsImages} from './plan.js'
@@ -644,6 +645,15 @@ function hideRoutes(){
   $('routeList').replaceChildren()
 }
 $('closeRoutes').onclick=hideRoutes
+$('autoCanvas').onclick=job(async()=>{
+  const idea=$('instruction').value.trim()
+  if(!idea)throw Error('输入创作需求，例如「做 2 个分镜，逐镜出图再生成视频。文案：…」。无需勾选画布。')
+  if(secret(idea))throw Error('请先移除密钥或令牌。')
+  if(attachments.length||idea.length>5000)throw Error('自动选画布支持 5000 字内的文字。请在创作首页添加素材或精简需求。')
+  if(plans.length)throw Error('请先处理或取消当前修改预览。')
+  sessionStorage.setItem('autoCanvas',JSON.stringify({idea,brain:ai?'ai':'local'}))
+  location.href='studio.html#auto'
+})
 $('route').onclick=job(async()=>{
   if(plans.length)throw Error('已有修改预览，请先应用或关闭。')
   const text=$('instruction').value

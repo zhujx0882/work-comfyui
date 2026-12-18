@@ -10,7 +10,7 @@
 <body>
 <header>
   <img src="icon48.png" alt="" width="34" height="34">
-  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.18.4</small></div>
+  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.19.0</small></div>
   <a id="expand" href="manual.html?full=1" target="_blank" rel="noopener" hidden>独立阅读 ↗</a>
   <button id="print" hidden>打印 / PDF</button>
   <button id="launch" hidden disabled>打开智驾侧栏</button>
@@ -26,7 +26,7 @@
 
 <section id="start" data-label="快速上手">
 <h1>第一次使用工作流智驾</h1>
-<p class="intro">首页与专业模式默认选中 DeepSeek，也可切换到本地。首页输入需求后点「生成计划」，确认发送前不会调用模型。</p>
+<p class="intro">首页与专业模式默认选中 DeepSeek，也可切换到本地。首页输入需求后点「自动选画布」，确认发送前不会调用模型。</p>
 <div class="flow"><b>打开侧栏</b><b>试用示例</b><b>预览修改</b><b>应用或撤销</b></div>
 <h2>从图标开始</h2>
 <p>首页「手册」打开独立阅读页。「专业模式」保留节点、连线、设置和旧指令。下文的读取、预览、运行按钮均在专业模式，点「创作首页」可返回。</p>
@@ -147,7 +147,8 @@
 
 <section id="combine" data-label="分镜与组合">
 <h1>串联工作流，保持镜头一致</h1>
-<p class="intro">当前 H3 工作流请用两页交接。组合副本仅供检查连线，需先验证服务端是否支持直接传图。</p>
+<p class="intro">在同一窗口打开单图与 H3 视频页，无需勾选。输入「做 2 个分镜，每镜 5 秒，出图再生成视频。文案：红舟穿过晨雾。霞光染红湖面。」点「自动选画布」。</p>
+<p>核对推荐页面和脚本，点「编辑分镜」调整顺序。确认后最多提交 4 次，每镜用自己的 PNG 做一段视频。回执异常时停止。下载短片后可在「分镜与剪辑」合并。</p>
 <h2>分开运行 · 先选图再生成视频</h2>
 <ol>
 <li>在图像副本生成图片并下载原件。记下提示词、种子、模型、画幅和任务编号。用有意义的镜头号命名文件，如 S01、S02。</li>
