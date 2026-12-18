@@ -1,7 +1,7 @@
 import {verifyBill,matchBill,completedBill} from './billing.js'
 import {pageInfo} from './picker.js'
 import {probe,dispatch,execute,reread,handoffKey,expectedGraph,withHandoff,readTaskList} from './bridge.js'
-import {videoFile} from './clip.js'
+import {videoFile,delay,imageFromCard,resultPage} from './clip.js'
 import {validate} from './plan.js'
 import {checkOriginal,videoPlan,transferOriginal,waitForTask} from './chain.js'
 import {pending,watch,ledgerKey,archive,baseline,recentCard,findCards,unchangedQueue,returnToPreview,retryLimit,usedRetries} from './recovery.js'
@@ -22,7 +22,7 @@ export async function scan(){
         page.active=t.active
         page.title=t.title
         live.push(page)
-      }catch(e){unread.push({label:t.label,id:t.id,message:e.message})}
+      }catch(e){unread.push({label:t.label,id:t.id,key:handoffKey(t),message:e.message})}
     }))
   }
   return {live:live.sort((a,b)=>Number(b.active)-Number(a.active)||a.tabId-b.tabId),unread}
@@ -137,12 +137,24 @@ export async function checkVideoPrompt(item,change){
   await fresh(t)
 }
 const review=(t,args)=>dispatch(t,{task:'review',expected:expectedGraph(t),...args})
-async function checkSubmissionPage(t){
-  if(navigator.onLine===false)fail('当前设备已离线，未提交生成。')
-  const page=await readTaskList(t)
-  if(['network','reload','loading','watermark'].includes(page?.hint))
-    fail(page.hint==='loading'?'原页任务列表仍在加载，尚未提交。':page.hint==='watermark'?'请先在原页处理水印提示。尚未提交。':'原页显示网络响应失败。请先恢复连接，尚未提交。')
-  return page
+async function checkSubmissionPage(t,options){
+  for(let attempt=0;;attempt++){
+    options?.check?.()
+    const offline=navigator.onLine===false
+    const page=offline?null:await readTaskList(t)
+    if(page?.hint==='watermark')fail('请先在原页处理水印提示。尚未提交。')
+    if(!offline&&!['network','reload','loading'].includes(page?.hint))return page
+    const reason=offline?'当前设备已离线':page?.hint==='loading'?'原页任务列表仍在加载':'原页显示网络响应失败'
+    // Only wait for a transient read inside an approved long-film run.
+    // A reload would change document identity and must be handled separately.
+    if(!options?.signal||page?.hint==='reload')fail(reason+'。请先恢复连接，尚未提交。')
+    const seconds=[2,5,10,20][attempt]||30
+    options.status(reason+'，'+seconds+' 秒后重新检查，不会重复提交。')
+    await delay(seconds*1000,options.signal)
+    options.check()
+    await noPending()
+    await checkFree(t)
+  }
 }
 // A receipt can keep the canvas busy. Never enter its review/write lock to
 // build a text preview. Execution always calls the strict checks separately.
@@ -155,10 +167,10 @@ export async function inspectRoute(item,transfer,receipt){
   }
   await preflight(item,transfer,item.plannedSeconds)
 }
-export async function preflight(item,transfer,plannedSeconds){
+export async function preflight(item,transfer,plannedSeconds,options){
   const {t,kind,focus}=item
   await checkFree(t)
-  await checkSubmissionPage(t)
+  await checkSubmissionPage(t,options)
   if(kind==='image'){
     const {image,positive}=await review(t,{identify:true,chain:true,referenceBoard:!!item.referenceBoard})
     if(!image||positive!==focus)fail('正面提示词与计划不一致，未提交。')
@@ -233,7 +245,7 @@ export async function submit(item,meta,request,output,options){
   const {check,status}=options
   await noPending()
   const seen=await baseline(t)
-  const page=await checkSubmissionPage(t)
+  const page=await checkSubmissionPage(t,options)
   for(const card of page?.items||[])if(!seen.includes(card.id))seen.push(card.id)
   await fresh(t)
   check()
@@ -442,13 +454,13 @@ export async function prepareBoard(item,file,options){
   if(!widget?.drop||named(t,'LoadImage').length!==1)fail('分镜画布需要唯一的可上传图片节点。')
   const filename=await pngDigest(file)+'.png'
   await noPending()
-  await preflight(item)
+  await preflight(item,false,undefined,options)
   options.check()
   if(widget.value!==filename){
     options.status('上传分镜参考图并核对文件')
     const encoded=await encode(file)
     options.check()
-    const response=await dispatch(t,{upload:{id:load.id,name:'image',old:widget.value,filename,mime:'image/png',encoded}})
+    const response=await uploadFrame(t,{id:load.id,name:'image',old:widget.value,filename,mime:'image/png',encoded},options)
     if(response.value!==filename)fail('分镜参考图上传文件名不一致，未提交。')
     t.snap=await fresh(t,{id:load.id,name:filename})
   }
@@ -457,29 +469,64 @@ export async function prepareBoard(item,file,options){
 }
 export async function imageStage(item,meta,options){
   const {t}=item
-  const {image,positive}=await preflight(item)
+  const {image,positive}=await preflight(item,false,undefined,options)
   const text=value(t.snap.nodes.find(n=>n.id===positive),'text')
   const {record,done}=await submit(item,meta,{...(item.referenceBoard?{referenceBoard:true,boardName:item.boardName}:{}),single:{id:positive,hash:image.hash,text},chain:{save:image.save,proof:image.proof}},
     {width:image.width,height:image.height,save:image.save,proof:image.proof},options)
   options.check()
-  return {record,file:await originalFor(t,done,image)}
+  return {record,file:await originalFor(t,done,image,options)}
 }
-export async function originalFor(t,done,image){
-  const {encoded}=await dispatch(t,{task:'original',ticket:done.ticket,id:done.id,node:image.save})
-  const file=new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'})
-  await checkOriginal(file,image)
-  return file
+export async function originalFor(t,done,image,{signal,status=()=>{},check=()=>{}}={}){
+  if(!done.confirmed||!done.ticket||!done.id||done.phase!=='执行完成')fail('缺少图片完成回执。')
+  let backup
+  try{
+    for(let attempt=0;;attempt++){
+      check()
+      // After a timeout, check a ready task card before spending another
+      // 30 seconds on the same editor. Only the first read can start here
+      // without a preceding transient failure.
+      let file
+      if(attempt){
+        if(backup)await backup.reveal().catch(()=>{})
+        file=await imageFromCard(t,done,signal,status)
+        check()
+      }
+      if(!file){
+        const result=await dispatch(t,{task:'original',ticket:done.ticket,id:done.id,node:image.save,retryPNG:true})
+        check()
+        if(result.encoded)file=new Blob([Uint8Array.from(atob(result.encoded),c=>c.charCodeAt(0))],{type:'image/png'})
+        else if(!result.retryPNG)fail('原图返回异常，请按原任务号核对。')
+        else if(!attempt){
+          status('已确认图片任务 '+done.id+'，正在按编号检查任务卡原图。')
+          file=await imageFromCard(t,done,signal,status)
+        }else if(signal&&attempt===1){
+          check()
+          backup=await resultPage(t).catch(()=>null)
+          if(backup)status('已在后台打开同工作流任务列表，只取回原图，不提交生成。')
+        }
+      }
+      if(file){
+        await checkOriginal(file,image)
+        check()
+        return file
+      }
+      if(!signal&&attempt>=1)fail('任务 '+done.id+' 已完成，原图暂不可读。请保留原页，点「读取原页回执与结果」，勿重新生成。')
+      const seconds=[2,5,10,20][attempt]||30
+      status('图片已生成 · '+done.id+'。'+seconds+' 秒后第 '+(attempt+1)+' 次取回重试，不会重新生成。')
+      await delay(seconds*1000,signal)
+    }
+  }finally{await backup?.close().catch(()=>{})}
 }
 // Upload retries run only inside the long-video handoff, before submit().
 // An unknown timeout or a graph change must not enter this loop.
 async function uploadFrame(t,upload,options){
-  if(!options.onVideo)return dispatch(t,{upload})
+  if(!options.onVideo&&!options.signal)return dispatch(t,{upload})
   for(let attempt=0;;attempt++){
     options.check()
     const result=await dispatch(t,{upload:{...upload,batch:true}})
     if(!result.uploadFailed)return result
     const seconds=[3,8,15][attempt]||30
-    options.status('参考图或尾帧上传网络异常，'+seconds+' 秒后再次交接同一张图。尚未提交视频。')
+    options.status('图片上传网络异常，'+seconds+' 秒后再次交接同一张图。尚未提交生成。')
     for(let i=0;i<seconds*4;i++){
       options.check()
       await new Promise(ok=>setTimeout(ok,250))
@@ -493,13 +540,13 @@ async function uploadFrame(t,upload,options){
       return {value:current}
     }
     await checkFree(t)
-    await checkSubmissionPage(t)
+    await checkSubmissionPage(t,options)
   }
 }
 export async function videoStage(item,file,meta,options,imageTask){
   const {t}=item
   await noPending()
-  const {plan}=await preflight(item,!!file)
+  const {plan}=await preflight(item,!!file,undefined,options)
   let sourcePNG
   if(file){
     options.status('核对参考图并交给视频页')
@@ -517,7 +564,7 @@ export async function videoStage(item,file,meta,options,imageTask){
     sourcePNG={digest}
     if(typeof imageTask==='string'&&/^[\w.:-]{1,180}$/.test(imageTask))sourcePNG.task=imageTask
   }
-  const {guard}=await preflight(item,false)
+  const {guard}=await preflight(item,false,undefined,options)
   const {record,done}=await submit(item,{...meta,sourcePNG},guard,null,options)
   await archive(record,'视频完成')
   if(options.onVideo)await options.onVideo(record,()=>videoFile(t,done,plan.save,{...options,continuous:true}))

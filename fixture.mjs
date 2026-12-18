@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {crc32} from 'node:zlib'
 const ext=resolve(process.env.EXTENSION_PATH||'Chrome扩展')
-export async function fixture({syncImage=false,writer=false,hosted=false,boardGraph=null,withStandard=false}={}){
+export async function fixture({syncImage=false,writer=false,hosted=false,boardGraph=null,withStandard=false,originalRoute}={}){
  const c=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking']})
 try{
  const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker',{timeout:12000})
@@ -52,7 +52,9 @@ try{
       ctx.fillStyle='#347858';ctx.fillRect(0,0,width,height)
       return image.toDataURL().split(',')[1]
     },[width,height]),'base64'):original
-    return route.fulfill({contentType:'image/png',body:png(source,graph)})
+    const body=png(source,graph)
+    if(originalRoute)return originalRoute(route,page,body)
+    return route.fulfill({contentType:'image/png',body})
    }
   }
   errors.push(url.pathname)
@@ -174,6 +176,13 @@ try{
     })
   }
  }
- return {a,b,c,p,id,worker,writerTab,standard,output,png,errors,requests:()=>requests}
+ const copyImage=async path=>{
+   const page=await c.newPage()
+   await page.goto(a.url())
+   await page.evaluate(path=>{history.replaceState({},'',path);document.title='图像全能工作流'},path)
+   await page.evaluate(setupImage,simple)
+   return page
+ }
+ return {a,b,c,p,id,worker,writerTab,standard,output,png,errors,copyImage,requests:()=>requests}
  }catch(e){await c.close();throw e}
 }

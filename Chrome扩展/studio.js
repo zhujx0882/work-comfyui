@@ -3,7 +3,7 @@ import {writerStage} from './writer.js'
 import {workflowMenu} from './workspace.js'
 import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
-import {titles,presets,prepare,draft,referenceStory,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
+import {titles,presets,prepare,draft,referenceStory,storySpec,storyShots,bestRoute,routeMatch,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,confirmFinishedVideo,noPending,scan,fail,checkFree,changesFor,inspectRoute,preflight,writePlan,imageStage,videoStage} from './engine.js'
 import {locked,archive,findCards,pending,persistReceipt,returnToPreview,forceRelease,resumeWatch,retryLimit,usedRetries} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
@@ -276,6 +276,33 @@ async function previewOnly(written,details){
   return true
 }
 const long=longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,resolvePrior,previewOnly,home:()=>page('home'),displayReceipt:displayPending})
+// A tab event may request a fresh plan, never a write, upload or submission.
+// Resolve the visible plan again after coalescing events. Do not replace
+// targets under an approval dialog or an already running batch.
+function watchedRoutes(){
+  if(priorReceipt)return []
+  if(!$('long').hidden)return long.watchRoutes()
+  if($('home').hidden||$('plan').hidden||sequenceStarted)return []
+  return stages.map(s=>({dest:routeTarget(s),item:s.choices[s.index],choices:s.choices}))
+}
+let routeTimer
+function scheduleScan(relevant,delay){
+  if(!watchedRoutes().some(relevant))return
+  clearTimeout(routeTimer)
+  routeTimer=setTimeout(()=>{
+    if(busy||document.querySelector('dialog[open],.fullPicker[open]')||!watchedRoutes().some(relevant))return
+    act($('long').hidden?refresh:long.rescan)()
+  },delay)
+}
+chrome.tabs.onRemoved?.addListener((id,info)=>{
+  if(!info.isWindowClosing)scheduleScan(({dest,item,choices})=>dest?.tabId===id||
+    (!item&&choices.some(c=>c.t.tabId===id&&c.key===dest?.key)),350)
+})
+chrome.tabs.onUpdated?.addListener((id,changes,tab)=>{
+  if(!tab.url||!/^https:\/\//.test(tab.url)||!(changes.status==='complete'||changes.title))return
+  const key=handoffKey(tab)
+  if(key)scheduleScan(({dest,item})=>dest?.key===key&&(!item||item.why.length),1200)
+})
 async function openLong(text,values){
   chat=null
   long.setup(text,values,reference,imageTasks.get(reference),referenceTarget)
@@ -425,13 +452,13 @@ async function routes(initial){
     s.destination=initial?(s.kind==='video'?referenceTarget:null):
       previousChoice?.why.length&&!previous.destination?null:routeTarget(previous)
     const candidate=suggested[i]||s.choices.find(o=>!o.why.length)
-    s.index=!s.destination&&candidate?s.choices.indexOf(candidate):routeIndex(s.choices,s.destination)
+    const match=routeMatch(s.choices,s.destination)
+    s.index=!s.destination&&candidate?s.choices.indexOf(candidate):match.index
     let warning
     if(s.destination&&s.index<0){
       warning=el('div',card)
       const duplicate=s.choices.some(o=>o.key===s.destination.key)
-      el('p',warning,duplicate?'原定工作流有多个同名页面，请选择要使用的标签页。':
-        '原定工作流未连接。请重新打开并刷新，或手动选择其他工作流。','error')
+      el('p',warning,match.warning,'error')
       const url=s.destination.key.replace(/^handoff:/,'')
       if(!duplicate&&/^https:\/\/(?:[a-z0-9-]+\.)*runninghub\.(cn|ai)\/workflow\/[\w-]+$/i.test(url))
         button(warning,'打开原定工作流',()=>chrome.tabs.create({url}))
@@ -473,6 +500,7 @@ async function routes(initial){
       note.className=o.why.length?'error':''
     }
     describe()
+    if(match.notice)note.textContent=match.notice+'。'+note.textContent
     function applyDefaults(){
       const defaults=defaultsFor(s.choices[s.index])
       const values=form()
@@ -811,7 +839,7 @@ async function displayPending(){
   const cards=el('div',box)
   function list(items){
     cards.replaceChildren()
-    if(evidence?.status?.complete)return
+    if(evidence?.status?.complete&&record.kind!=='image')return
     if(task)items=items.filter(item=>item.id===task)
     for(const item of items){
       el('p',cards,'待核对 · '+item.id+' · '+(item.live?'原页任务卡，时间待核对':item.stamp)+' · '+item.phase)
@@ -850,7 +878,7 @@ async function displayPending(){
       if(!complete)fail(state.phase)
       if(record.kind==='image'){
         if(!record.proof?.save)fail('原始记录缺少保存节点，请选择已下载的 PNG。')
-        file=await originalFor(t,state,record.proof)
+        file=await originalFor(t,state,record.proof,{status:say})
         await rememberImage(file,done,{})
       }else await archive(done,'视频完成')
       await syncAfterRelease(record)

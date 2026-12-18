@@ -90,3 +90,11 @@ assert.equal(routeIndex(picks.slice(0,1),{key:original,tabId:1}),-1)
 assert.equal(routeIndex(picks.slice(0,2),{key:original,tabId:1}),1)
 assert.equal(routeIndex(picks),0)
 console.log('PASS • preserve workflow identity across reordered tabs, duplicate destinations and domain changes')
+
+const safe={...picks[1],why:[]},busy={...picks[2],why:['此页有未结束的请求']}
+assert.equal(routeIndex([busy,safe],{key:original,tabId:1}),1)
+assert.equal(routeIndex([busy,safe],{key:original,tabId:3}),0)
+assert.equal(routeIndex([busy],{key:original,tabId:1}),-1)
+assert.equal(routeIndex([{...safe,deferred:true}],{key:original,tabId:1}),-1)
+assert.equal(routeIndex([{...safe,key:original+'-renamed'}],{key:original,tabId:2}),-1)
+console.log('PASS • unique eligible same-key fallback only, no rerouting an existing busy target or a deferred receipt')

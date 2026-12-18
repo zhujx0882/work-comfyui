@@ -54,29 +54,30 @@ export async function canvas(request = {}, offline = null) {
       const params=new URLSearchParams({filename,subfolder,type:'output'})
       const url=new URL(api.apiURL('/view?'+params),location.href)
       if(url.origin!==location.origin||!url.pathname.endsWith('/view')||url.username||url.password)throw Error(video?'视频地址不在当前编辑器，请按任务号下载后导入。':'原图地址不在当前编辑器。')
-      const unavailable=()=>({ok:true,retryClip:true,notice:'平台已完成，视频暂时无法读取。请保留原页，按任务号取回，勿重复生成。'})
+      const unavailable=()=>{
+        if(video)return {ok:true,retryClip:true,notice:'平台已完成，视频暂时无法读取。请保留原页，按任务号取回，勿重复生成。'}
+        if(request.retryPNG)return {ok:true,retryPNG:true}
+        throw Error('任务已完成，暂时无法读取原图。请保留原页，勿重新生成。')
+      }
       let res
       try{res=await fetch(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(video?20000:30000)})}
-      catch(e){
-        if(video)return unavailable()
-        throw e
-      }
-      if(video&&(!res.body||[404,408,425,429].includes(res.status)||res.status>=500))return unavailable()
+      catch{return unavailable()}
+      if([404,408,425,429].includes(res.status)||res.status>=500||!res.body&&(res.ok||video))return unavailable()
       if(!res.ok||!res.body)throw Error(video?'平台已完成，视频读取失败（HTTP '+res.status+'）。请按任务号下载并导入，勿重做。':'无法读取平台原图。')
       const reader=res.body.getReader(),parts=[]
       let size=0
       while(true){
         let chunk
-        try{chunk=await reader.read()}catch(e){if(video)return unavailable();throw e}
+        try{chunk=await reader.read()}catch{return unavailable()}
         const {done,value}=chunk
         if(done)break
         size+=value.length
         if(size>(video?32:18)*1024*1024){await reader.cancel();throw Error(video?'视频超过 32 MiB，请手动导入。':'原图超过 18 MiB。')}
         parts.push(value)
       }
+      if(!size||Number(res.headers.get('content-length'))>size)return unavailable()
       if(video){
         const body=new Blob(parts)
-        if(!size||Number(res.headers.get('content-length'))>size)return unavailable()
         const bytes=new Uint8Array(await body.slice(0,12).arrayBuffer())
         if(/\.webm$/i.test(filename)?![26,69,223,163].every((b,i)=>bytes[i]===b):
           String.fromCharCode(...bytes.slice(4,8))!=='ftyp')return unavailable()

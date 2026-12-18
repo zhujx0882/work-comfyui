@@ -51,12 +51,27 @@ export function prepare(live,kind,preferred={},transfer=kind==='both',referenceB
 }
 // A tab ID can survive an in-page change to another workflow. On recovery
 // prefer the original tab only within the original origin + workflow path.
-export function routeIndex(choices,destination){
-  if(!destination)return choices.length?0:-1
-  const matches=choices.filter(c=>c.key===destination.key)
+export function routeMatch(choices,destination){
+  if(!destination)return {index:choices.length?0:-1}
+  const matches=choices.filter(c=>destination.key&&c.key===destination.key)
   const exact=matches.filter(c=>c.t.tabId===destination.tabId)
-  if(exact.length===1)return choices.indexOf(exact[0])
-  return matches.length===1?choices.indexOf(matches[0]):-1
+  // Keep an explicitly selected tab, even when it needs attention. Never
+  // route around a busy target or a receipt by picking an arbitrary peer.
+  if(exact.length===1)return {index:choices.indexOf(exact[0])}
+  const ready=matches.filter(c=>!c.why?.length&&!c.deferred)
+  if(ready.length===1){
+    const item=ready[0]
+    const notice=destination.tabId!=null?'已自动重连同一工作流 · 标签 '+String(item.t.tabId).slice(-5):''
+    return {index:choices.indexOf(item),notice}
+  }
+  const warning=ready.length>1?'原定工作流有 '+ready.length+' 个可用页面，请选择标签页。':
+    matches.some(c=>c.deferred)?'原定工作流有待核对的任务，请先核对回执。':
+    matches.length?'原定工作流暂无可用页面。'+(matches[0].why?.[0]||'请检查画布。'):
+    '原定工作流未连接，请重新打开并刷新画布。'
+  return {index:-1,warning}
+}
+export function routeIndex(choices,destination){
+  return routeMatch(choices,destination).index
 }
 export function defaultsFor(item){
   const n=item.t.snap.nodes.find(n=>n.id===item.focus)

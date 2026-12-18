@@ -1,8 +1,11 @@
 // Real MP4 decoding, upload and task cards, all network and generation simulated.
 import assert from 'node:assert/strict'
 import {fixture} from './fixture.mjs'
-import {mediaURL} from './Chrome扩展/clip.js'
+import {mediaURL,pngURL} from './Chrome扩展/clip.js'
 const cdn='https://rh-images-tos.xiaoyaoyou.com'
+const original=cdn+'/fixture/output/1.png'
+assert.equal(pngURL(original),original)
+for(const bad of [original+'?preview=1',original.replace('.png','.jpg'),cdn+'.invalid/a/1.png',cdn+'/../a.png',cdn+'/a/%20.png',original+'#fragment'])assert.equal(pngURL(bad),null)
 const path='/fixture/output/1.mp4'
 const thumb='?x-tos-process=video/snapshot,t_0,f_jpg,w_512'
 assert.equal(mediaURL(cdn+path+thumb),cdn+path)

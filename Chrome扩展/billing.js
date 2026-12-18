@@ -42,9 +42,11 @@ export function billSnapshot(workflow,anchor,since,failed=[],expected=null){
       [b.title,b.getAttribute('aria-label'),b.parentElement?.title].includes('上一页'))))return null
   // Only explicitly identified, uncharged failures can be excluded.
   const outstanding=new Set(failed)
+  let amountColumn=7
   if(failed.length){
     const headers=[...document.querySelectorAll('thead th')].filter(visible).map(c=>c.innerText.trim())
-    if(!/积分/.test(headers[6])||!/优惠后金额/.test(headers[7])||outstanding.size!==failed.length)return {busy:true}
+    if(headers[7]==='RH币')amountColumn=8
+    if(headers[6]!=='积分'||!/^优惠后金额/.test(headers[amountColumn])||outstanding.size!==failed.length)return {busy:true}
   }
   let prev=Infinity,matched=false,found=false
   const ids=new Set()
@@ -67,7 +69,7 @@ export function billSnapshot(workflow,anchor,since,failed=[],expected=null){
     if(outstanding.delete(id)){
       const zero=v=>/^[¥￥]?\s*0(?:\.0+)?(?:元|积分)?$/.test(v)
       if(!sameWorkflow||time<since-60000||!/^(?:任务|生成|运行|执行)?失败$/.test(state)||
-         !zero(cells[6])||!zero(cells[7]))return {busy:true}
+         !zero(cells[6])||!zero(cells[amountColumn])||amountColumn===8&&!zero(cells[7]))return {busy:true}
       continue
     }
     if(time>=since-60000||/排队|运行中|生成中|等待中|处理中/.test(state))return {busy:true}

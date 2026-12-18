@@ -72,8 +72,9 @@ try{
   })
   await p.evaluate(()=>{
     chrome.tabs.create=async spec=>{
+      const previous=await chrome.tabs.query({url:spec.url})
       await window.openTestBill()
-      return (await chrome.tabs.query({url:spec.url}))[0]
+      return (await chrome.tabs.query({url:spec.url})).find(t=>!previous.some(prev=>prev.id===t.id))
     }
   })
   const run=()=>p.evaluate(async ({anchor,mode})=>{
@@ -164,6 +165,26 @@ try{
   },workflow)
   assert.deepEqual(verified,[true,false,false])
   assert.equal(bills-reads,2)
+  mode='terminal'
+  await existing.reload()
+  const checkCharges=()=>p.evaluate(async ({workflow,anchor})=>{
+    const {billUrl,billSnapshot}=await import('./billing.js')
+    const [tab]=await chrome.tabs.query({url:billUrl})
+    const [entry]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:billSnapshot,
+      args:[workflow,anchor,Date.now()-5000,['9100000000000000017']]})
+    return entry.result
+  },{workflow,anchor})
+  assert.deepEqual(await checkCharges(),{clear:true})
+  await existing.evaluate(()=>{
+    document.querySelector('thead tr').cells[7].insertAdjacentHTML('beforebegin','<th>RH币</th>')
+    document.querySelector('tbody tr').insertCell(7).innerText='1.0'
+  })
+  assert.deepEqual(await checkCharges(),{busy:true})
+  await existing.evaluate(()=>document.querySelector('tbody tr').cells[7].innerText='0.00')
+  assert.deepEqual(await checkCharges(),{clear:true})
+  await existing.evaluate(()=>document.querySelector('tbody tr').cells[8].innerText='1')
+  assert.deepEqual(await checkCharges(),{busy:true})
+  console.log('PASS • failure must show zero points, RH coins and discounted amount')
   await existing.close()
   console.log('PASS • existing successful bill accepted only for same workflow, exact ID and start window')
   for(const reply of [{error:'余额不足'},{message:'返回失败，参数无效'},{taskId:9110000000000000001},{prompt_id:'old',data:{taskId:anchor}}]){

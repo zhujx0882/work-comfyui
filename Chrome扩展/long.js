@@ -1,7 +1,7 @@
 import {defaultMode,suggestedCast,characterRule,pinRule,fixedRows,firstImage,startImage,imageTask,orderedFiles,boardPNG} from './character.js'
 import {writerStage} from './writer.js'
 import {conversation,remember,reply,sensitive} from './conversations.js'
-import {prepare,secret,bestRoute,storySpec,routeIndex,referenceStory} from './director.js'
+import {prepare,secret,bestRoute,storySpec,routeMatch,referenceStory} from './director.js'
 import {prepareBoard,syncNextShot,changesFor,checkVideoPrompt,scan,inspectRoute,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
 import {locked,archive,pending,forcedResult,retryLimit,usedRetries} from './recovery.js'
 import {download,saveLong,allItems,removeItem} from './library.js'
@@ -307,9 +307,14 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     s.state='waiting'
     showReference()
   }
+  let routeRows=[]
+  function watchRoutes(){
+    if(!project||$('long').hidden||$('longPlan').hidden||active()||allDone()||project.shots.some(unresolved))return []
+    return routeRows.map(row=>({dest:project.destinations[row.key],item:targets[row.key],choices:row.choices}))
+  }
   async function routes(){
     const container=$('longRoutes')
-    container.replaceChildren();targets={};$('longWriter').textContent=''
+    container.replaceChildren();targets={};routeRows=[];$('longWriter').textContent=''
     const work=project.shots.filter(todo)
     if(!work.length){budget();say(allDone()?'全部短片已就绪，可在本机合成。':$('longGuide').textContent);return}
     say('正在核对已打开的画布…')
@@ -333,8 +338,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
         }catch(e){c.why.push(e.message)}
       }
       if(dest){
-        const i=routeIndex(stage.choices,dest)
-        if(i>=0)stage.choices[i].rank-=1000
+        stage.match=routeMatch(stage.choices,dest)
+        if(stage.match.index>=0)stage.choices[stage.match.index].rank-=1000
       }
     }
     const suggested=bestRoute(stages.slice(-2))
@@ -352,19 +357,25 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
       select.setAttribute('aria-label','长视频'+label)
       select.add(new Option('请选择可用画布',''))
       stage.choices.forEach((c,j)=>select.add(new Option(c.t.label,j)))
-      const selected=dest?routeIndex(stage.choices,dest):stage.choices.indexOf(suggested[i]||stage.choices.find(c=>!c.why.length)||stage.choices[0])
+      const selected=dest?stage.match.index:stage.choices.indexOf(suggested[i]||stage.choices.find(c=>!c.why.length)||stage.choices[0])
       select.value=selected<0?'':String(selected)
       const note=el('p',wrap)
-      const choose=()=>{
+      const row={key,label,wrap,note,choices:stage.choices,notice:stage.match?.notice}
+      routeRows.push(row)
+      const choose=event=>{
         const item=select.value===''?null:stage.choices[+select.value]
+        if(event)row.notice=''
         targets[key]=item
-        note.textContent=!item?(dest?'原定画布未连接，请核对后重新选择。':'请打开可用的'+label+'工作流并刷新。'):item.why.join(' ')||(item.deferred?'待核对任务所在画布，仅检查了节点和参数。':'画布读取检查通过')
-        if(!item&&key==='image'&&project.mode==='reference'){
-          const waiting=unread.find(t=>t.label.includes('智驾参考版'))
-          note.textContent=waiting?waiting.label+' · '+waiting.message:'请从「选分镜工作流」打开智驾参考版，等节点显示后点「刷新画布」。'
+        note.textContent=!item?(stage.match?.warning||'请打开可用的'+label+'工作流并刷新。'):item.why.join(' ')||(item.deferred?'待核对任务所在画布，仅检查了节点和参数。':'画布读取检查通过')
+        if(!item&&!stage.choices.some(c=>c.key===dest?.key)){
+          const board=key==='image'&&project.mode==='reference'
+          const waiting=unread.find(t=>dest?t.key===dest.key:board&&t.label.includes('智驾参考版'))
+          if(waiting)note.textContent=waiting.label+' · '+waiting.message
+          else if(board&&!dest)note.textContent='请从「选分镜工作流」打开智驾参考版，等节点显示后点「刷新画布」。'
         }
         if(key==='video'&&item&&!item.why.length&&item.t.snap.nodes.find(n=>n.id===item.focus)?.fields.find(f=>f.name==='seconds')?.value>10)
           note.textContent='原画布填入了整片时长。确认后将改用每镜秒数，提交前再次核对。'
+        if(row.notice)note.textContent=row.notice+'。'+note.textContent
         note.className=!item||item.why.length?'error':''
         if(item&&!item.why.length)project.destinations[key]={key:item.key,tabId:item.t.tabId}
         budget()
@@ -372,12 +383,23 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
       select.onchange=choose;choose()
       fullPicker(select,{title:label,describe:o=>{
         const c=stage.choices[+o.value]
-        return {...pageInfo(c.t),group:c.key}
+        const info=pageInfo(c.t)
+        return {...info,group:c.key,detail:info.detail+(c.why.length?' · 待检查':c.deferred?' · 待核对':' · 可用')}
       }})
     }
     say($('longStart').disabled?$('longGuide').textContent:'核对分段后，到末尾查看费用和预览。')
   }
-  $('longScan').onclick=act(routes)
+  $('longScan').onclick=$('longRescan').onclick=act(routes)
+  const blockedRoute=work=>routeRows.find(({key})=>
+    (!work||key==='video'||(key==='standard'?needsStandard(work):work.some(needsImage)))&&
+    (!targets[key]||targets[key].why.length))
+  $('longPick').onclick=()=>{
+    const picker=blockedRoute()?.wrap.querySelector('.fullPicker')
+    if(!picker)return
+    picker.open=true
+    picker.querySelector('summary').focus({preventScroll:true})
+    picker.scrollIntoView({block:'center'})
+  }
   $('longProbe').onclick=act(async()=>{
     const item=targets.video,s=project.shots.find(todo)
     if(!item||item.why.length||!s?.motion.trim())fail('请核对视频画布和待制作分段的运镜。')
@@ -517,6 +539,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
   function issue(work){
     if(!work.length)return '没有待执行镜头。'
     if([project.pic,project.sec].some(x=>x!==''&&(!Number.isFinite(+x)||+x<0)))return '请检查估算单价。'
+    const blocked=blockedRoute(work)
+    if(blocked)return blocked.label+' · '+blocked.note.textContent
     const {image,video}=targets
     if(!video||video.why.length)return video?.why[0]||'请检查图生视频画布。'
     if(work.some(needsImage)){
@@ -550,6 +574,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     castStatus()
     const scope=finished?'剩余 '+(shots.length-finished)+' 段':'全部 '+shots.length+' 段'
     const held=holdNote()
+    const notices=routeRows.filter(r=>r.notice).map(r=>r.label+' '+r.notice)
+    $('longReconnect').hidden=done||waiting>=0||!notices.length
+    $('longReconnect').textContent=notices.join('。')
+    $('longRepair').hidden=done||waiting>=0||!blockedRoute()
     $('longReview').hidden=busy
     $('longReviewTitle').textContent=done?'全部短片已就绪':message?'需要处理':held?'整片预览 · '+project.seconds+' 秒':'整片确认 · '+project.seconds+' 秒'
     $('longCheckPrior').hidden=busy||done||waiting>=0||!held
@@ -810,7 +838,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     if(await previewOnly(written,scope+' · '+project.quality+' · '+project.ratio+'\n'+preview.join('\n\n')))return
     await noPending()
     const confirm=askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
-      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(image?.referenceBoard&&work.some(needsImage)?'\n同一张参考图将上传至分镜画布，按所选画幅居中裁切及重绘。每镜生成的 PNG 分别上传至视频画布。不能保证人脸完全一致。':'')+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传所选原图、分镜首帧或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一执行事件与任务卡或账单编号一致时自动接续。上传明确报网络错误时仅重传同一张素材。成片按任务号从任务卡或编辑器取回，网络异常时自动重试读取。\n续拍排队返回失败、响应失败、超时、空值或 Failed to fetch 时，每次等待 2 分钟。列表与新账单均核实上一段且无新任务或事件，才可补发。已受理的网络失败还需任务卡及账单确认失败且未扣费。每段最多补发 3 次（含首次共 4 次）。平台延迟入账仍可能重复扣费。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')
+      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(image?.referenceBoard&&work.some(needsImage)?'\n同一张参考图将上传至分镜画布，按所选画幅居中裁切及重绘。每镜生成的 PNG 分别上传至视频画布。不能保证人脸完全一致。':'')+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传所选原图、分镜首帧或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一执行事件与任务卡或账单编号一致时自动接续。上传明确报网络错误时仅重传同一张素材。已完成的图片和短片按原任务号取回。取图连续失败时会临时打开同一工作流的后台页核对结果，不运行该页。网络异常时自动重试读取，直至恢复或手动停止。\n续拍排队返回失败、响应失败、超时、空值或 Failed to fetch 时，每次等待 2 分钟。列表与新账单均核实上一段且无新任务或事件，才可补发。已受理的网络失败还需任务卡及账单确认失败且未扣费。每段最多补发 3 次（含首次共 4 次）。平台延迟入账仍可能重复扣费。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')
     const images=work.filter(s=>s.source==='board').map(s=>({file:s.board,label:'第 '+(project.shots.indexOf(s)+1)+' 段'}))
     if(hasCast(project.mode)&&firstImage(project)&&!images.some(x=>x.file===firstImage(project)))images.unshift({file:firstImage(project),label:'人物参考'})
     if(!await withPictures(confirm,images)){say('已取消预览，未提交生成。');return}
@@ -820,9 +848,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     try{
       await locked(async()=>{
         await noPending();await save()
-        await preflight(video,true,work[0].seconds)
-        if(work.some(needsImage))await preflight(image,false)
-        if(master)await preflight(standard,false)
+        const guard={check,signal:reading.signal,status:msg=>{progress('等待画布恢复');say(msg)}}
+        await preflight(video,true,work[0].seconds,guard)
+        if(work.some(needsImage))await preflight(image,false,undefined,guard)
+        if(master)await preflight(standard,false,undefined,guard)
         for(const s of work){
           const i=project.shots.indexOf(s)
           const row=$('longShots').children[i]
@@ -830,7 +859,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
           const status=msg=>{
             row.classList.add('current')
             badge.textContent='制作中'
-            progress(s.standard?'正在核对人物标准图':'第 '+(i+1)+' 段 · '+(msg.includes('取回重试')?'正在自动取回短片':'正在制作'))
+            progress(s.standard?'正在核对人物标准图':'第 '+(i+1)+' 段 · '+(msg.includes('取回重试')?(s.state==='image'?'正在自动取回首帧':'正在自动取回短片'):'正在制作'))
             if(!stop)say(msg)
           }
           const meta={from:needsImage(s)?image.key:video.key,to:video.key,project:project.id,shot:{index:i+1,total:project.shots.length}}
@@ -859,7 +888,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
             status('正在制作共用人物标准图')
             progress('正在制作人物标准图')
             const part=step(standard,{},master)
-            await writePlan([part],()=>preflight(part,false))
+            await writePlan([part],()=>preflight(part,false,undefined,options))
             const result=await imageStage(part,{...meta,from:standard.key,to:image.key,shot:{...meta.shot,standard:true}},options)
             // Commit the verified original before releasing the paid task.
             // Never put it in s.png, which is exclusively a video first frame.
@@ -872,7 +901,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
             status('正在准备首帧图片')
             if(image.referenceBoard)image.boardName=await prepareBoard(image,project.ref,options)
             const part=step(image,s,optimized.get(s))
-            await writePlan([part],()=>preflight(part,false))
+            await writePlan([part],()=>preflight(part,false,undefined,options))
             const result=await imageStage(part,meta,options)
             s.png=result.file;s.imageTask=result.record.task;s.state='ready'
             await save()
@@ -884,7 +913,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
           if(!png)fail('第 '+(i+1)+' 段参考图缺失，未提交视频。')
           if(s!==work[0])await syncNextShot(video.t,check)
           const part=step(video,s,optimized.get(s))
-          await writePlan([part],()=>preflight(part,true))
+          await writePlan([part],()=>preflight(part,true,undefined,options))
           options.onVideo=async(record,fetchClip)=>{
             s.state='missing';s.videoTask=record.task;await save()
             status('核对视频原件')
@@ -945,7 +974,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
   function refreshBudget(){
     if(project&&!$('long').hidden&&!$('longPlan').hidden)budget()
   }
-  return {setup,list,syncReceipt,saveDraft,refreshBudget,flush:()=>writing,open:async item=>{
+  return {watchRoutes,rescan:routes,setup,list,syncReceipt,saveDraft,refreshBudget,flush:()=>writing,open:async item=>{
     if(item.type==='long')return open(item)
     setup(item.goal,item,item.ref,item.refTask,item.destinations.video,item)
   }}

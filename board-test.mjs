@@ -47,7 +47,7 @@ assert.ok(filmIntent('生成2分钟视频，人物标准图和分镜图'))
 for(const cmd of ['解释30秒视频的分镜','只改视频时长为30秒','#978 seconds=30','生成一张标准图','把步数改为30'])assert.equal(filmIntent(cmd),false)
 // Real sidebar, 60 seconds with a cast sheet, reordered replies and partial repair.
 {
- const {c,p,a,b,id,errors,standard,writerTab}=await fixture({writer:true,boardGraph:structuredClone(boardGraph),withStandard:true})
+ const {c,p,a,b,id,errors,standard,writerTab,copyImage}=await fixture({writer:true,boardGraph:structuredClone(boardGraph),withStandard:true})
  try{
   p.setDefaultTimeout(7000)
   const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
@@ -93,12 +93,56 @@ for(const cmd of ['解释30秒视频的分镜','只改视频时长为30秒','#97
   for(const page of [a,b,standard,writerTab])assert.equal(await page.evaluate(()=>window.calls+(window.uploads||0)),0)
   assert.deepEqual(errors,[])
   console.log('PASS • 60s twelve-shot preview, separate cast, one bounded opt-in repair per batch, only shot 9 on resume, no uploads or submissions')
+  const primary=await copyImage('/workflow/standard?source=workspace')
+  const other=await copyImage('/workflow/standard')
+  const namesake=await copyImage('/workflow/different')
+  await standard.close()
+  await p.waitForFunction(()=>document.querySelector('#longGuide').innerText.includes('2 个可用页面'))
+  await idle()
+  assert.ok(await p.isDisabled('#longStart'))
+  await p.click('#longPick')
+  await p.waitForSelector('#longRoutes .fullPicker[open]')
+  await p.keyboard.press('Escape')
+  await other.close()
+  await p.waitForFunction(()=>document.querySelector('#longReconnect').innerText.includes('人物标准图 已自动重连'))
+  await idle()
+  assert.ok(await p.isEnabled('#longStart'))
+  assert.match(await p.innerText('#longInfo'),/60 秒.*0 \/ 12/)
+  await primary.close()
+  await p.waitForFunction(()=>document.querySelector('#longGuide').innerText.includes('原定工作流未连接'))
+  await idle()
+  assert.ok(await p.isDisabled('#longStart'))
+  assert.ok(await p.isVisible('#longRescan'))
+  const recovered=await copyImage('/workflow/standard')
+  await p.waitForFunction(()=>!document.querySelector('#longStart').disabled)
+  await idle()
+  assert.match(await p.innerText('#longReconnect'),/人物标准图 已自动重连/)
+  assert.equal(calls.length,6)
+  for(const tab of [a,b,namesake,recovered,writerTab])assert.equal(await tab.evaluate(()=>window.calls+(window.uploads||0)),0)
+  assert.deepEqual(errors,[])
+  console.log('PASS • ambiguous duplicate requests a choice, one remaining page reconnects, namesake blocked, reopening restores 12-shot draft without API or queue')
+
  }finally{await c.close()}
 }
 
 for(const scenario of ['normal','interrupt','standard']){
 const interrupt=scenario==='interrupt',withStandard=scenario==='standard'
-const {c,b,a,p,id,errors,png,standard,writerTab}=await fixture({writer:'auto',syncImage:true,boardGraph:structuredClone(boardGraph),withStandard})
+let cardPng,cardGets=0
+const cardUrl='https://rh-images-tos.xiaoyaoyou.com/fixture/output/board.png'
+const originalRoute=scenario!=='normal'?undefined:async(route,page,body)=>{
+  if(cardPng)return route.fulfill({contentType:'image/png',body})
+  cardPng=body
+  await page.evaluate(url=>{
+    document.body.innerHTML='<div class="history-item"><span class="history-id">taskid: 9000000000000000001</span> 运行时长: 00:16 下载<img class="history-medium" width="32" height="32"></div>'
+    document.querySelector('img').src=url
+  },cardUrl)
+  return route.abort('failed')
+}
+const {c,b,a,p,id,errors,png,standard,writerTab}=await fixture({writer:'auto',syncImage:true,boardGraph:structuredClone(boardGraph),withStandard,originalRoute})
+await c.route(cardUrl,route=>{
+  if(route.request().resourceType()==='fetch')cardGets++
+  return route.fulfill({contentType:'image/png',body:cardPng})
+})
 try{
   const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
   const click=async s=>{await p.click(s);await idle()}
@@ -191,6 +235,24 @@ try{
   },withStandard?5050:2050)
   await b.route('**/view?*',r=>r.fulfill({contentType:'video/webm',body:Buffer.from(bytes)}))
   await p.uncheck('#longAuto')
+  let pngReads=0
+  if(withStandard){
+    await standard.route('**/view?*',async route=>{
+      pngReads++
+      if(pngReads===1)return route.abort('failed')
+      if(pngReads===2)return route.fulfill({status:503,body:'busy'})
+      return route.fallback()
+    })
+  }
+  if(scenario==='normal')await a.evaluate(()=>{
+    const loader=window.app.graph._nodes.find(n=>n.type==='LoadImage')
+    const accept=loader.onDragDrop
+    loader.onDragDrop=async()=>{
+      loader.onDragDrop=accept
+      window.recoveredUpload=true
+      throw TypeError('Failed to fetch')
+    }
+  })
   // Reject the first video upload after a paid image has been verified.
   // The next attempt must resume from that exact file, even after a reload.
   if(interrupt||withStandard)await (withStandard?a:b).evaluate(()=>{
@@ -203,7 +265,14 @@ try{
   })
   await p.click('#longStart');await click('#approve')
   let first
+  if(scenario==='normal'){
+    assert.equal(await a.evaluate(()=>window.recoveredUpload),true)
+    assert.equal(cardGets,1,await message())
+    console.log('PASS • transient board upload recovered, exact PNG from same-task result card used after editor fetch failure')
+  }
   if(withStandard){
+    assert.equal(pngReads,3,await message())
+    console.log('PASS • portrait download survives fetch failure and HTTP 503, one submission, verified original retained')
     assert.match(await message(),/拒绝拖入素材/)
     assert.equal(await standard.evaluate(()=>window.calls),1)
     assert.equal(await a.evaluate(()=>window.calls),0)
