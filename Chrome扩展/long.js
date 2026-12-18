@@ -51,18 +51,61 @@ function subtitles(shots){
 
 export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayReceipt}){
   let project,targets={},paused=false,stop=false,editor,url='',refURL=''
-  const running=active=>{
-    $('longControls').hidden=!active
-    $('longPause').hidden=!!editor
-    if(active){stop=paused=false;$('longPause').textContent='暂停后续'}
+  let stage='',holding=false,joined=0
+  const active=()=>!$('longControls').hidden
+  function progress(label){
+    stage=label
+    const total=project.shots.length,done=updateCount()
+    const current=stop?'正在停止':holding?'已暂停，点「继续」恢复':paused?'当前步骤结束后暂停':stage
+    if($('longStage').textContent!==current)$('longStage').textContent=current
+    $('longCount').textContent=(editor?'已拼接 '+joined:'已完成 '+done)+' / '+total+' 段'
+    $('longMeter').max=total;$('longMeter').value=editor?joined:done
+    $('longMeter').setAttribute('aria-label',editor?'已拼接的分段':'已核实的短片')
+  }
+  function updateCount(){
+    const total=project.shots.length,done=project.shots.filter(s=>s.state==='done'&&s.file).length
+    $('longProgress').max=total;$('longProgress').value=done
+    $('longInfo').textContent=modes[project.mode]+' · '+project.seconds+' 秒 · '+project.ratio+' · '+project.quality+' · 完成 '+done+' / '+total+' 段'
+    return done
+  }
+  function running(on){
+    $('longControls').hidden=!on
+    if(on){
+      joined=0
+      stop=paused=holding=false
+      $('longPause').hidden=!!editor
+      $('longPause').textContent='暂停后续'
+      $('longStop').disabled=false
+      $('longStop').textContent=editor?'停止合成':'停止后续'
+      progress(editor?'本机合成中':'正在核对画布')
+      say(editor?'请保持页面在前台。':'请保持侧栏打开，无需再次确认。')
+    }
+    budget()
   }
   const check=()=>{if(stop)fail('已停止后续操作，已提交的任务请核对回执。')}
   const next=async()=>{
-    while(paused&&!stop)await new Promise(r=>setTimeout(r,300))
+    if(paused){
+      holding=true;progress(stage);say('后续步骤已暂停。')
+      while(paused&&!stop)await new Promise(r=>setTimeout(r,300))
+      holding=false
+    }
     check()
   }
-  $('longStop').onclick=()=>{stop=true;editor?.abort();say('已要求停止，不会撤回已提交的任务。')}
-  $('longPause').onclick=()=>{paused=!paused;$('longPause').textContent=paused?'继续':'暂停后续';say(paused?'当前步骤完成后暂停。':'继续。')}
+  $('longStop').onclick=()=>{
+    stop=true;editor?.abort();progress(stage)
+    $('longPause').hidden=true;$('longStop').disabled=true
+    say(editor?'正在停止本机合成。':'不会撤回已提交的任务。')
+  }
+  $('longPause').onclick=()=>{
+    paused=!paused
+    $('longPause').textContent=paused?'继续':'暂停后续'
+    if(!paused)holding=false
+    progress(stage)
+  }
+  $('longJump').onclick=()=>{
+    $('longReview').focus({preventScroll:true})
+    $('longReview').scrollIntoView({block:'end'})
+  }
   function clearMovie(){
     if(url)URL.revokeObjectURL(url)
     url=''
@@ -165,7 +208,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     const container=$('longRoutes')
     container.replaceChildren();targets={}
     const work=project.shots.filter(todo)
-    if(!work.length){budget();return}
+    if(!work.length){budget();say(allDone()?'全部短片已就绪，可在本机合成。':$('longGuide').textContent);return}
     say('正在核对已打开的画布…')
     const {live}=await scan()
     const {preferred}=await chrome.storage.local.get('preferred')
@@ -211,7 +254,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
         return {...pageInfo(c.t),group:c.key}
       }})
     }
-    say('请核对画布、各段来源和提交次数。')
+    say($('longStart').disabled?$('longGuide').textContent:'核对分段后，到末尾查看费用和预览。')
   }
   $('longScan').onclick=act(routes)
 
@@ -240,16 +283,24 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     return ''
   }
   function budget(){
-    const shots=project.shots,finished=shots.filter(s=>s.state==='done').length
-    $('longProgress').max=shots.length;$('longProgress').value=finished
+    const shots=project.shots,finished=updateCount()
     $('longName').textContent=project.title
-    $('longInfo').textContent=modes[project.mode]+' · '+project.seconds+' 秒 · '+project.ratio+' · '+project.quality+' · 完成 '+finished+' / '+shots.length+' 段'
     const waiting=shots.findIndex(unresolved)
     const message=waiting>=0?'请先处理第 '+(waiting+1)+' 段的回执或短片。':allDone()?'':issue(shots.filter(todo))
-    $('longBill').textContent=allDone()?'全部短片已就绪。':cost(shots)+' '+message
-    $('longStart').disabled=!!message||allDone()
-    $('longStart').textContent=finished?'核对并继续未完成片段':'预览并确认'
-    $('longCompose').disabled=!allDone()
+    const done=allDone(),busy=active()
+    const scope=finished?'剩余 '+(shots.length-finished)+' 段':'全部 '+shots.length+' 段'
+    $('longReview').hidden=busy
+    $('longReviewTitle').textContent=done?'全部短片已就绪':message?'需要处理':'整片确认 · '+project.seconds+' 秒'
+    $('longBill').hidden=done||waiting>=0
+    $('longBill').textContent=cost(shots)
+    $('longAutoLabel').hidden=done
+    $('longGuide').className=message?'error':''
+    $('longGuide').textContent=done?'本机合成不消耗生成积分。合成时请保持页面在前台。':
+      message||'预览不扣积分。弹窗中点「确认生成」才会提交。'
+    $('longStart').hidden=busy||done
+    $('longStart').disabled=busy||!!message||done
+    $('longStart').textContent='预览并确认'+scope
+    $('longCompose').hidden=$('longCompose').disabled=busy||!done
     $('longVoiceName').textContent=project.voice?.name||'未添加旁白，保留原声。'
     $('longMute').hidden=!project.voice
   }
@@ -272,7 +323,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     for(const [i,s] of project.shots.entries()){
       const row=el('details',root,'','card')
       row.open=unresolved(s)||i===project.shots.findIndex(todo)
-      const title=el('summary',row,'第 '+(i+1)+' 段 · '+t+'–'+(t+s.seconds)+' 秒 · '+status[s.state])
+      const title=el('summary',row,'第 '+(i+1)+' 段 · '+t+'–'+(t+s.seconds)+' 秒 · ')
+      el('span',title,status[s.state])
       t+=s.seconds
       const source=el('select',el('label',row,'起始画面'))
       for(const [key,name] of Object.entries(labels))if(!(key==='tail'&&!i||key==='ref'&&!project.ref))source.add(new Option(name,key))
@@ -297,7 +349,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       const actions=el('div',row,'','row')
       if(s.file)button(actions,'下载分段',()=>download(s.file,'shot-'+String(i+1).padStart(3,'0')+(s.file.type.includes('webm')?'.webm':'.mp4')))
       if(s.state==='waiting'||s.state==='ready'){
-        button(actions,'只生成这段',()=>run(i))
+        button(actions,'单段预览',()=>run(i))
       }
       if(!['image','video'].includes(s.state)){
         const upload=el('input',el('label',actions,'导入本段视频','button'))
@@ -351,8 +403,11 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     $('longMovie').scrollIntoView({block:'nearest'})
     try{
       const movie=await compose({clips:project.shots.map(s=>({file:s.file,start:0,end:s.end,caption:s.caption})),
-        voice:project.voice,ratio:project.ratio,canvas:$('longCanvas'),progress:say,signal:editor.signal})
+        voice:project.voice,ratio:project.ratio,canvas:$('longCanvas'),progress,signal:editor.signal,
+        onClipDone:n=>{joined=n;progress(stage)}})
+      progress('正在核对成片')
       const report=await sample(movie,6,{ratio:project.ratio,seconds:project.seconds})
+      editor.signal.throwIfAborted()
       $('longCanvas').hidden=true
       const root=$('longResult')
       el('p',root,report.summary)
@@ -361,7 +416,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       button(root,'下载成片',()=>download(movie,'film-'+Date.now()+(movie.type.includes('mp4')?'.mp4':'.webm')),'primary')
       $('longMovie').scrollIntoView({block:'nearest'})
       say('本机合成完成，请预览后下载。')
-    }finally{editor=null;running(false)}
+    }catch(e){clearMovie();throw e}
+    finally{editor=null;running(false)}
   }
   $('longCompose').onclick=act(render)
   $('longStart').onclick=act(()=>run())
@@ -378,8 +434,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       return '第 '+(project.shots.indexOf(s)+1)+' 段 · '+s.seconds+' 秒 · '+(s.png?'沿用已核实原图':labels[s.source])+'\n'+(needsImage(s)?s.scene+'\n':'')+s.motion
     })
     const pageNames=[work.some(needsImage)&&image.t.label,video.t.label].filter(Boolean)
-    if(!await askUser('核对 '+work.length+' 段 · '+project.quality+' · '+project.ratio,
-      pageNames.join(' → ')+'\n'+cost(work)+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。遇到异常停止，不重试。\n\n'+preview.join('\n\n'),'确认生成'))return
+    const scope=index!==undefined?'第 '+(index+1)+' 段':(work.length===project.shots.length?'全部 ':'剩余 ')+work.length+' 段'
+    if(!await askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
+      pageNames.join(' → ')+'\n'+cost(work)+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。遇到异常停止，不重试。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
     running(true)
     try{
       await locked(async()=>{
@@ -388,13 +445,22 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
         if(work.some(needsImage))await preflight(image,false)
         for(const s of work){
           const i=project.shots.indexOf(s)
-          const status=msg=>say('第 '+(i+1)+' / '+project.shots.length+' 段 · '+msg)
+          const row=$('longShots').children[i]
+          const badge=row.querySelector('summary span')
+          const status=msg=>{
+            row.classList.add('current')
+            badge.textContent='制作中'
+            progress('正在制作第 '+(i+1)+' 段')
+            if(!stop)say(msg)
+          }
           const meta={from:needsImage(s)?image.key:video.key,to:video.key,project:project.id,shot:{index:i+1,total:project.shots.length}}
           const options={status,check,beforeSubmit:async record=>{
+            status(record.kind==='image'?'正在提交图片，等待回执':'正在提交视频，等待回执')
             s.state=record.kind;s.receipt=record.id;await save()
           }}
           await next()
           if(needsImage(s)){
+            status('正在准备首帧图片')
             const part=step(image,s)
             await writePlan([part],()=>preflight(part,false))
             const result=await imageStage(part,meta,options)
@@ -403,6 +469,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
             await archive(result.record,'已核实 PNG')
           }
           await next()
+          status(s.source==='tail'?'正在提取上一段尾帧':'正在准备参考图')
           const png=s.png||(s.source==='ref'?project.ref:await tailFrame(project.shots[i-1].file,project.shots[i-1].end))
           const part=step(video,s)
           await writePlan([part],()=>preflight(part,true))
@@ -413,10 +480,19 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
             await attach(s,file,false)
           }
           await videoStage(part,png,meta,options,s.imageTask||(s.source==='ref'?project.refTask:undefined))
-          budget()
+          badge.textContent='已完成'
+          row.classList.remove('current')
+          progress('第 '+(i+1)+' 段已核实')
+          say('第 '+(i+1)+' 段已保存到本机。')
+          check()
         }
+        if(allDone()&&project.auto)await next()
       })
-      say('已完成本次选择的片段。')
+      say(allDone()?'短片已全部收齐，可在本机合成。':'本次片段已完成。可在末尾继续预览剩余分段。')
+    }catch(e){
+      const pending=project.shots.findIndex(unresolved)
+      const reason=pending>=0?'第 '+(pending+1)+' 段需核对，请勿重复提交。':''
+      throw Error((stop?'':'已停止后续步骤。')+reason+e.message)
     }finally{
       running(false)
       draw()

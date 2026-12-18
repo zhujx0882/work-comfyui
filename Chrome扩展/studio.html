@@ -64,7 +64,7 @@
 <div id="longPlan" hidden>
 <div class="card">
 <h2 id="longName"></h2><p id="longInfo"></p>
-<progress id="longProgress"></progress>
+<progress id="longProgress" aria-label="已完成的分段"></progress>
 <div class="row"><button id="longRedraft" class="link">重新规划</button><button id="longSave">保存到本机</button></div>
 <div id="longRoutes"></div>
 <button id="longScan" class="link">刷新画布</button>
@@ -74,13 +74,18 @@
 <label class="button">导入旁白<input id="longVoice" hidden type="file" accept="audio/*"></label>
 <p id="longVoiceName"></p><button id="longMute" class="link">移除旁白</button>
 </details>
-<p id="longBill"></p>
-<label class="row"><input id="longAuto" type="checkbox" checked>收齐短片后自动拼接</label>
-<p>素材和进度保存在本机。生成时保持侧栏打开，合成时请停留在前台。</p>
-<button id="longStart" class="primary">预览并确认</button>
-<button id="longCompose">合成成片</button><button id="longSrt" class="link">导出字幕</button>
+<button id="longSrt" class="link">导出字幕</button>
 </div>
+<div class="row"><h2>逐段核对</h2><button id="longJump" class="link">跳到末尾 ↓</button></div>
 <div id="longShots"></div>
+<section id="longReview" class="card" tabindex="-1" aria-labelledby="longReviewTitle">
+<h2 id="longReviewTitle"></h2>
+<p id="longBill"></p>
+<label id="longAutoLabel"><input id="longAuto" type="checkbox" checked> 收齐短片后自动拼接</label>
+<p id="longGuide"></p>
+<button id="longStart" class="primary" aria-describedby="longGuide">预览并确认</button>
+<button id="longCompose" class="primary" hidden>合成成片</button>
+</section>
 </div>
 </div>
 <div id="longMovie" hidden class="card"><canvas id="longCanvas" hidden></canvas><div id="longResult"></div></div>
@@ -110,7 +115,11 @@
 </main>
 <footer>
 <div class="row" id="filePreview" hidden><div id="source"></div><button id="removeFile">移除</button></div>
-<div id="longControls" class="row" hidden><button id="longPause">暂停后续</button><button id="longStop">停止后续</button></div>
+<div id="longControls" hidden>
+<div class="row"><strong id="longStage" role="status"></strong><span id="longCount"></span></div>
+<progress id="longMeter" aria-label="已核实的短片"></progress>
+<div class="row"><button id="longPause">暂停后续</button><button id="longStop">停止后续</button></div>
+</div>
 <div id="message" role="status" aria-live="polite"></div>
 <div id="composer"><textarea id="idea" aria-label="创作需求" placeholder="描述成品，或说「把上一张图做成视频」" rows="3" maxlength="5000"></textarea>
 <div class="row"><label class="button attach">＋ 素材<input type="file" id="file" hidden accept="image/png,image/jpeg,image/webp,video/*,.txt,.md"></label>

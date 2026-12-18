@@ -74,7 +74,7 @@ export async function sample(file,n=6,expected={}){
     return {frames,summary,duration:v.duration,changes,black,width:w,height:h}
   }finally{release(v)}
 }
-export async function compose({clips,voice,ratio,canvas,progress,signal}){
+export async function compose({clips,voice,ratio,canvas,progress,signal,onClipDone}){
   if(!clips.length)throw Error('请先导入片段。')
   const type=['video/mp4;codecs=avc1.42E01F,mp4a.40.2','video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))
   if(!type)throw Error('浏览器没有可用的视频编码器。')
@@ -139,6 +139,7 @@ export async function compose({clips,voice,ratio,canvas,progress,signal}){
       }while(v.currentTime<end&&!v.ended)
       v.pause()
       release(v);delete videos[i]
+      onClipDone?.(i+1)
       if(next){
         prepared=await next
         if(prepared.error)throw prepared.error
