@@ -50,7 +50,10 @@ export function changesFor(item,form){
   const changes=[]
   const put=(n,name,v)=>{
     if(v===undefined||v===''||v===null)return
-    if(!field(n,name))fail('找不到可编辑的 '+name+' 参数。')
+    if(!field(n,name)){
+      if(name==='prompt'&&n?.promptIssue)fail('#'+n.id+' '+n.promptIssue)
+      fail((n?'#'+n.id+' ':'')+'找不到可编辑的 '+name+' 参数。')
+    }
     changes.push({id:n.id,name,value:v})
   }
   if(kind==='image'){

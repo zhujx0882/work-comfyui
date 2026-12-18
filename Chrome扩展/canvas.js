@@ -86,6 +86,11 @@ export async function canvas(request = {}, offline = null) {
       return Object.keys(selection||{})
     }
     const selected=readSelection()
+    // H3 replaces the original multiline editor with a structured overlay.
+    // Only a single, literal text part can be mirrored without losing references.
+    const h3Doc=n=>n.properties?.minimax_h3_prompt_reference_doc
+    const plainDoc=(doc,value)=>doc?.version===1&&doc.text===value&&Array.isArray(doc.parts)&&
+      doc.parts.length===1&&doc.parts[0]?.type==='text'&&doc.parts[0].text===value
     const nodes = graph._nodes.map(n => {
       const id=String(n.id), fields=[], inputs=[]
       const layout=offline?n.layout:n
@@ -122,10 +127,25 @@ export async function canvas(request = {}, offline = null) {
         const l = graph.links?.get?.(i.link) ?? graph.links?.[i.link]
         inputs.push({name:text(i.name),from:String(l?.origin_id ?? '?'),slot:l?.origin_slot??l?.slot??null})
       }
+      const h3=!offline&&n.type==='MiniMaxH3Easy'
+      let promptIssue=''
+      if(h3){
+        const prompts=(n.widgets||[]).filter(w=>w?.name==='prompt')
+        const w=prompts[0]
+        if(inputs.some(i=>i.name==='prompt'))promptIssue='提示词由上游节点输入，请核对连接。'
+        else if(!w)promptIssue='未找到原始提示词控件，请检查 H3 节点是否加载完整。'
+        else if(prompts.length!==1)promptIssue='有多个同名提示词控件，无法安全选择。'
+        else if(typeof w.value!=='string'||!valueOK(w.value))promptIssue='原始提示词不是可编辑的普通文本，或内容过长、含密钥。'
+        else if(h3Doc(n)!=null&&!plainDoc(h3Doc(n),w.value))promptIssue='提示词包含素材引用或结构化内容与原文不一致，请在 H3 核对原始提示词。'
+        else if(w.disabled||w.options?.readOnly||w.options?.serialize===false)promptIssue='原始提示词控件只读、已禁用或不参与提交。'
+      }
       for (const w of n.widgets || []) {
         const name=w?.name
+        const h3Text=h3&&name==='prompt'
+        if(h3Text&&promptIssue)continue
+        const original=h3Text&&(/hidden/i.test(w.type)||/converted-widget/i.test(w.type)&&plainDoc(h3Doc(n),w.value))
         if (!name || typeof name !== 'string' || name.startsWith('@') || secret.test(name) || name.length>120 ||
-            /button|converted-widget|password|upload/i.test(w.type) || (/hidden/i.test(w.type)&&name!=='media_state') ||
+            /button|password|upload/i.test(w.type) || (!original&&(/converted-widget/i.test(w.type)||/hidden/i.test(w.type)&&name!=='media_state')) ||
             w.disabled || w.options?.serialize===false || w.options?.readOnly ||
             inputs.some(i=>i.name===name) || n.widgets.filter(z=>z?.name===name).length!==1) continue
         const value=w.value
@@ -144,10 +164,10 @@ export async function canvas(request = {}, offline = null) {
           field.drop=!offline&&typeof n.onDragDrop==='function'
         }
         fields.push(field)
-        refs.set(JSON.stringify([id,name]),{n,w,field})
+        refs.set(JSON.stringify([id,name]),{n,w,field,h3Text})
       }
       const ports=items=>(items||[]).map((slot,i)=>({i,name:text(slot.name),type:text(slot.type)}))
-      return {id,type:text(n.type || ''),title:text(layout?.title || n.title || n.type || id),fields,inputs,meta,
+      return {id,...(promptIssue?{promptIssue}:{}),type:text(n.type || ''),title:text(layout?.title || n.title || n.type || id),fields,inputs,meta,
         ports:{in:ports(n.inputs),out:ports(layout?.outputs || n.outputs)}}
     })
     if(new Set(nodes.map(n=>n.id)).size!==nodes.length)throw Error('画布存在重复的节点编号，无法安全定位。')
@@ -420,6 +440,11 @@ export async function canvas(request = {}, offline = null) {
       for(const {n,field,w} of entries){
         if(field.meta)continue
         const inputs=output[String(n.id)]?.inputs
+        if((request.videoSave||request.changes||inputs)&&n.type==='MiniMaxH3Easy'&&field.name==='prompt'&&
+          (output[String(n.id)]?.class_type!=='MiniMaxH3Easy'||typeof inputs?.prompt!=='string')){
+          mismatches.push('#'+n.id+' 缺少可核对的 H3 提示词')
+          continue
+        }
         if(!inputs||!Object.hasOwn(inputs,field.name)||Array.isArray(inputs[field.name])){skipped++;continue}
         compared++
         if(w.value===inputs[field.name])continue
@@ -692,14 +717,17 @@ export async function canvas(request = {}, offline = null) {
             (f.min!=null && value<f.min) || (f.max!=null && value>f.max)))) throw Error(name+' 的值不符合节点要求。')
       return {...ref,old,value}
     })
-    async function set({n,w},v) {
+    async function set({n,w,h3Text},v) {
       const el=w.inputEl || w.element
+      const doc=h3Text?h3Doc(n):null
+      if(doc!=null&&!plainDoc(doc,w.value)&&!plainDoc(doc,v))throw Error('H3 提示词已在页面中修改，请重新读取。')
       w.value=v
       if (w._state && typeof w._state==='object' && 'value' in w._state) w._state.value=v
       if (typeof v==='string' && /^(TEXTAREA|INPUT)$/.test(el?.tagName) && el.value!==v) {
         el.value=v
         el.dispatchEvent(new Event('input',{bubbles:true}))
       }
+      if(doc!=null&&h3Doc(n)===doc&&doc.text!==v)doc.text=doc.parts[0].text=v
       await w.callback?.(v,view,n,[0,0],undefined)
       if(!offline&&w.name==='media_state'){
         n.properties??={}
@@ -737,6 +765,8 @@ export async function canvas(request = {}, offline = null) {
       }
       if(fingerprint()!==token)throw Error('操作期间画布已切换。')
       for (const j of jobs) {
+        if(j.h3Text&&h3Doc(j.n)!=null&&!plainDoc(h3Doc(j.n),j.value))
+          throw Error('H3 结构化提示词与提交值不一致。')
         if (j.w.value!==j.value || (!j.field.meta && !j.n.widgets.includes(j.w)) || !graph._nodes.includes(j.n))
           throw Error(j.field.name+' 未能保持新值。')
       }
