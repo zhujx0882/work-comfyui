@@ -97,9 +97,17 @@ export async function checkVideoPrompt(item,change){
   await fresh(t)
 }
 const review=(t,args)=>dispatch(t,{task:'review',expected:expectedGraph(t),...args})
+async function checkSubmissionPage(t){
+  if(navigator.onLine===false)fail('当前设备已离线，未提交生成。')
+  const page=await readTaskList(t)
+  if(['network','reload','watermark'].includes(page?.hint))
+    fail(page.hint==='watermark'?'请先在原页处理水印提示。尚未提交。':'原页显示网络响应失败。请先恢复连接，尚未提交。')
+  return page
+}
 export async function preflight(item,transfer){
   const {t,kind,focus}=item
   await checkFree(t)
+  await checkSubmissionPage(t)
   if(kind==='image'){
     const {image,positive}=await review(t,{identify:true,chain:true})
     if(!image||positive!==focus)fail('正面提示词与计划不一致，未提交。')
@@ -151,6 +159,8 @@ export async function submit(item,meta,request,output,options){
   const {check,status}=options
   await noPending()
   const seen=await baseline(t)
+  const page=await checkSubmissionPage(t)
+  for(const card of page?.items||[])if(!seen.includes(card.id))seen.push(card.id)
   await fresh(t)
   check()
   const record={id:crypto.randomUUID(),kind,tabId:t.tabId,from:meta.from,to:meta.to,project:meta.project,
@@ -159,12 +169,26 @@ export async function submit(item,meta,request,output,options){
   if(kind==='video')record.saveNode=request.videoSave
   if(kind==='video'&&meta.sourcePNG)record.sourcePNG=meta.sourcePNG
   const save=()=>chrome.storage.local.set({[ledgerKey]:record})
-  if(options.beforeSubmit)await options.beforeSubmit(record)
   await save()
-  check()
-  const initial=await dispatch(t,{task:'run',expected:expectedGraph(t),...request})
+  let initial,entered=false
+  try{
+    if(options.beforeSubmit)await options.beforeSubmit(record)
+    check()
+    entered=true
+    initial=await dispatch(t,{task:'run',expected:expectedGraph(t),...request})
+  }catch(e){
+    // Only a positive pre-queue signal permits rollback. Transport loss may
+    // occur after platform acceptance, so never clear that pending record.
+    if(!entered||e.beforeQueue){
+      await archive(record,'提交前停止')
+      if(options.beforeQueueStop)await options.beforeQueueStop(record)
+    }
+    throw e
+  }
   if(!initial.ticket)fail('本次跟踪号缺失，请在平台核对任务。')
+  record.watch={id:record.id,tabId:t.tabId,doc:t.doc,ticket:initial.ticket}
   if(initial.confirmed)record.task=initial.id
+  else if(!initial.sending)record.phase=initial.phase
   await save()
   await watch(record,t,initial)
   let lastRead=0,card=null
@@ -203,9 +227,23 @@ export async function submit(item,meta,request,output,options){
     }
     return next
   }
-  const done=await waitForTask(initial,poll,s=>{
-    status((kind==='image'?'① 图片':'视频')+' · '+s.phase+(s.confirmed?' · '+s.id:''))
-  },check)
+  let done
+  try{
+    done=await waitForTask(initial,poll,s=>{
+      status((kind==='image'?'① 图片':'视频')+' · '+s.phase+(s.confirmed?' · '+s.id:''))
+    },check)
+  }catch(e){
+    if(!record.task&&(await pending())?.id===record.id){
+      record.phase='受理待核对'
+      const state=await dispatch(t,{task:'status'}).catch(()=>null)
+      if(state?.ticket===initial.ticket&&!state.confirmed){
+        record.phase=state.phase
+        record.eventCount=state.candidates.length
+      }
+      await save()
+    }
+    throw e
+  }
   record.phase='平台执行完成'
   await save()
   return {done,record}

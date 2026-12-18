@@ -2,14 +2,14 @@ import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
 import {titles,presets,prepare,draft,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,noPending,scan,fail,checkFree,changesFor,preflight,writePlan,imageStage,videoStage} from './engine.js'
-import {locked,archive,findCards,pending,persistReceipt} from './recovery.js'
+import {locked,archive,findCards,pending,persistReceipt,returnToPreview,resumeWatch} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
 import {defaultModel,supportsImages,ask} from './plan.js'
 import {addFiles} from './attachments.js'
 import {checkOriginal} from './chain.js'
 import {pngDigest} from './media.js'
 import {allItems,saveItem,removeItem,download,projectData} from './library.js'
-import {longEditor} from './long.js'
+import {longEditor,shotPrompt} from './long.js'
 import {sample,compose} from './film.js'
 
 const $=id=>document.getElementById(id)
@@ -514,12 +514,12 @@ async function runPlan(){
   const simulated=structuredClone(work)
   const inputs=sequence?sequence.map(shot=>({...base,...shot})):Array(n).fill(base)
   const batches=inputs.map((values,i)=>simulated.map((c,j)=>{
-    const step=actions(c,values,i)
+    const step=actions(c,sequence&&c.kind==='video'?{...values,motion:shotPrompt(values)}:values,i)
     for(const change of step.changes)field(c.t.snap.nodes.find(x=>x.id===change.id),change.name).value=change.value
     return {...step,t:work[j].t}
   }))
   const count=automatic?2*n:n
-  const preview=batches.map((list,i)=>(sequence?'镜头 '+(i+1)+(automatic?' · '+inputs[i].seconds+' 秒':'')+'\n'+inputs[i].scene+(automatic?'\n'+inputs[i].motion:'')+'\n':n>1?'第 '+(i+1)+' 项\n':'')+summarize(list,sequence?1:n,manual)).join('\n\n')
+  const preview=batches.map((list,i)=>(sequence?'镜头 '+(i+1)+(automatic?' · '+inputs[i].seconds+' 秒':'')+'\n'+(automatic?shotPrompt(inputs[i]):inputs[i].scene)+'\n':n>1?'第 '+(i+1)+' 项\n':'')+summarize(list,sequence?1:n,manual)).join('\n\n')
   const transfer=!manual&&(automatic||kind==='video'&&reference)
   const extra=transfer?'\n允许把 PNG 原图上传到指定视频页并替换参考图。':kind==='video'&&!manual?'\n沿用视频画布中的参考图，请先核对缩略图。':''
   await noPending()
@@ -612,7 +612,7 @@ function sourceReceipt(parent,record){
 let renderVersion=0
 async function displayPending(){
   const version=++renderVersion
-  const [record,{studioEvidence,studioWatch:w}]=await Promise.all([
+  const [record,{studioEvidence,studioWatch:sessionWatch}]=await Promise.all([
     pending(),chrome.storage.session.get(['studioEvidence','studioWatch'])
   ])
   if(version!==renderVersion)return
@@ -622,10 +622,17 @@ async function displayPending(){
   box.dataset.pending=record?.id||''
   box.replaceChildren();box.hidden=!record
   if(!record)return
+  const w=sessionWatch?.id===record.id?sessionWatch:await resumeWatch(record,live).catch(()=>null)
+  if(version!==renderVersion)return
   const evidence=studioEvidence?.id===record.id?studioEvidence:null
   const task=record.task||evidence?.status?.id
   el('h2',box,shotLabel(record)+titles[record.kind]+' · '+(task||'回执待核对'))
   el('p',box,fmt(record.time)+' · '+(evidence?.status?.complete?'平台已完成':record.phase)+'。先核对网页和费用，避免重复提交。')
+  if(record.shot&&!task){
+    const detail=record.eventCount?'原页有 '+record.eventCount+' 条执行事件，需按任务号核对。':
+      '还没有可确认的任务号。请在账单中核对上方提交时间和工作流，旧任务不能用于本次续接。'
+    el('p',box,detail)
+  }
   sourceReceipt(box,record)
   const target=record.kind==='video'?record.to:record.from
   const t=w?.id===record.id?live.find(t=>t.tabId===w.tabId&&t.doc===w.doc&&handoffKey(t)===target):null
@@ -652,6 +659,12 @@ async function displayPending(){
       if(current?.id!==record.id||current.task&&current.task!==task)fail('记录已更新，请重新核对。')
       let state=await dispatch(t,{task:'status'})
       if(!w.ticket||state.ticket!==w.ticket)fail('原页已变化，请从账单核对。')
+      if(!state.confirmed&&!state.candidates.length){
+        const cards=await findCards(record)
+        list(cards)
+        fail(cards.length?'任务列表有新记录，原页还没有对应的执行事件。请核对账单，暂勿重做。':
+          state.phase+' 暂无对应执行事件。先刷新账单，若确认未受理，可恢复预览。')
+      }
       if(!state.confirmed&&state.candidates.length){
         const id=prompt('请从平台账单核对提交时间和任务号。仅输入本次的完整任务号，未核对请取消。')
         if(!id)return
@@ -706,6 +719,19 @@ async function displayPending(){
       await resumeImage(file,record)
     })
   }
+  if(record.shot&&!task){
+    button(box,'账单确认未受理，恢复预览',async()=>{
+      if(!await askUser('确认平台没有受理第 '+record.shot.index+' 段？',
+        fmt(record.time)+' · '+titles[record.kind]+'\n请先刷新平台账单，确认本次无对应任务、无扣费，且网页没有排队或生成中的任务。仅恢复这一段的编辑和预览，保留脚本与已核实的素材。不会提交生成。若不确定，请取消。','已核实，只恢复预览'))return
+      await locked(async()=>{
+        const {live:now}=await scan()
+        await returnToPreview(record,now)
+      })
+      await displayPending()
+      await long.syncReceipt(record)
+      say('已恢复第 '+record.shot.index+' 段预览，未重新提交。可从「我的作品」打开原项目。')
+    })
+  }
   button(box,'核对后结束跟踪',async()=>{
     if(!await askUser('结束跟踪？','确认平台任务已结束或未被受理。结束跟踪不会取消任务，重做可能重复扣费。','已核对，结束'))return
     await locked(async()=>{
@@ -713,14 +739,14 @@ async function displayPending(){
       if(current?.id!==record.id||current.task&&current.task!==task)fail('回执已变化，请重新核对。')
       if(t){
         const state=await dispatch(t,{task:'status'})
-        const {studioWatch:w}=await chrome.storage.session.get('studioWatch')
         if(w?.id===record.id&&state.ticket===w.ticket&&(state.waiting||state.active))
           await dispatch(t,{task:'release',ticket:state.ticket})
       }
       await archive({...record,task},'手动核对')
     })
     await displayPending()
-    say('已结束本次跟踪，没有重试。')
+    await long.syncReceipt(record)
+    say('已结束本次跟踪，没有重试。未取得视频时，请核对后导入或重置该段。')
   },'link')
 }
 

@@ -1,7 +1,7 @@
 // Runs in the selected document. Only proposed values cross into the page.
 // The offline editor supplies a local graph with the same widget interface.
 export async function canvas(request = {}, offline = null) {
-  let unlock
+  let unlock,queueEntered=false
   try {
     if (!offline && (location.protocol !== 'https:' || !/(^|\.)runninghub\.(cn|ai)$/i.test(location.hostname))) return null
     const jsonWire=typeof request.structureJSON==='string'
@@ -53,9 +53,14 @@ export async function canvas(request = {}, offline = null) {
       const {filename,subfolder}=j.picture
       const params=new URLSearchParams({filename,subfolder,type:'output'})
       const url=new URL(api.apiURL('/view?'+params),location.href)
-      if(url.origin!==location.origin||!url.pathname.endsWith('/view')||url.username||url.password)throw Error('原图地址不在当前编辑器。')
-      const res=await fetch(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(video?90000:30000)})
-      if(!res.ok||!res.body)throw Error('无法读取平台原图。')
+      if(url.origin!==location.origin||!url.pathname.endsWith('/view')||url.username||url.password)throw Error(video?'视频地址不在当前编辑器，请按任务号下载后导入。':'原图地址不在当前编辑器。')
+      let res
+      try{res=await fetch(url,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(video?90000:30000)})}
+      catch(e){
+        if(video)throw Error('平台已完成，视频读取超时或连接失败。可按任务号下载后导入，无需重新生成。')
+        throw e
+      }
+      if(!res.ok||!res.body)throw Error(video?'平台已完成，视频读取失败（HTTP '+res.status+'）。请按任务号下载并导入，勿重做。':'无法读取平台原图。')
       const reader=res.body.getReader(),parts=[]
       let size=0
       while(true){
@@ -537,7 +542,7 @@ export async function canvas(request = {}, offline = null) {
       let job=window[slot]
       // An editor can outlive an extension reload. Refresh obsolete listeners
       // only when starting a new, unlocked job. Never discard pending tickets.
-      const obsolete=request.task==='run'&&job&&job.version!==6&&!job.active&&!job.waiting&&!job.sending
+      const obsolete=request.task==='run'&&job&&job.version!==7&&!job.active&&!job.waiting&&!job.sending
       if(!job||obsolete||job.graph!==graph||job.api!==api||job.flow!==flow){
         if(request.task!=='status'&&request.task!=='run')throw Error('执行环境已变更。')
         job?.clear?.()
@@ -548,7 +553,7 @@ export async function canvas(request = {}, offline = null) {
         const candidates=new Map()
         const empty=()=>({id:'',phase:'尚未提交任务',time:0,active:false,waiting:false,stopping:false,
           sending:false,confirmed:false,ticket:'',terminal:false,failure:null,picture:undefined})
-        job={version:6,api,graph,flow,...empty(),
+        job={version:7,api,graph,flow,...empty(),
           status(){
             const {phase,time,active,id,stopping,confirmed,ticket,sending,waiting,failure}=this
             return {ok:true,phase,time,active,id,stopping,confirmed,ticket,sending,waiting:waiting||sending,failure,
@@ -569,14 +574,21 @@ export async function canvas(request = {}, offline = null) {
             this.runKey=runKey
             this.saveNode=saveNode
             let result
-            try{result=await app.queuePrompt(0,1)}catch{
-              this.phase='提交状态未知，请核对网页任务列表。不会自动重试。'
+            try{result=await app.queuePrompt(0,1)}catch(e){
+              const hint=/timeout|timed out|超时/i.test(e?.name+' '+e?.message)?'排队请求超时':
+                /fetch|network|offline|网络/i.test(e?.message)?'排队连接异常':'排队接口异常'
+              this.phase=hint+'，受理状态未知，请核对任务和账单。不会自动重试。'
               return
             }finally{this.sending=false}
-            const id=validId(result?.prompt_id)||validId(result?.promptId)
+            // Accept only unambiguous string IDs from the queue response.
+            // A numeric 19-digit ID would already have lost precision.
+            const ids=new Set([result,result?.data].flatMap(r=>[validId(r?.prompt_id),validId(r?.promptId),
+              ...[r?.taskId,r?.task_id].map(v=>typeof v==='string'&&/^\d{15,24}$/.test(v)?v:'')]).filter(Boolean))
+            const id=ids.size===1?[...ids][0]:''
             // Some frontends return false even after POST /prompt was accepted.
             // Preserve any early events and prevent an unconfirmed resubmission.
-            if(id)this.bind(id)
+            if(ids.size>1)this.phase='排队返回的编号不一致，请对照平台账单。'
+            else if(id&&!result?.error)this.bind(id)
             else if(result===false||result?.error)this.phase='提交结果待核对，请先查网页任务列表，勿重复提交。'
             else this.phase='页面未返回任务编号，请对照网页任务列表核对回执。'
           },
@@ -654,7 +666,15 @@ export async function canvas(request = {}, offline = null) {
       }
       if(request.task==='status')return job.status()
       if(request.task==='match'){job.match(request.id,request.ticket);return job.status()}
-      if(request.task==='release'){job.release(request.ticket);return job.status()}
+      if(request.task==='release'){
+        if(request.ifNoEvidence){
+          const s=job.status()
+          if(s.active||s.sending||s.confirmed||s.id||s.candidates.length)
+            throw Error('刚收到执行事件，请重新核对。')
+        }
+        job.release(request.ticket)
+        return job.status()
+      }
       if(request.task==='stop'){
         if(!capabilities.stop||!job.confirmed||!job.active||!job.id||request.id!==job.id||request.ticket!==job.ticket||job.stopping)throw Error('目标任务已变化、编号未核实或已请求中断。')
         job.stopping=true
@@ -667,7 +687,10 @@ export async function canvas(request = {}, offline = null) {
       if(request.task!=='run'||!capabilities.run||!capabilities.events)throw Error('页面未开放完整提交与事件接口。')
       if(app.processingQueue)throw Error('网页已有提交请求正在处理，请稍后核对任务列表。')
       if(job.active||job.sending||job.waiting)throw Error('已有任务或请求等待确认，未重复提交。')
-      await Promise.race([job.submit(recoveryKey(),request.chain?.save||request.videoSave,!!request.videoSave),new Promise(resolve=>setTimeout(resolve,2500))])
+      if(navigator.onLine===false)throw Error('当前编辑器已离线，未提交生成。')
+      const runKey=recoveryKey()
+      queueEntered=true
+      await Promise.race([job.submit(runKey,request.chain?.save||request.videoSave,!!request.videoSave),new Promise(resolve=>setTimeout(resolve,2500))])
       return job.status()
     }
     if(request.upload){
@@ -894,6 +917,6 @@ export async function canvas(request = {}, offline = null) {
       view.setDirty?.(true,true)
     }
     return {ok:true}
-  } catch(e) { return {error:String(e.message || e)} }
+  } catch(e) { return {error:String(e.message || e),...(request?.task==='run'&&!queueEntered?{beforeQueue:true}:{})} }
   finally {unlock?.()}
 }

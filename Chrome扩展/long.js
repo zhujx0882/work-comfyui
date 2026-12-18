@@ -13,10 +13,18 @@ export function splitDuration(n){
   if(!Number.isInteger(n)||n<1||n>600)fail('总时长请填 1 至 600 的整数。')
   return Array.from({length:Math.ceil(n/10)},(_,i)=>Math.min(10,n-i*10))
 }
+// All sources (reference, previous frame or freshly generated still) need
+// the scene as well as camera motion. Earlier local drafts embedded both.
+export function shotPrompt(shot){
+  const scene=shot.scene?.trim()||'',motion=shot.motion?.trim()||''
+  if(!scene||motion===scene||motion.startsWith(scene+'，')||motion.startsWith(scene+'。'))return motion
+  const goal=scene.replace(/[，。；,;]+$/,'')
+  return goal+'。'+motion
+}
 export function longDraft(idea,seconds,mode,ref,ai=[]){
   const parts=splitDuration(seconds)
   const copy=storySpec(idea).copy
-  const script=copy||idea.replace(/(?:制作|生成|做)?\s*\d+\s*(?:秒|分钟)(?:的)?/g,'').replace(/(?:16:9|9:16|1:1|720p|480p|参考图|视频|短片)/gi,'').replace(/^[，,。\s]+/,'')||'保持原场景'
+  const script=copy||idea.replace(/(?:制作|生成|做)?\s*\d+\s*(?:秒|分钟)(?:的)?/g,'').replace(/(?:16:9|9:16|1:1|720p|480p|参考图|视频|短片)/gi,'').replace(/[，,]{2,}/g,'，').replace(/^[，,。\s]+|[，,。\s]+$/g,'')||'保持原场景'
   const lines=script.split(/[。；\n]+/).map(x=>x.trim()).filter(Boolean)
   const verbs=['交代环境，缓慢推近','平稳跟随主体，保持光线和动作连贯','侧向平移，突出细节','缓慢拉远，保留自然余韵']
   if(ai.length&&ai.length!==parts.length)fail('分镜数量不符，请按计划镜数重新规划。')
@@ -26,9 +34,9 @@ export function longDraft(idea,seconds,mode,ref,ai=[]){
     const cut=mode==='story'||mode==='mixed'&&(i%3===0||/转场|换景|切换场景/.test(scene))
     const source=i===0?(ref?'ref':'fresh'):cut?'fresh':'tail'
     const direction=verbs[i===0?0:i===parts.length-1?3:1+(i-1)%2]
-    const motion=ai[i]?.motion||[scene,direction].join('，')
+    const motion=ai[i]?.motion||direction
     const caption=ai[i]?.caption||(copy&&lines.length===parts.length?scene:'')
-    return {scene:source==='fresh'&&!ai[i]?scene+'，'+direction:scene,motion,seconds,source,caption:caption.slice(0,51),state:'waiting'}
+    return {scene,motion,seconds,source,caption:caption.slice(0,51),state:'waiting'}
   })
 }
 const todo=s=>['waiting','ready'].includes(s.state)
@@ -202,7 +210,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     download(new Blob([data],{type:'text/plain;charset=utf-8'}),'subtitles.srt')
   })
   const input=(s,kind)=>kind==='image'?{scene:s.scene,ratio:project.ratio}:
-    {motion:s.motion,seconds:s.seconds,ratio:project.ratio,quality:project.quality}
+    {motion:shotPrompt(s),seconds:s.seconds,ratio:project.ratio,quality:project.quality}
   const step=(target,s)=>({...target,changes:changesFor(target,input(s,target.kind))})
   async function routes(){
     const container=$('longRoutes')
@@ -287,7 +295,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     }
     for(const s of work){
       const i=project.shots.indexOf(s)
-      if(!s.motion.trim()||needsImage(s)&&!s.scene.trim())return '请补全第 '+(i+1)+' 段的画面与运镜。'
+      if(!s.motion.trim()||!s.scene.trim())return '请补全第 '+(i+1)+' 段的画面与运镜。'
       if(s.source==='ref'&&!project.ref)return '请先添加参考图。'
       if(s.source==='tail'&&!project.shots[i-1]?.file&&!work.includes(project.shots[i-1]))return '第 '+(i+1)+' 段需要上一段视频。'
     }
@@ -297,7 +305,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     const shots=project.shots,finished=updateCount()
     $('longName').textContent=project.title
     const waiting=shots.findIndex(unresolved)
-    const message=waiting>=0?'请先处理第 '+(waiting+1)+' 段的回执或短片。':allDone()?'':issue(shots.filter(todo))
+    const missing=shots[waiting]?.state==='missing'
+    const message=waiting>=0?'第 '+(waiting+1)+' 段'+(missing?'缺少短片。先取回或导入，避免重复生成。':'的任务尚未核实，后续已暂停。请核对提交时间和账单。'):allDone()?'':issue(shots.filter(todo))
     const done=allDone(),busy=active()
     const scope=finished?'剩余 '+(shots.length-finished)+' 段':'全部 '+shots.length+' 段'
     $('longReview').hidden=busy
@@ -309,7 +318,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     $('longGuide').className=message?'error':''
     $('longGuide').textContent=done?'本机合成不消耗生成积分。合成时请保持页面在前台。':
       message||'预览不扣积分。弹窗中点「确认生成」才会提交。'
-    $('longStart').hidden=busy||done
+    $('longResolve').hidden=busy||waiting<0
+    $('longResolve').textContent=waiting<0?'核对本段':(missing?'处理第 ':'核对第 ')+(waiting+1)+(missing?' 段短片':' 段回执')
+    $('longStart').hidden=busy||done||waiting>=0
     $('longStart').disabled=busy||!!message||done
     $('longStart').textContent='预览并确认'+scope
     $('longCompose').hidden=$('longCompose').disabled=busy||!done
@@ -366,18 +377,15 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       const source=el('select',el('label',row,'起始画面'))
       for(const [key,name] of Object.entries(labels))if(!(key==='tail'&&!i||key==='ref'&&!project.ref))source.add(new Option(name,key))
       source.value=s.source;source.disabled=s.state!=='waiting'
-      const fields={}
       for(const [key,title] of [['scene','画面'],['motion','运镜与动作'],['caption','字幕']]){
         const label=el('label',row,title)
         const f=el(key==='caption'?'input':'textarea',label)
-        fields[key]=label
         f.value=s[key];f.maxLength=key==='caption'?51:5000
         f.disabled=key==='scene'?s.state!=='waiting':key==='motion'&&!todo(s)
         f.oninput=()=>{s[key]=f.value;clearMovie();budget()}
       }
-      fields.scene.hidden=s.source!=='fresh'
       source.onchange=act(async()=>{
-        s.source=source.value;fields.scene.hidden=s.source!=='fresh'
+        s.source=source.value
         await routes()
       })
       if(s.imageTask)el('p',row,'图片任务 '+s.imageTask)
@@ -385,7 +393,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       if(s.summary)el('p',row,s.summary)
       const actions=el('div',row,'','row')
       if(s.file)button(actions,'下载分段',()=>download(s.file,'shot-'+String(i+1).padStart(3,'0')+(s.file.type.includes('webm')?'.webm':'.mp4')))
-      if(s.state==='waiting'||s.state==='ready'){
+      if(todo(s)&&!project.shots.some(unresolved)){
         button(actions,'单段预览',()=>run(i))
       }
       if(s.state==='missing'&&s.videoTask){
@@ -430,9 +438,26 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
   }
   async function reconcile(item){
     const {studioLog=[]}=await chrome.storage.local.get('studioLog')
+    let restored=false
     for(const s of item.shots.filter(x=>['image','video'].includes(x.state))){
       const receipt=studioLog.find(e=>e.id===s.receipt&&e.project===item.id&&e.kind===s.state)
-      if(!receipt?.task)continue
+      if(!receipt)continue
+      if(!receipt.task&&['已核对未受理','提交前停止'].includes(receipt.result)&&
+         receipt.shot?.index===item.shots.indexOf(s)+1&&receipt.shot.total===item.shots.length){
+        delete s.receipt
+        s.state=s.png?'ready':'waiting'
+        restored=true
+        continue
+      }
+      if(receipt.result==='手动核对'){
+        s.state='missing'
+        if(receipt.task){
+          if(receipt.kind==='video')s.videoTask=receipt.task
+          else s.imageTask=receipt.task
+        }
+        continue
+      }
+      if(!receipt.task||!['视频完成','已核实 PNG'].includes(receipt.result))continue
       if(s.state==='video'){
         s.state='missing';s.videoTask=receipt.task
       }else{
@@ -440,6 +465,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
         if(image){s.png=image.file;s.imageTask=image.task;s.state='ready'}
       }
     }
+    if(restored)await save()
     draw();await routes()
   }
   async function render(){
@@ -468,6 +494,18 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     finally{editor=null;running(false)}
   }
   $('longCompose').onclick=act(render)
+  $('longResolve').onclick=()=>{
+    const i=project.shots.findIndex(unresolved)
+    if(i<0)return
+    const shot=project.shots[i]
+    const box=$('alert')
+    const row=$('longShots').children[i]
+    row.open=true
+    const destination=!box.hidden&&box.dataset.pending===shot.receipt?box:row
+    destination.tabIndex=-1
+    destination.focus({preventScroll:true})
+    destination.scrollIntoView({block:'start'})
+  }
   $('longStart').onclick=act(()=>run())
   async function run(index){
     if(project.shots.some(unresolved))fail('请先处理待核对的任务或补齐短片。')
@@ -479,12 +517,12 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     const preview=work.map(s=>{
       if(needsImage(s))step(image,s)
       step(video,s)
-      return '第 '+(project.shots.indexOf(s)+1)+' 段 · '+s.seconds+' 秒 · '+(s.png?'沿用已核实原图':labels[s.source])+'\n'+(needsImage(s)?s.scene+'\n':'')+s.motion
+      return '第 '+(project.shots.indexOf(s)+1)+' 段 · '+s.seconds+' 秒 · '+(s.png?'沿用已核实原图':labels[s.source])+'\n'+(needsImage(s)?'首帧：'+s.scene+'\n':'')+'视频：'+shotPrompt(s)
     })
     const pageNames=[work.some(needsImage)&&image.t.label,video.t.label].filter(Boolean)
     const scope=index!==undefined?'第 '+(index+1)+' 段':(work.length===project.shots.length?'全部 ':'剩余 ')+work.length+' 段'
     if(!await askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
-      pageNames.join(' → ')+'\n'+cost(work)+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。遇到异常停止，不重试。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
+      pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。遇到异常停止，不重试。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
     running(true)
     try{
       await locked(async()=>{
@@ -505,7 +543,12 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
           const confirmReceipt=(card,record)=>askUser('\u6838\u5bf9\u7b2c '+(i+1)+' \u6bb5'+(record.kind==='image'?'\u56fe\u7247':'\u89c6\u9891')+'\u4efb\u52a1\u53f7',
             '\u63d0\u4ea4\u65f6\u95f4 '+new Date(record.time).toLocaleString()+'\n\u539f\u9875\u4efb\u52a1 '+card.id+' \u00b7 '+card.phase+
             '\n\u8bf7\u5bf9\u7167\u5e73\u53f0\u7684\u4efb\u52a1\u7f16\u53f7\u3001\u5de5\u4f5c\u6d41\u548c\u65f6\u95f4\u3002\u786e\u8ba4\u540e\u5c06\u6309\u539f\u8ba1\u5212\u7ee7\u7eed\u3002\u53d6\u6d88\u5c06\u6682\u505c\u540e\u7eed\u6b65\u9aa4\uff0c\u5df2\u63d0\u4ea4\u7684\u4efb\u52a1\u4ecd\u53ef\u80fd\u6263\u8d39\u3002','\u7f16\u53f7\u4e00\u81f4\uff0c\u7ee7\u7eed\u8ddf\u8e2a')
-          const options={status,check,confirmReceipt,beforeSubmit:async record=>{
+          const options={status,check,confirmReceipt,beforeQueueStop:async record=>{
+            if(s.receipt!==record.id)return
+            delete s.receipt
+            s.state=s.png?'ready':'waiting'
+            await save()
+          },beforeSubmit:async record=>{
             status(record.kind==='image'?'正在提交图片，等待回执':'正在提交视频，等待回执')
             s.state=record.kind;s.receipt=record.id;await save()
           }}

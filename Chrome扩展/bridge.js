@@ -43,7 +43,11 @@ async function dispatch(t,request){
     result=r?.result
     if(result?.ok&&args.structure&&typeof result.json==='string')result.data=decode(result.json)
   }
-  if(!result?.ok)throw Error(result?.error || '画布已关闭或网页已刷新，请重新读取。')
+  if(!result?.ok){
+    const error=Error(result?.error || '画布已关闭或网页已刷新，请重新读取。')
+    if(request.task==='run'&&result?.beforeQueue===true)error.beforeQueue=true
+    throw error
+  }
   return result
 }
 async function execute(t,changes,undo=false,diagnosis=null,handoff=null){

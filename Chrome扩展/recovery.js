@@ -1,5 +1,5 @@
 // Non-mutating evidence gathering. The background never calls run, upload or match.
-import {readTaskList,handoffKey} from './bridge.js'
+import {readTaskList,handoffKey,dispatch} from './bridge.js'
 export const ledgerKey='studioPending'
 export const pending=async()=> (await chrome.storage.local.get(ledgerKey))[ledgerKey]
 export const locked=fn=>navigator.locks.request('rh-chain-run',{ifAvailable:true},lock=>{
@@ -36,6 +36,24 @@ export async function findCards(record){
     if(!found.has(card.id)||found.get(card.id).live||card.phase.includes('下载'))found.set(card.id,{...card,tabId:peers[i].id})
   }
   return [...found.values()].slice(0,8)
+}
+// Restore the browser-session pointer on the original open document only.
+// Older builds kept no persistent ticket. For those, allow a read-only
+// reconnection to an unnumbered wait from the original tab and time only.
+export async function resumeWatch(record,live){
+  if(!record?.tabId)return
+  const key=record.kind==='video'?record.to:record.from
+  const t=live.find(x=>x.tabId===record.tabId&&handoffKey(x)===key)
+  if(!t||record.watch&&record.watch.doc!==t.doc)return
+  const state=await dispatch(t,{task:'status'})
+  if(!state.ticket)return
+  if(record.watch){
+    if(record.watch.id!==record.id||record.watch.tabId!==t.tabId||record.watch.ticket!==state.ticket)return
+  }else if(record.task||state.confirmed||state.id||!state.waiting||!Number.isFinite(state.time)||
+    state.time<record.time||state.time>record.time+60000)return
+  if((await pending())?.id!==record.id)return
+  await watch(record,t,state)
+  return {id:record.id,tabId:t.tabId,doc:t.doc,ticket:state.ticket}
 }
 export async function watch(record,t,status){
   const ref={id:record.id,tabId:t.tabId,doc:t.doc,ticket:status.ticket}
@@ -110,4 +128,34 @@ export async function archive(record,result){
   if(kind==='video'&&record.sourcePNG)entry.sourcePNG=record.sourcePNG
   await chrome.storage.local.set({studioLog:[entry,...studioLog.filter(x=>x.id!==id)].slice(0,120)})
   if((await pending())?.id===id){await unwatch();await chrome.storage.local.remove(ledgerKey)}
+}
+
+// Only a user who has checked the bill can return an unacknowledged shot
+// to preview. Never infer rejection from a timeout or an empty task list.
+export async function returnToPreview(record,live){
+  const current=await pending()
+  if(!record.shot||current?.id!==record.id||current.task||current.project!==record.project)
+    throw Error('记录已更新，请重新核对任务。')
+  const target=current.kind==='video'?current.to:current.from
+  const session=(await chrome.storage.session.get('studioWatch')).studioWatch
+  const w=session?.id===current.id?session:current.watch
+  const t=live.find(x=>x.tabId===current.tabId&&handoffKey(x)===target)
+  if(!t)throw Error('请先切回原工作流标签页并刷新画布列表，核对是否有运行中的任务。')
+  const page=await readTaskList(t)
+  if(page?.hint==='network'||page?.hint==='reload'||navigator.onLine===false)
+    throw Error('网页连接异常，请恢复连接后再核对。')
+  if((page?.items||[]).some(card=>recentCard(card,current))||(await findCards(current)).length)
+    throw Error('发现新任务卡，请核对编号与账单，未解除跟踪。')
+  const state=await dispatch(t,{task:'status'})
+  if(state.active||state.sending||state.confirmed||state.id||state.candidates.length)
+    throw Error('原页有任务或执行事件，不能按未受理恢复。请读取原页回执。')
+  if(state.waiting){
+    // v0.20.5 retained the tab but no persistent ticket. An unnumbered
+    // legacy wait may be released only on that tab near submission time.
+    const match=w?w.id===current.id&&w.tabId===t.tabId&&w.doc===t.doc&&w.ticket===state.ticket:
+      state.time>=current.time&&state.time-current.time<=60000
+    if(!match||!state.ticket)throw Error('原页跟踪已变更，未解除其他任务。')
+    await dispatch(t,{task:'release',ticket:state.ticket,ifNoEvidence:true})
+  }
+  await archive(current,'已核对未受理')
 }
