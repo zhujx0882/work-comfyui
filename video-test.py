@@ -12,6 +12,16 @@ import numpy as np
 spec = importlib.util.spec_from_file_location("verify_video", Path(__file__).with_name("verify-video.py"))
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+
+def run_check(cli, options, code):
+    proc = subprocess.run(cli + options, capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    assert proc.returncode == code, (proc.stdout, proc.stderr)
+    assert str(Path(cli[3]).parent) not in proc.stdout
+    return json.loads(proc.stdout) if code != 2 else None
+
+
 with TemporaryDirectory() as folder:
     for moving in (True, False):
         path = Path(folder) / "fixture.mp4"
@@ -98,24 +108,49 @@ with TemporaryDirectory() as folder:
     cli = [sys.executable, "-B", str(Path(module.__file__)), str(path),
            "--seconds", "1.125", "--width", "90", "--height", "160"]
 
-    def run_check(options, code):
-        proc = subprocess.run(cli + options, capture_output=True, text=True, encoding="utf-8",
-                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-        assert proc.returncode == code, (proc.stdout, proc.stderr)
-        assert str(folder) not in proc.stdout
-        return json.loads(proc.stdout) if code != 2 else None
-
-    assert "transition" not in run_check(["--cut", "1"], 0)
-    result = run_check(["--cut", "1", "--next", str(same)], 0)
+    assert "transition" not in run_check(cli, ["--cut", "1"], 0)
+    result = run_check(cli, ["--cut", "1", "--next", str(same)], 0)
     assert result["relay"]["frame_number"] == 24
     assert result["transition"]["mean_rgb_delta"] < 10
     assert not result["transition"]["warnings"]
-    result = run_check(["--cut", "1", "--next", str(jump)], 1)
+    result = run_check(cli, ["--cut", "1", "--next", str(jump)], 1)
     assert result["transition"]["large_delta_fraction"] > .95
     assert result["transition"]["warnings"] and not result["issues"]
-    result = run_check(["--cut", "1", "--next", str(other)], 1)
+    result = run_check(cli, ["--cut", "1", "--next", str(other)], 1)
     assert "mean_rgb_delta" not in result["transition"] and result["transition"]["warnings"]
-    assert "transition" not in run_check(["--cut", "2", "--next", str(same)], 1)
-    run_check(["--next", str(same)], 2)
-    run_check(["--cut", "1", "--next", str(Path(folder) / "absent.mp4")], 2)
+    assert "transition" not in run_check(cli, ["--cut", "2", "--next", str(same)], 1)
+    run_check(cli, ["--next", str(same)], 2)
+    run_check(cli, ["--cut", "1", "--next", str(Path(folder) / "absent.mp4")], 2)
 print("PASS • precise relay-to-first-frame RGB comparison, mismatch, geometry and CLI guards")
+
+# A clean opening and relay can hide a freeze in the middle. Long trailing
+# padding must not be charged to a shorter planned shot.
+with TemporaryDirectory() as folder:
+    path = Path(folder) / "中段测试.avi"
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("ffv1", rate=24)
+        stream.codec_context.width, stream.codec_context.height = 90, 160
+        for i in range(96):
+            shade = 0 if 12 <= i < 18 or i >= 72 else 150 if 24 <= i < 48 else 40 + (i % 12) * 7
+            frame = av.VideoFrame.from_ndarray(np.full((160, 90, 3), shade, np.uint8), format="rgb24")
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    cli = [sys.executable, "-B", str(Path(module.__file__)), str(path),
+           "--seconds", "4", "--width", "90", "--height", "160"]
+    assert "scan" not in run_check(cli, ["--cut", "3"], 0)
+    report = run_check(cli, ["--cut", "3", "--scan"], 1)
+    assert not report["issues"] and not report["relay"]["warnings"]
+    assert report["scan"]["black"] == {"start": .5, "end": .75, "seconds": .25}
+    assert report["scan"]["still"] == {"start": 1, "end": 2, "seconds": 1}
+    assert run_check(cli, ["--scan"], 1)["scan"]["black"]["start"] == 3
+    assert run_check(cli, ["--cut", ".72", "--scan"], 1)["scan"]["warnings"] == []  # relay near black only
+    assert not run_check(cli, ["--cut", ".5", "--scan"], 0)["scan"]["warnings"]
+    assert "scan" not in run_check(cli, ["--cut", "5", "--scan"], 1)
+    scan = module.ShotScan(24)
+    for t in [0, .04, 1.04, 1.08]:
+        scan.push(t, np.zeros((8, 8), np.int16), False)
+    gap = scan.report(1.12)
+    assert gap["warnings"] == ["时间戳间隔异常"] and gap["gap"]["seconds"] == 1
+print("PASS • retained span catches internal freezes and blackouts, skips discarded padding and separates PTS gaps")

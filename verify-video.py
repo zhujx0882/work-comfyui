@@ -48,7 +48,62 @@ def compare_start(tail, next_path):
         return result
 
 
-def check_video(path, fps, seconds, width, height, *, cut=None, next_path=None):
+class ShotScan:
+    """Track the longest suspect ranges in presentation order without keeping frames."""
+    def __init__(self, rate):
+        self.max_step = 2 / rate
+        self.start = None
+        self.dark_start = None
+        self.previous = None
+        self.longest = {}
+
+    def track(self, name, start, end):
+        if start is None or end <= start:
+            return
+        old = self.longest.get(name)
+        if old is None or end - start > old[1] - old[0] + 1e-8:
+            self.longest[name] = start, end
+
+    def push(self, ts, gray, moved):
+        if self.previous is not None and ts - self.previous > self.max_step + 1e-8:
+            # Missing timestamps are not evidence of repeated pictures.
+            self.track("gap", self.previous, ts)
+            self.close_runs(self.previous)
+            self.start = self.dark_start = None
+        if self.start is None or moved:
+            self.track("still", self.start, ts)
+            self.start = ts
+        if np.mean(gray <= 12) >= .98:
+            if self.dark_start is None:
+                self.dark_start = ts
+        else:
+            self.track("black", self.dark_start, ts)
+            self.dark_start = None
+        self.previous = ts
+
+    def close_runs(self, end):
+        self.track("still", self.start, end)
+        self.track("black", self.dark_start, end)
+
+    def report(self, end):
+        if end - self.previous > self.max_step + 1e-8:
+            self.track("gap", self.previous, end)
+            self.close_runs(self.previous)
+        else:
+            self.close_runs(end)
+        data = dict(seconds=round(end, 6), warnings=[])
+        for name, threshold, label in (("black", .25, "持续近黑"), ("still", .75, "画面持续静止"),
+                                       ("gap", self.max_step, "时间戳间隔异常")):
+            if name not in self.longest:
+                continue
+            start, stop = self.longest[name]
+            if stop - start >= threshold - 1e-8:
+                data[name] = dict(start=round(start, 6), end=round(stop, 6), seconds=round(stop-start, 6))
+                data["warnings"].append(label)
+        return data
+
+
+def check_video(path, fps, seconds, width, height, *, cut=None, next_path=None, scan=False):
     """Optionally inspect the planned relay frame, not the file's final frame."""
     if next_path is not None and cut is None:
         raise ValueError("比较下一段首帧需要指定交接时间")
@@ -66,6 +121,7 @@ def check_video(path, fps, seconds, width, height, *, cut=None, next_path=None):
         has_audio = bool(src.streams.audio)
         if not 0 < rate <= 240:
             raise ValueError("无法核对视频帧率")
+        scanner = ShotScan(rate) if scan else None
         for frame in src.decode(stream):
             if (frame.width, frame.height) != size:
                 raise ValueError("视频尺寸发生变化")
@@ -79,7 +135,10 @@ def check_video(path, fps, seconds, width, height, *, cut=None, next_path=None):
             last = ts
             gray = frame.reformat(width=96, height=96, format="gray").to_ndarray().astype(np.int16)
             elapsed = ts - first
-            if previous is not None and np.abs(gray - previous).mean() > 0.25:
+            moved = previous is not None and np.abs(gray - previous).mean() > 0.25
+            if scanner and (cut is None or elapsed < cut):
+                scanner.push(elapsed, gray, moved)
+            if moved:
                 changed += 1
                 last_change = elapsed
             if target is not None and elapsed <= target + 1e-8:
@@ -120,6 +179,8 @@ def check_video(path, fps, seconds, width, height, *, cut=None, next_path=None):
                 result["relay"] = dict(cut=cut, seek=round(target, 6), frame_number=index,
                                        pts=round(pts, 6), dark_fraction=round(dark, 4),
                                        still_seconds=round(still, 4), warnings=warnings)
+        if scanner and (cut is None or result.get("relay") is not None):
+            result["scan"] = scanner.report(min(cut, duration) if cut is not None else duration)
         if next_path is not None and result.get("relay") is not None:
             result["transition"] = compare_start(tail, next_path)
         return result
@@ -132,16 +193,17 @@ if __name__ == "__main__":
         cli.add_argument("--" + k, default=default, type=type(default))
     cli.add_argument("--cut", type=float, help="计划衔接下一段的剪切时间（秒），检查该处尾帧")
     cli.add_argument("--next", dest="next_path", type=Path, help="连续拍摄的下一段原片，仅检查首帧，需搭配 --cut")
+    cli.add_argument("--scan", action="store_true", help="定位片段内的黑场、静止及时间戳间隔，排除剪切点之后的余量")
     args = cli.parse_args()
     if args.next_path is not None and args.cut is None:
         cli.error("--next 需要同时指定 --cut")
-    if not all(math.isfinite(v) and v > 0 for k, v in vars(args).items() if k not in ("video", "next_path") and v is not None):
+    if not all(math.isfinite(v) and v > 0 for k, v in vars(args).items() if k not in ("video", "next_path", "scan") and v is not None):
         cli.error("期望参数必须为正数")
     try:
         result = check_video(args.video, args.fps, args.seconds, args.width, args.height,
-                             cut=args.cut, next_path=args.next_path)
+                             cut=args.cut, next_path=args.next_path, scan=args.scan)
     except (ValueError, OSError, av.error.FFmpegError):
         cli.error("无法验证本地视频，请确认原件完整且含有效视频流和时间戳。")
     print(json.dumps(result, ensure_ascii=False))
-    flagged = result["issues"] or any((result.get(key) or {}).get("warnings") for key in ("relay", "transition"))
+    flagged = result["issues"] or any((result.get(key) or {}).get("warnings") for key in ("relay", "transition", "scan"))
     raise SystemExit(int(bool(flagged)))
