@@ -50,7 +50,7 @@ assert.match(mediaPlan[1].hints.join(''),/断开 #8.images/)
 assert.doesNotMatch(JSON.stringify(mediaPlan),/private/)
 console.log('PASS • prioritize internal H3 media and flag the incompatible direct input without leaking filenames')
 
-const {draft,shotList,validateCreative}=await import('./Chrome扩展/director.js')
+const {draft,shotList,validateCreative,routeIndex}=await import('./Chrome扩展/director.js')
 const task=draft('生成一张雪山湖畔的红舟照片，再做成 5 秒视频')
 assert.equal(task.kind,'both')
 assert.equal(task.scene,'雪山湖畔的红舟照片')
@@ -78,3 +78,15 @@ named.seconds=6
 const conflict=await tab({nodes:[n],links:[]})
 assert.equal(conflict.snap.nodes[0].fields.some(f=>f.name==='seconds'),false)
 console.log('PASS • H3 offline mirrored duration and sampler seed with conflict exclusion')
+
+const routeChoice=(key,tabId)=>({key,t:{tabId}})
+const original='handoff:https://fixture.runninghub.cn/workflow/video'
+const otherSite=original.replace('.cn/','.ai/')
+const picks=[routeChoice(otherSite,1),routeChoice(original,2),routeChoice(original,3)]
+assert.equal(routeIndex(picks,{key:original,tabId:1}),-1)
+assert.equal(routeIndex(picks,{key:original}),-1)
+assert.equal(routeIndex(picks,{key:original,tabId:3}),2)
+assert.equal(routeIndex(picks.slice(0,1),{key:original,tabId:1}),-1)
+assert.equal(routeIndex(picks.slice(0,2),{key:original,tabId:1}),1)
+assert.equal(routeIndex(picks),0)
+console.log('PASS • preserve workflow identity across reordered tabs, duplicate destinations and domain changes')

@@ -43,6 +43,15 @@ export function prepare(live,kind,preferred={}){
     return {kind:step.kind,choices}
   })
 }
+// A tab ID can survive an in-page change to another workflow. On recovery
+// prefer the original tab only within the original origin + workflow path.
+export function routeIndex(choices,destination){
+  if(!destination)return choices.length?0:-1
+  const matches=choices.filter(c=>c.key===destination.key)
+  const exact=matches.filter(c=>c.t.tabId===destination.tabId)
+  if(exact.length===1)return choices.indexOf(exact[0])
+  return matches.length===1?choices.indexOf(matches[0]):-1
+}
 export function defaultsFor(item){
   const n=item.t.snap.nodes.find(n=>n.id===item.focus)
   const get=k=>field(n,k)?.value

@@ -1,5 +1,5 @@
 import {connection} from './connection.js'
-import {titles,presets,prepare,draft,defaultsFor,secret,shotList,validateCreative} from './director.js'
+import {titles,presets,prepare,draft,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,noPending,scan,fail,checkFree,changesFor,preflight,writePlan,imageStage,videoStage} from './engine.js'
 import {locked,archive,findCards,pending} from './recovery.js'
 import {handoffKey,dispatch} from './bridge.js'
@@ -55,7 +55,7 @@ function openTab(id){
 const main=document.querySelector('main')
 const fmt=time=>new Date(time).toLocaleString()
 let live=[],kind='',selected='',reference=null,frames=[],shots=[],stages=[],last={},paused=false,stop=false
-let activeProject='',editorController,clips=[],voice
+let activeProject='',editorController,clips=[],voice,referenceTarget
 const urls=new Map()
 function urlOf(file){
   if(!urls.has(file))urls.set(file,URL.createObjectURL(file))
@@ -119,11 +119,12 @@ for(const [id,name,path] of tools){
 }
 for(const b of document.querySelectorAll('.example'))b.onclick=()=>{selected='';highlight();$('idea').value=b.textContent;$('idea').focus()}
 function clearFile(){
-  reference=null;frames=[]
+  reference=null;referenceTarget=null;frames=[]
   $('filePreview').hidden=true;$('source').replaceChildren();$('frames').replaceChildren()
 }
-function setImage(file,label){
+function setImage(file,label,destination){
   clearFile()
+  referenceTarget=destination
   reference=file
   const img=el('img',$('source'))
   img.src=urlOf(file);img.alt='参考图'
@@ -208,7 +209,7 @@ async function createPlan(){
   if(/沿用|上一张|刚才那张|上次的图/.test(idea)&&!reference&&kind==='video'){
     const image=(await allItems()).find(item=>item.type==='image')
     if(!image)fail('作品库尚无可核实的原图，请添加参考图片。')
-    setImage(image.file,'复用 '+fmt(image.time)+' 的原图')
+    setImage(image.file,'复用 '+fmt(image.time)+' 的原图',image.destination)
   }
   if(reference&&kind==='image'&&$('brain').value!=='ai')fail('本地文生图不会读取参考图。请移除图片或选择图生视频。')
   if(reference&&kind==='both')fail('已有参考图。请选择「图生视频」跳过出图，或移除参考图。')
@@ -236,8 +237,12 @@ async function present(d){
   await routes(true)
   say('可修改计划。确认前不会写入画布或提交任务。')
 }
+function routeTarget(s){
+  const choice=s?.choices[s.index]
+  return choice?{key:choice.key,tabId:choice.t.tabId}:s?.destination
+}
 async function routes(initial){
-  const prior=stages.map(s=>s.choices[s.index]?.t.tabId)
+  const prior=stages
   const {preferred={}}=await chrome.storage.local.get('preferred')
   stages=prepare(live,kind,preferred)
   $('steps').replaceChildren()
@@ -246,11 +251,24 @@ async function routes(initial){
     const card=el('article',$('steps'))
     const head=el('h3',card)
     el('b',head,String(i+1));el('span',head,titles[s.kind])
+    const previous=prior.find(step=>step.kind===s.kind)
+    s.destination=initial?(s.kind==='video'?referenceTarget:null):routeTarget(previous)
+    s.index=routeIndex(s.choices,s.destination)
+    let warning
+    if(s.destination&&s.index<0){
+      warning=el('div',card)
+      const duplicate=s.choices.some(o=>o.key===s.destination.key)
+      el('p',warning,duplicate?'原定工作流有多个同名页面，请选择要使用的标签页。':
+        '原定工作流未连接。请重新打开并刷新，或手动选择其他工作流。','error')
+      const url=s.destination.key.replace(/^handoff:/,'')
+      if(!duplicate&&/^https:\/\/(?:[a-z0-9-]+\.)*runninghub\.(cn|ai)\/workflow\/[\w-]+$/i.test(url))
+        button(warning,'打开原定工作流',()=>chrome.tabs.create({url}))
+    }
     if(!s.choices.length){
       el('p',card,s.kind==='image'?'请打开带正向提示词和 SaveImage 的单图页，然后刷新。':'请打开带媒体加载器、H3 和 SaveVideo 的图生视频页，然后刷新。')
       if(kind==='both'&&!i)el('p',card,'已有图片时，改选「图生视频」即可跳过这一步。')
       const url=(preferred[s.kind]||'').replace(/^handoff:/,'')
-      if(/^https:\/\/(?:[a-z0-9-]+\.)*runninghub\.(cn|ai)\/workflow\/[\w-]+$/i.test(url))
+      if(!s.destination&&/^https:\/\/(?:[a-z0-9-]+\.)*runninghub\.(cn|ai)\/workflow\/[\w-]+$/i.test(url))
         button(card,'打开上次成功的'+titles[s.kind]+'页',()=>chrome.tabs.create({url}))
       button(card,'打开工作台',()=>chrome.tabs.create({url:'https://www.runninghub.cn/workspace'}))
       continue
@@ -258,12 +276,20 @@ async function routes(initial){
     const select=el('select',card)
     select.setAttribute('aria-label',titles[s.kind]+'页面')
     s.choices.forEach((o,j)=>select.add(new Option((o.duplicate?'同一工作流 · ':'')+o.t.label,j)))
-    let j=initial?-1:s.choices.findIndex(o=>o.t.tabId===prior[i])
-    s.index=j<0?0:j
-    select.value=String(s.index)
+    if(s.index<0){
+      const placeholder=new Option('请选择工作流','')
+      placeholder.disabled=true
+      select.add(placeholder,0)
+    }
+    select.value=s.index<0?'':String(s.index)
     const note=el('p',card)
+    const view=button(card,'查看此页',()=>openTab(s.choices[s.index].t.tabId),'link')
     const describe=()=>{
       const o=s.choices[s.index]
+      view.disabled=!o
+      if(!o)return
+      if(warning)warning.hidden=true
+      if(s.kind==='video'&&reference)referenceTarget=routeTarget(s)
       note.textContent=o.why.join(' ')||(s.kind==='video'&&kind==='both'?'自动接收上一步原图，将替换当前参考图。':
         s.kind==='video'&&reference?'已准备本机参考图，跳过文生图。':o.hints[0]||'已找到可用页面。')
       if(!o.why.length&&o.key===preferred[s.kind])note.textContent+=' 上次成功使用此工作流。'
@@ -271,13 +297,19 @@ async function routes(initial){
       note.className=o.why.length?'error':''
     }
     describe()
-    select.onchange=()=>{s.index=Number(select.value);describe();budget()}
-    button(card,'查看此页',()=>openTab(s.choices[s.index].t.tabId),'link')
-    if(initial){
+    function applyDefaults(){
       const defaults=defaultsFor(s.choices[s.index])
       const values=form()
       for(const [k,v] of Object.entries(defaults))if(!values[k]&&v&&k!=='ratio')$(k).value=v
     }
+    select.onchange=()=>{
+      const unresolved=s.index<0
+      s.index=select.value===''?-1:Number(select.value)
+      describe()
+      if(unresolved&&s.index>=0)applyDefaults()
+      budget()
+    }
+    if(s.index>=0&&(initial||previous?.index===-1))applyDefaults()
   }
   if(reference&&kind==='video'){
     const img=el('img',$('steps'))
@@ -318,8 +350,17 @@ function summarize(steps,n,manual){
   return steps.map(({kind,t,changes})=>titles[kind]+' · '+t.label+'\n'+(changes.map(c=>(label[c.name]||c.name)+'　'+String(c.old).slice(0,42)+' → '+c.value).join('\n')||'沿用当前画布参数')).join('\n\n')+
    (n>1?'\n本批 '+n+' 项，每项使用独立随机种子。':'')+'\n网页可能自动保存。'+(manual?'仅写入，不提交。':'可能消耗 RunningHub 积分，不自动重试。')
 }
+function videoDestination(record){
+  if(record.kind==='image'&&record.to&&record.to!==record.from)return {key:record.to}
+}
+async function resumeImage(file,record){
+  setImage(file,'已恢复的原图',videoDestination(record))
+  kind=selected='video'
+  activeProject=record.project||''
+  await present({motion:''})
+}
 async function rememberImage(file,record,values){
-  const image={type:'image',id:record.id,time:Date.now(),file,task:record.task,project:record.project,form:values}
+  const image={type:'image',destination:videoDestination(record),id:record.id,time:Date.now(),file,task:record.task,project:record.project,form:values}
   await saveItem(image)
   await archive(record,'已核实 PNG')
   return image
@@ -331,16 +372,13 @@ function imageCard(container,item){
   el('small',card,fmt(item.time))
   button(card,'用这张做视频',async()=>{
     const current=form()
-    setImage(item.file,'已核实原图')
     last=item.form||current
     kind=selected='video'
-    const target=stages.find(s=>s.kind==='video')
-    const tabId=target?.choices[target.index]?.t.tabId
-    await present({...last,motion:current.motion||last.motion||'',quality:current.quality||last.quality,seconds:current.seconds||last.seconds,count:1,variants:''})
-    if(tabId){
-      const i=stages[0].choices.findIndex(o=>o.t.tabId===tabId)
-      if(i>=0){const select=$('steps').querySelector('select');select.value=i;select.onchange()}
-    }
+    const currentTarget=container===$('results')?routeTarget(stages.find(s=>s.kind==='video')):null
+    setImage(item.file,'已核实原图',currentTarget||item.destination)
+    const edits=container===$('results')?current:{}
+    activeProject=item.project||''
+    await present({...last,motion:edits.motion||last.motion||'',quality:edits.quality||last.quality||'',seconds:edits.seconds||last.seconds||'',count:1,variants:''})
     $('queue').hidden=true
   })
   button(card,'下载 PNG',()=>download(item.file,'image-'+item.time+'.png'))
@@ -480,12 +518,12 @@ async function displayPending(){
       if(record.kind==='image'){
         if(!record.proof?.save)fail('原始记录缺少保存节点，请选择已下载的 PNG。')
         file=await originalFor(t,state,record.proof)
-        await rememberImage(file,done,last)
+        await rememberImage(file,done,{})
       }else await archive(done,'视频完成')
       say('已从原页核实结果，未重复提交。')
     })
     await displayPending()
-    if(file){setImage(file,'已恢复的原图');kind=selected='video';await present({motion:last.motion||''})}
+    if(file)await resumeImage(file,record)
   })
   if(record.kind==='image'&&record.proof){
     const number=el('input',box)
@@ -512,12 +550,10 @@ async function displayPending(){
             if(state.waiting)await dispatch(t,{task:'release',ticket:state.ticket})
           }
         }
-        await rememberImage(file,{...record,task:number.value.trim()},last)
+        await rememberImage(file,{...record,task:number.value.trim()},{})
       })
       await displayPending()
-      setImage(file,'已恢复的原图')
-      kind=selected='video'
-      await present({motion:last.motion||''})
+      await resumeImage(file,record)
     })
   }
   button(box,'核对后结束跟踪',async()=>{
