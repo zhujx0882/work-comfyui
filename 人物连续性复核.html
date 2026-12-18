@@ -18,6 +18,10 @@ canvas{display:block;width:100%;height:auto;object-fit:contain;background:#080d1
 .grid canvas{height:clamp(90px,19vw,280px);margin-bottom:6px}
 dialog{background:#161e28;color:inherit;width:96vw;border:1px solid #455468;border-radius:12px;max-height:94vh}
 dialog::backdrop{background:#020407d9}.pane{overflow:hidden;cursor:zoom-in;touch-action:manipulation}.pane canvas{max-height:62vh}.pane.zoom{cursor:zoom-out}.pane.zoom canvas{transform:scale(2.5)}
+.board{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.board button{font-size:14px}.board button:first-child{display:flex;align-items:center;gap:10px;text-align:left;min-width:0;overflow-wrap:anywhere}
+.board canvas{width:88px;height:62px;flex-shrink:0}
+.warning{color:#f6c68e;overflow-wrap:anywhere}
 #status,#summary{display:block;margin:16px 0}#summary{color:#f6c68e}
 @media(max-width:640px){.pair{grid-template-columns:1fr}.pane canvas{max-height:30vh}.grid{gap:4px}.grid button{font-size:12px;padding:2px}body{padding:20px 12px}}
 </style>
@@ -27,10 +31,12 @@ dialog::backdrop{background:#020407d9}.pane{overflow:hidden;cursor:zoom-in;touch
 <p>对照原图看脸型、发型和服饰。逐段检查首帧、中间帧和交接帧，点击画面可并排放大。仅在本机解码，不上传、不播放声音。</p>
 <nav>
 <label>人物原图（可选）<input id="ref" type="file" accept="image/png,image/jpeg,image/webp"></label>
+<label>分镜图（可选，可多选）<input id="boards" type="file" multiple accept="image/png,image/jpeg,image/webp"></label>
 <label>原片（按文件名数字排序）<input id="clips" type="file" multiple accept="video/mp4,video/webm,.mov"></label>
 <label>每段剪至（秒）<input id="cut" type="number" min="0.1" max="60" step="0.01" value="10"></label>
 <button id="run">提取画面</button><button id="clear">清空</button>
 </nav>
+<p>同一镜的图片与视频请用相同文件名，例如 shot-01.png 和 shot-01.mp4。先比原图与分镜，再比分镜与视频，排查人物变化从哪一步开始。</p>
 <output id="status" role="status">建议使用按段下载的 shot-001、shot-002 等原片。未选原图时以第一段首帧为准。</output>
 <output id="summary"></output>
 <div id="rows"></div>
@@ -110,11 +116,49 @@ async function frames(file,cut){
     return items
   }finally{v.removeAttribute('src');v.load();URL.revokeObjectURL(url)}
 }
+async function loadStill(file){
+  const img=new Image(),url=URL.createObjectURL(file)
+  try{
+    img.src=url
+    await img.decode()
+    return snapshot(img)
+  }finally{URL.revokeObjectURL(url)}
+}
+// Never pair by selection position. Missing or unreadable images must not
+// shift later comparisons onto a different shot.
+function pairBoards(files,boards){
+  const stem=file=>file.name.replace(/\.[^.]+$/,'').normalize('NFC').toLowerCase()
+  const keys=new Set(files.map(stem))
+  if(keys.size!==files.length)throw Error('有同名视频，请先给每段视频设置唯一文件名。')
+  const map=new Map()
+  for(const board of boards){
+    const key=stem(board)
+    if(!keys.has(key))throw Error('没有同名视频，请检查分镜图 '+board.name)
+    if(map.has(key))throw Error('同一段对应多张分镜图，请只保留一张。')
+    map.set(key,board)
+  }
+  return files.map(f=>map.get(stem(f)))
+}
+function boardReview(section,i,items,board){
+  const box=add(section,'div')
+  box.className='board'
+  const still={label:'第 '+i+' 段 · 分镜图',frame:board.frame}
+  const thumb=add(box,'button')
+  thumb.append(still.frame,'对照'+reference.label+' · '+board.name)
+  thumb.onclick=()=>openPair(reference,still,'检查分镜重绘')
+  for(const [n,item] of items.entries()){
+    add(box,'button','分镜对照'+labels[n]).onclick=()=>openPair(still,item,'检查视频变化')
+  }
+}
 function summary(){
   const changed=[...$('rows').children].find(s=>s.dataset.flag==='yes')
-  $('summary').textContent=changed?'最早标记异常的片段为第 '+changed.dataset.index+' 段。先看该段首帧与前段交接帧，再看本段中间帧。':''
+  if(!changed){$('summary').textContent='';return}
+  const label=changed.querySelector('select').value
+  const tip=label==='分镜图已变样'?'请先核对分镜参考图、裁切和重绘强度。':
+    label==='视频内才变样'?'请比较分镜与本段首帧，再看中间帧和交接帧。':'请核对该段首帧和交接帧。'
+  $('summary').textContent='最早标记异常的片段为第 '+changed.dataset.index+' 段，'+label+'。'+tip
 }
-function row(section,i,items){
+function row(section,i,items,board){
   const tools=add(section,'header')
   reference??={frame:items[0].frame,label:'第一段首帧'}
   const prior=previous
@@ -125,11 +169,13 @@ function row(section,i,items){
     btn.append(item.frame,labels[n]+' '+item.time.toFixed(2)+' 秒')
     btn.onclick=()=>openPair(reference,item,'人物对照')
   })
+  if(board)boardReview(section,i,items,board)
   if(prior)add(tools,'button','对照上段交接帧').onclick=()=>openPair(prior,items[0],'检查接缝')
   previous=items[2]
   const select=add(tools,'select')
   select.setAttribute('aria-label','第 '+i+' 段复核结果')
   for(const choice of ['待核对','外观一致','脸型或五官变化','发型或服饰变化','人物不清或被遮挡'])add(select,'option',choice)
+  if(board)for(const choice of ['分镜图已变样','视频内才变样'])add(select,'option',choice)
   select.onchange=()=>{section.dataset.flag=select.selectedIndex>1?'yes':'no';summary()}
 }
 function reset(){
@@ -139,7 +185,7 @@ function reset(){
 }
 $('compare').onclose=()=>{for(const id of ['base','target']){$(id).replaceChildren();$(id).onclick=null}}
 $('close').onclick=()=>$('compare').close()
-$('clear').onclick=()=>{reset();$('ref').value=$('clips').value='';$('status').textContent='画面及复核标记已清空。'}
+$('clear').onclick=()=>{reset();$('ref').value=$('boards').value=$('clips').value='';$('status').textContent='画面及复核标记已清空。'}
 $('run').onclick=async()=>{
   const files=Array.from($('clips').files).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true}))
   const cut=Number($('cut').value),image=$('ref').files[0]
@@ -147,24 +193,31 @@ $('run').onclick=async()=>{
     $('status').textContent='请选择 1 至 12 段原片，剪切时间为 0.1 至 60 秒。'
     return
   }
+  const boards=Array.from($('boards').files)
+  let paired
+  try{paired=pairBoards(files,boards)}
+  catch(e){$('status').textContent=e.message+' 未更新复核结果。';return}
   reset()
   const controls=document.querySelectorAll('nav input,nav button')
   controls.forEach(el=>el.disabled=true)
-  let failed=0
+  let failed=0,compared=0
   try{
-    if(image){
-      const img=new Image(),url=URL.createObjectURL(image)
-      try{
-        img.src=url;await img.decode()
-        reference={frame:snapshot(img),label:'人物原图'}
-      }finally{URL.revokeObjectURL(url)}
-    }
+    if(image)reference={frame:await loadStill(image),label:'人物原图'}
     for(const [index,file] of files.entries()){
       $('status').textContent='正在读取 '+(index+1)+' / '+files.length
       const section=add($('rows'),'section')
       section.dataset.index=index+1
       add(section,'h2','第 '+(index+1)+' 段 · '+file.name)
-      try{row(section,index+1,await frames(file,cut))}
+      try{
+        const items=await frames(file,cut)
+        const still=paired[index]
+        let board
+        if(still){
+          try{board={frame:await loadStill(still),name:still.name};compared++}
+          catch{add(section,'p','分镜图无法解码，仍可查看原片。').className='warning'}
+        }else if(boards.length)add(section,'p','本段没有同名分镜图。').className='warning'
+        row(section,index+1,items,board)
+      }
       catch(e){
         failed++;previous=null
         add(section,'p',e.message)
@@ -172,6 +225,7 @@ $('run').onclick=async()=>{
       }
     }
     $('status').textContent=failed?'有片段未能解码。请核对文件及剪切时间，缺段不会跨段比较。':'已读取 '+files.length+' 段。请手动标记人物变化，工具不判断人物身份。'
+    if(boards.length)$('status').textContent+=' 可对照分镜 '+compared+' / '+files.length+' 段。'
   }catch{$('status').textContent='原图无法读取，请选择有效图片。'}
   finally{controls.forEach(el=>el.disabled=false)}
 }
