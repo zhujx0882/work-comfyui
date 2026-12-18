@@ -1,7 +1,7 @@
 // The visible editor, not the hidden widget, owns the serialized H3 draft.
 import assert from 'node:assert/strict'
 import {fixture} from './fixture.mjs'
-const {c,p,b,id,errors,png}=await fixture()
+const {c,p,b,id,errors,png}=await fixture({writer:'auto'})
 const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
 const click=async s=>{await p.click(s);await idle()}
 const message=()=>p.innerText('#message')
@@ -100,7 +100,7 @@ try{
  await b.evaluate(()=>window.editor.textContent='original')
  await open(5)
  await p.click('#start');await click('#approve')
- assert.deepEqual(await state(),['镜头平移','镜头平移','镜头平移',1,1],await message())
+ assert.deepEqual(await state(),['镜头平移，细节清晰','镜头平移，细节清晰','镜头平移，细节清晰',1,1],await message())
  assert.deepEqual(errors,[])
  console.log('PASS • live editor, serialized text and execution agree before one simulated upload and queue')
 }finally{await c.close()}

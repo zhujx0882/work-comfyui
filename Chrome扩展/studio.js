@@ -1,4 +1,5 @@
 import {conversation,conversations,remember,reply,sensitive} from './conversations.js'
+import {writerStage} from './writer.js'
 import {workflowMenu} from './workspace.js'
 import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
@@ -61,7 +62,7 @@ const main=document.querySelector('main')
 const fmt=time=>new Date(time).toLocaleString()
 let live=[],kind='',selected='',reference=null,frames=[],shots=[],stages=[],last={},paused=false,stop=false
 let sequence=null,sequenceStarted=false
-let chat,writing=Promise.resolve()
+let writePrompts,chat,writing=Promise.resolve()
 let activeProject='',editorController,clips=[],voice,referenceTarget
 const urls=new Map()
 const imageTasks=new WeakMap()
@@ -317,6 +318,7 @@ function routeTarget(s){
   return choice?{key:choice.key,tabId:choice.t.tabId}:s?.destination
 }
 async function routes(initial){
+  writePrompts=writerStage('writerStage',live,say)
   const prior=stages
   const {preferred={}}=await chrome.storage.local.get('preferred')
   stages=prepare(live,kind,preferred,kind==='both'||!!reference)
@@ -349,7 +351,7 @@ async function routes(initial){
   for(const [i,s] of stages.entries()){
     const card=el('article',$('steps'))
     const head=el('h3',card)
-    el('b',head,String(i+1));el('span',head,titles[s.kind])
+    el('b',head,String(i+2));el('span',head,titles[s.kind])
     const previous=prior.find(step=>step.kind===s.kind)
     const previousChoice=previous?.choices[previous.index]
     s.destination=initial?(s.kind==='video'?referenceTarget:null):
@@ -456,18 +458,21 @@ async function nextStep(){
 }
 $('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'继续':'暂停后续';say(paused?'当前任务结束后暂停。':'继续接力。')}
 $('stop').onclick=()=>{stop=true;paused=false;say('正在停止后续任务，不会取消已发出的请求。')}
-function actions(item,base,i){
+function prepared(item,base,i){
   const values={...base}
   const extra=base.variants.split('\n').map(x=>x.trim()).filter(Boolean)[i]
   const style=presets[base.style]
   if(item.kind==='image')values.scene=[values.scene,style,base.continuity,extra].filter(Boolean).join('，')
   else values.motion=[values.motion,base.continuity,kind==='video'?extra:''].filter(Boolean).join('，')
   if(+base.count>1)values.seed=crypto.getRandomValues(new Uint32Array(1))[0]
-  return {...item,changes:changesFor(item,values)}
+  return values
+}
+function actions(item,base,i){
+  return {...item,changes:changesFor(item,prepared(item,base,i))}
 }
 function summarize(steps,n,manual){
   const label={text:'提示词',width:'宽度',height:'高度',resolution:'质量',prompt:'运镜',seconds:'秒数',aspect_ratio:'画幅',seed:'种子',noise_seed:'种子'}
-  return steps.map(({kind,t,changes})=>titles[kind]+' · '+t.label+'\n'+(changes.map(c=>(label[c.name]||c.name)+'　'+String(c.old).slice(0,42)+' → '+c.value).join('\n')||'沿用当前画布参数')).join('\n\n')+
+  return steps.map(({kind,t,changes})=>titles[kind]+' · '+t.label+'\n'+(changes.map(c=>(label[c.name]||c.name)+'　'+String(c.old).slice(0,42)+' → '+(['text','prompt'].includes(c.name)?'见上方优化稿':c.value)).join('\n')||'沿用当前画布参数')).join('\n\n')+
    (n>1?'\n本批 '+n+' 项，每项使用独立随机种子。':'')+'\n网页可能自动保存。'+(manual?'仅写入，不提交。':'可能消耗 RunningHub 积分，不自动重试。')
 }
 const shotLabel=({shot})=>shot?'镜头 '+shot.index+' / '+shot.total+' · ':''
@@ -558,17 +563,45 @@ async function executePlan(){
   // Each preview uses the previous variant's values, including a return to the original text.
   const simulated=structuredClone(work)
   const inputs=sequence?sequence.map(shot=>({...base,...shot})):Array(n).fill(base)
-  const batches=inputs.map((values,i)=>simulated.map((c,j)=>{
-    const step=actions(c,sequence&&c.kind==='video'?{...values,motion:shotPrompt(values)}:values,i)
+  // Resolve style, continuity and per-item variants before optimization.
+  const drafts=inputs.map((v,i)=>work.map(c=>prepared(c,sequence&&c.kind==='video'?{...v,motion:shotPrompt(v)}:v,i)))
+  const request=drafts.map((draft,i)=>{
+    const row={id:String(i+1)}
+    work.forEach((c,j)=>{
+      const v=draft[j]
+      changesFor(c,v)
+      if(c.kind==='image'){
+        row.image=v.scene
+        if(v.negative)row.negative=v.negative
+      }else{
+        row.video=v.motion
+        if(v.seconds)row.seconds=Number(v.seconds)
+      }
+    })
+    return row
+  })
+  const written=await writePrompts(request)
+  if(!written)return
+  await checkpoint({optimized:written.rows,writerModel:written.model,state:'优化完成，待确认',error:''})
+  const batches=drafts.map((draft,i)=>simulated.map((c,j)=>{
+    const row=written.rows[i]
+    const v=c.kind==='image'?{...draft[j],scene:row.image,negative:row.negative}:{...draft[j],motion:row.video}
+    const step={...c,changes:changesFor(c,v)}
     for(const change of step.changes)field(c.t.snap.nodes.find(x=>x.id===change.id),change.name).value=change.value
     return {...step,t:work[j].t}
   }))
   const count=automatic?2*n:n
-  const preview=batches.map((list,i)=>(sequence?'镜头 '+(i+1)+(automatic?' · '+inputs[i].seconds+' 秒':'')+'\n'+(automatic?shotPrompt(inputs[i]):inputs[i].scene)+'\n':n>1?'第 '+(i+1)+' 项\n':'')+summarize(list,sequence?1:n,manual)).join('\n\n')
+  const preview='写作助手已优化 · 请核对最终提示词\n'+batches.map((list,i)=>{
+    const row=written.rows[i]
+    return [(sequence?'镜头 '+row.id+(automatic?' · '+inputs[i].seconds+' 秒':''):n>1?'第 '+row.id+' 项':''),
+      row.image&&'画面 · '+row.image,row.negative&&'负面 · '+row.negative,row.video&&'视频 · '+row.video,
+      summarize(list,sequence?1:n,manual)].filter(Boolean).join('\n')
+  }).join('\n\n')
   const transfer=!manual&&(automatic||kind==='video'&&reference)
   const extra=transfer?'\n允许把 PNG 原图上传到指定视频页并替换参考图。':kind==='video'&&!manual?'\n沿用视频画布中的参考图，请先核对缩略图。':''
   await noPending()
   if(!await askUser(manual?'核对参数':'确认最多 '+count+' 次生成',preview+extra,manual?'写入参数':'确认生成'))return
+  await written.verify()
   await checkpoint({state:'已确认，请核对任务',error:''})
   if(sequence){sequenceStarted=true;budget()}
   stop=paused=false

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {crc32} from 'node:zlib'
 const ext=resolve(process.env.EXTENSION_PATH||'Chrome扩展')
-export async function fixture({syncImage=false}={}){
+export async function fixture({syncImage=false,writer=false}={}){
  const c=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking']})
 try{
  const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker',{timeout:12000})
@@ -34,7 +34,7 @@ try{
   const url=new URL(route.request().url())
   if(url.protocol==='chrome-extension:')return route.continue()
   if(url.origin==='https://fixture.runninghub.cn'){
-   if(['/workflow/image','/workflow/video'].includes(url.pathname))return route.fulfill({contentType:'text/html',body:'<title>QA</title>'})
+   if(['/workflow/image','/workflow/video','/workflow/writer'].includes(url.pathname))return route.fulfill({contentType:'text/html',body:'<title>QA</title>'})
    if(url.pathname==='/view'&&url.searchParams.get('filename')==='test.png'&&url.searchParams.get('type')==='output'){
     if(syncImage)Object.assign(output,await a.evaluate(async()=>(await window.app.graphToPrompt()).output))
     requests++
@@ -114,6 +114,46 @@ try{
    return {prompt_id}
   }}
  })
- return {a,b,c,p,id,worker,output,png,errors,requests:()=>requests}
+ let writerTab
+ if(writer){
+  writerTab=await c.newPage()
+  await writerTab.goto('https://fixture.runninghub.cn/workflow/writer')
+  await writerTab.evaluate(()=>{
+   document.title='写作助手'
+   window.calls=0
+   window.app={graph:{_nodes:[{id:2,type:'MiniMaxH3Easy',inputs:[],widgets:[
+     {name:'prompt',value:'自然光'},{name:'prompt_optimizer_api_key',value:'do-not-forward'}
+   ]}]},queuePrompt:()=>{window.calls++}}
+  })
+  await p.goto('chrome-extension://'+id+'/manual.html?full=1')
+  await p.evaluate(async()=>{
+    const {saveConnection}=await import('./connection.js')
+    await saveConnection({key:'isolated-only',remember:true})
+  })
+  if(writer==='auto'){
+    // Existing downstream tests accept ONLY the writer request. They must
+    // still interact explicitly with every generation and planning dialog.
+    await p.addInitScript(()=>{
+     const original=window.fetch
+     window.fetch=(url,options)=>{
+      if(url==='https://api.deepseek.com/chat/completions'){
+        const body=JSON.parse(options.body)
+        if(body.messages[0].content.startsWith('你是写作助手')){
+          const {rows}=JSON.parse(body.messages[1].content)
+          for(const row of rows){
+            delete row.seconds
+            for(const k of ['image','video','negative'])if(row[k])row[k]+='，细节清晰'
+          }
+          return Promise.resolve(Response.json({choices:[{message:{content:JSON.stringify({rows})}}]}))
+        }
+      }
+      return original(url,options)
+     }
+     new MutationObserver(()=>document.querySelector('#writerReview[open] #polish')?.click())
+       .observe(document,{subtree:true,attributes:true,attributeFilter:['open']})
+    })
+  }
+ }
+ return {a,b,c,p,id,worker,writerTab,output,png,errors,requests:()=>requests}
  }catch(e){await c.close();throw e}
 }

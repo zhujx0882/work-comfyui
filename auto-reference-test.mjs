@@ -1,7 +1,7 @@
 // Simulate a professional-mode attachment. No real reference files or API calls.
 import assert from 'node:assert/strict'
 import {fixture} from './fixture.mjs'
-const {c,p,a,b,id,errors}=await fixture()
+const {c,p,a,b,id,errors}=await fixture({writer:'auto'})
 const ext='chrome-extension://'+id+'/'
 const idle=()=>p.waitForFunction(()=>!document.querySelector('main').inert&&!document.querySelector('#composer').inert)
 const click=async s=>{await p.click(s);await idle()}

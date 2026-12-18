@@ -7,7 +7,7 @@ const board=longDraft('60 秒视频',60,'continuous',true,Array(6).fill(example)
 assert.deepEqual(board.map(s=>s.source),['ref','tail','tail','tail','tail','tail'])
 for(const s of board)assert.equal(shotPrompt(s),example.scene+'。'+example.motion)
 assert.equal(shotPrompt({scene:'森林',motion:'森林，缓慢推近'}),'森林，缓慢推近')
-const {c,b,a,p,id,png,errors,worker}=await fixture()
+const {c,b,a,p,id,png,errors,worker}=await fixture({writer:'auto'})
 try{
  p.setDefaultTimeout(12000)
  const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
@@ -45,7 +45,7 @@ try{
  assert.ok((await p.innerText('#details')).includes(shotPrompt(example)))
  await p.click('#approve')
  await p.waitForFunction(()=>document.querySelector('#message').innerText.includes('排队连接异常'))
- assert.equal(await b.evaluate(()=>window.submitted),shotPrompt(example))
+ assert.equal(await b.evaluate(()=>window.submitted),shotPrompt(example)+'，细节清晰')
  const record=await pending()
  assert.ok(record.watch.ticket)
  assert.ok(!JSON.stringify(record).includes('private-fixture-text'))
@@ -96,7 +96,7 @@ try{
 }finally{await c.close()}
 
 {
- const {c,b,p,id,errors}=await fixture()
+ const {c,b,p,id,errors}=await fixture({writer:'auto'})
  try{
   await p.goto('chrome-extension://'+id+'/studio.html')
   await b.evaluate(()=>{

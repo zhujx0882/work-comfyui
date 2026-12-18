@@ -14,13 +14,14 @@
 <div id="connect" class="muted" role="status">正在查看打开的工作流…</div>
 <div id="shortcuts"></div>
 <div class="card" id="guide">
-<div class="row"><h2>从一句话开始</h2><button id="newLong">长视频 · 自动分段</button></div><p>输入需求，智驾会从当前窗口已打开的工作流里自动选画布。</p>
+<div class="row"><h2>从一句话开始</h2><button id="newLong">长视频 · 自动分段</button></div><p>自动匹配写作助手与生成画布。预览前用 DeepSeek 优化提示词，本地规划也会先征求确认。</p>
 <button class="example">生成一张雪山湖畔的红舟照片，再做成 5 秒视频</button>
 <button class="example">沿用上一张图，只改镜头，缓慢向右平移</button>
 <button class="example">做 2 个分镜，每镜 5 秒，先出图再生成视频。文案：红舟穿过晨雾。霞光染红湖面。</button>
 </div>
 <section id="plan" hidden class="card">
 <div class="row"><h2>创作计划</h2><button data-workspace aria-haspopup="dialog">我的工作流</button><button class="link" id="reset">重新开始</button></div>
+<div id="writerStage" class="hint"></div>
 <div id="sequence" hidden></div><div id="steps"></div>
 <div id="parameters">
 <label id="imagePrompt">画面描述<textarea id="scene" rows="3" maxlength="3000"></textarea></label>
@@ -67,6 +68,7 @@
 <h2 id="longName"></h2><p id="longInfo"></p>
 <progress id="longProgress" aria-label="已完成的分段"></progress>
 <div class="row"><button id="longRedraft" class="link">重新规划</button><button id="longSave">保存到本机</button></div>
+<div id="longWriter" class="hint"></div>
 <div id="longRoutes"></div>
 <div class="row"><button data-workspace aria-haspopup="dialog">我的工作流</button><button id="longScan" class="link">刷新画布</button><button id="longProbe" class="link" hidden>试写提示词并还原</button></div>
 <details><summary>积分估算与配音</summary>
@@ -129,6 +131,9 @@
 <button id="go" class="primary">自动选画布</button></div></div>
 <div id="planActions" hidden><div class="row"><button id="edit">修改需求</button><button id="saveProject">保存</button><button class="primary" id="start">预览并确认</button></div></div>
 </footer>
+<dialog id="writerReview" aria-labelledby="writerTitle"><h2 id="writerTitle">写作助手 · 优化提示词</h2>
+<p id="writerNote"></p><details><summary>查看将发送的文字</summary><pre id="writerText"></pre></details>
+<form method="dialog" class="row"><button value="cancel">取消</button><button value="ok" id="polish" class="primary">发送并优化</button></form></dialog>
 <dialog id="review"><h2 id="dialogTitle">确认创作</h2><div id="details"></div><form method="dialog" class="row"><button value="cancel">取消</button><button value="ok" id="approve" class="primary">确认</button></form></dialog>
 <script type="module" src="studio.js"></script>
 </html>

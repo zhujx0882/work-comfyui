@@ -1,3 +1,4 @@
+import {writerStage} from './writer.js'
 import {conversation,remember,reply,sensitive} from './conversations.js'
 import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
 import {changesFor,checkVideoPrompt,scan,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
@@ -59,7 +60,7 @@ function subtitles(shots){
 }
 
 export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayReceipt}){
-  let project,targets={},paused=false,stop=false,editor,url='',refURL=''
+  let writePrompts,project,targets={},paused=false,stop=false,editor,url='',refURL=''
   let stage='',holding=false,joined=0
   const active=()=>!$('longControls').hidden
   function progress(label){
@@ -255,14 +256,24 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
   })
   const input=(s,kind)=>kind==='image'?{scene:s.scene,ratio:project.ratio}:
     {motion:shotPrompt(s),seconds:s.seconds,ratio:project.ratio,quality:project.quality}
-  const step=(target,s)=>({...target,changes:changesFor(target,input(s,target.kind))})
+  function step(target,s,optimized){
+    const values=input(s,target.kind)
+    if(optimized){
+      if(target.kind==='image')values.scene=optimized.image
+      else values.motion=optimized.video
+    }
+    return {...target,changes:changesFor(target,values)}
+  }
+  const requestFor=(s,picture)=>({id:String(project.shots.indexOf(s)+1),seconds:s.seconds,
+    ...(picture?{image:s.scene}:{}),video:shotPrompt(s)})
   async function routes(){
     const container=$('longRoutes')
-    container.replaceChildren();targets={}
+    container.replaceChildren();targets={};$('longWriter').textContent=''
     const work=project.shots.filter(todo)
     if(!work.length){budget();say(allDone()?'全部短片已就绪，可在本机合成。':$('longGuide').textContent);return}
     say('正在核对已打开的画布…')
     const {live}=await scan()
+    writePrompts=writerStage('longWriter',live,say)
     const {preferred}=await chrome.storage.local.get('preferred')
     const stages=prepare(live,work.some(needsImage)?'both':'video',preferred,true)
     for(const stage of stages){
@@ -312,11 +323,14 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
   $('longProbe').onclick=act(async()=>{
     const item=targets.video,s=project.shots.find(todo)
     if(!item||item.why.length||!s?.motion.trim())fail('请核对视频画布和待制作分段的运镜。')
-    const change=step(item,s).changes.find(c=>c.name==='prompt')
+    const written=await writePrompts([requestFor(s,false)])
+    if(!written)return
+    const change=step(item,s,written.rows[0]).changes.find(c=>c.name==='prompt')
     if(!change)fail('提示词与画布一致，无需试写。')
     const title='试写第 '+(project.shots.indexOf(s)+1)+' 段提示词？'
-    if(!await askUser(title,item.t.label+' · #'+change.id+'\n仅临时修改提示词，检查实际提交内容后还原。网页可能自动保存。不会上传图片、调用模型或提交生成。\n\n'+change.value,'试写并还原'))return
+    if(!await askUser(title,item.t.label+' · #'+change.id+'\n仅临时修改提示词，检查实际提交内容后还原。网页可能自动保存。试写时不会上传图片、再次调用模型或提交生成。\n\n'+change.value,'试写并还原'))return
     say('正在核对编辑框与提交值，完成后还原…')
+    await written.verify()
     await locked(()=>checkVideoPrompt(item,change))
     say('试写通过，已核对并恢复原提示词。未上传或提交生成。')
   })
@@ -560,15 +574,23 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     if(reason)fail(reason)
     const {video,image}=targets
     await noPending()
+    const written=await writePrompts(work.map(s=>requestFor(s,needsImage(s))))
+    if(!written)return
+    project.optimized=written.rows
+    project.writerModel=written.model
+    await save()
+    const optimized=new Map(work.map((s,i)=>[s,written.rows[i]]))
     const preview=work.map(s=>{
-      if(needsImage(s))step(image,s)
-      step(video,s)
-      return '第 '+(project.shots.indexOf(s)+1)+' 段 · '+s.seconds+' 秒 · '+(s.png?'沿用已核实原图':labels[s.source])+'\n'+(needsImage(s)?'首帧：'+s.scene+'\n':'')+'视频：'+shotPrompt(s)
+      const row=optimized.get(s)
+      if(needsImage(s))step(image,s,row)
+      step(video,s,row)
+      return '第 '+(project.shots.indexOf(s)+1)+' 段 · '+s.seconds+' 秒 · '+(s.png?'沿用已核实原图':labels[s.source])+'\n'+(needsImage(s)?'首帧：'+row.image+'\n':'')+'视频：'+row.video
     })
     const pageNames=[work.some(needsImage)&&image.t.label,video.t.label].filter(Boolean)
     const scope=index!==undefined?'第 '+(index+1)+' 段':(work.length===project.shots.length?'全部 ':'剩余 ')+work.length+' 段'
     if(!await askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
-      pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。遇到异常停止，不重试。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
+      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传参考图或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。遇到异常停止，不重试。\n\n'+preview.join('\n\n'),'确认生成')){say('已取消预览，未提交生成。');return}
+    await written.verify()
     running(true)
     try{
       await locked(async()=>{
@@ -601,7 +623,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
           await next()
           if(needsImage(s)){
             status('正在准备首帧图片')
-            const part=step(image,s)
+            const part=step(image,s,optimized.get(s))
             await writePlan([part],()=>preflight(part,false))
             const result=await imageStage(part,meta,options)
             s.png=result.file;s.imageTask=result.record.task;s.state='ready'
@@ -611,7 +633,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
           await next()
           status(s.source==='tail'?'正在提取上一段尾帧':'正在准备参考图')
           const png=s.png||(s.source==='ref'?project.ref:await tailFrame(project.shots[i-1].file,project.shots[i-1].end))
-          const part=step(video,s)
+          const part=step(video,s,optimized.get(s))
           await writePlan([part],()=>preflight(part,true))
           options.onVideo=async(record,fetchClip)=>{
             s.state='missing';s.videoTask=record.task;await save()

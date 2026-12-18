@@ -35,6 +35,21 @@ async function findWorkspace(){
   return tabs.find(t=>!t.discarded&&/^\/workspace\/?$/.test(new URL(t.url).pathname))||
     chrome.tabs.create({url:workspace,active:false})
 }
+// Only a direct request for a plan may open a workspace card. Never run a graph.
+export async function openWriter(){
+  const tab=await findWorkspace()
+  for(let attempt=0;attempt<24;attempt++){
+    const result=await inspect(tab.id).catch(()=>null)
+    if(result?.items){
+      const writers=result.items.filter(item=>item.name==='写作助手')
+      if(writers.length!==1)throw Error('请在「我的工作流」打开唯一的「写作助手」，再刷新画布。')
+      if((await inspect(tab.id,writers[0]))?.clicked)return
+      break
+    }
+    await wait(500)
+  }
+  throw Error('工作台尚未就绪，请在「我的工作流」打开写作助手后重试。')
+}
 export function workflowMenu(){
   const dialog=document.createElement('dialog')
   dialog.id='flowBrowser'

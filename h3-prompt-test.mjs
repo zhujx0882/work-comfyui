@@ -1,7 +1,7 @@
 // Isolated Chromium with mocked host pages. No personal images or online tasks.
 import assert from 'node:assert/strict'
 import {fixture} from './fixture.mjs'
-const {b,c,p,id,errors,png}=await fixture()
+const {b,c,p,id,errors,png}=await fixture({writer:'auto'})
 const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
 const read=()=>b.evaluate(()=>{
  const gen=window.app.graph._nodes.find(n=>n.id===6)
@@ -76,7 +76,7 @@ try{
  await b.evaluate(()=>{window.blocked=false;window.notified=0})
  await p.click('#scan');await idle()
  await preview();await p.click('#approve');await idle()
- assert.deepEqual(await read(),['镜头平移','镜头平移','镜头平移',1,1],await p.innerText('#message'))
+ assert.deepEqual(await read(),['镜头平移，细节清晰','镜头平移，细节清晰','镜头平移，细节清晰',1,1],await p.innerText('#message'))
  assert.equal(await b.evaluate(()=>window.notified),1)
  console.log('PASS • widget setter updates textarea silently, input event synchronizes replacement document')
  console.log('PASS • stale execution rolls back, consistent plain mirrors submit once in fixture')

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {fixture} from './fixture.mjs'
-const {a,b,c,p,id,errors,png,worker}=await fixture({syncImage:true})
+const {a,b,c,p,id,errors,png,worker}=await fixture({syncImage:true,writer:'auto'})
 const counts=async()=>[await a.evaluate(()=>window.calls),...await b.evaluate(()=>[window.uploads,window.calls])]
 const message=()=>p.innerText('#message')
 const ready=async()=>{
@@ -39,10 +39,11 @@ try{
  await p.reload();await ready()
  await p.click('[data-kind=both]');await idle()
  await p.selectOption('#strategy','auto')
+ await p.fill('#scene','private-positive') // Same source, same optimized PNG as the reviewed run.
  await p.fill('#motion','主体保持一致，镜头平稳推进')
  await submit()
  assert.deepEqual(await counts(),[2,1,2],await message())
- assert.equal(await b.evaluate(()=>window.app.graph._nodes.find(n=>n.id===6).widgets[0].value),'主体保持一致，镜头平稳推进')
+ assert.equal(await b.evaluate(()=>window.app.graph._nodes.find(n=>n.id===6).widgets[0].value),'主体保持一致，镜头平稳推进，细节清晰')
  console.log('PASS • approved automatic relay and verified motion write, no repeated upload')
  const logs=await worker.evaluate(async()=>(await chrome.storage.local.get('studioLog')).studioLog)
  const videos=logs.filter(r=>r.kind==='video')
@@ -69,6 +70,7 @@ try{
  console.log('PASS • source PNG receipt for both reviewed and automatic transfer, local comparison leaves ledger and queue unchanged')
  await p.reload();await ready()
  await p.click('[data-kind=both]');await idle()
+ await p.fill('#scene','private-positive')
  await a.evaluate(()=>window.missing=true)
  await submit()
  assert.deepEqual(await counts(),[3,1,2])
@@ -125,7 +127,7 @@ try{
  await p.fill('#variants','日出')
  await submit()
  assert.deepEqual(await counts(),[5,1,2],await message())
- assert.equal(await a.evaluate(()=>window.app.graph._nodes.find(n=>n.id===10).widgets[0].value),'湖面风景')
+ assert.equal(await a.evaluate(()=>window.app.graph._nodes.find(n=>n.id===10).widgets[0].value),'湖面风景，细节清晰')
  console.log('PASS • batch seeds, variant and return to base prompt')
  await p.reload();await ready()
  await p.fill('#idea','生成一张白色风帆')
@@ -133,7 +135,7 @@ try{
  await p.selectOption('#strategy','manual')
  await submit()
  assert.deepEqual(await counts(),[5,1,2])
- assert.equal(await a.evaluate(()=>window.app.graph._nodes.find(n=>n.id===10).widgets[0].value),'白色风帆')
+ assert.equal(await a.evaluate(()=>window.app.graph._nodes.find(n=>n.id===10).widgets[0].value),'白色风帆，细节清晰')
  await a.evaluate(()=>{
   const run=window.app.queuePrompt
   window.app.queuePrompt=async()=>{await run();return true}
@@ -236,7 +238,7 @@ try{
 // A manually matched event may have no downloadable original. The user
 // must not lose the verified task number between matching and PNG recovery.
 {
- const {a,b,c,p,id,errors,worker,png}=await fixture({syncImage:true})
+ const {a,b,c,p,id,errors,worker,png,output}=await fixture({syncImage:true,writer:'auto'})
  try{
   p.setDefaultTimeout(6000)
   const number='9000000000000000001'
@@ -268,6 +270,8 @@ try{
   assert.equal((await record()).task,number,'persist the matched receipt before trying to fetch the missing PNG')
   assert.equal(await p.inputValue('#alert input[readonly]'),number)
   assert.equal(await a.evaluate(()=>window.calls),1)
+  // With no /view download the simulated PNG must be constructed from the actual optimized graph.
+  Object.assign(output,await a.evaluate(async()=>(await window.app.graphToPrompt()).output))
   await a.close()
   await worker.evaluate(()=>chrome.storage.session.clear())
   await p.reload()
@@ -312,7 +316,7 @@ try{
 // An identical local file has no proven link to a previous task. A reference
 // already present on the canvas has no locally verified file at all.
 {
- const {a,b,c,p,id,errors,worker,png}=await fixture()
+ const {a,b,c,p,id,errors,worker,png}=await fixture({writer:'auto'})
  try{
   p.setDefaultTimeout(5000)
   const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)

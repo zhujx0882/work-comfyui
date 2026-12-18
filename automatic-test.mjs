@@ -17,7 +17,7 @@ assert.deepEqual(bestRoute([{choices:[im,other]},{choices:[vid]}]),[other,vid])
 assert.deepEqual(bestRoute([{choices:[im]},{choices:[vid]}]),[])
 assert.deepEqual(bestRoute([{choices:[choice('busy','ai',0,['忙']),other]}]),[other])
 console.log('PASS • same-origin pairing, blocked candidates, explicit timing, copy boundaries')
-const {a,b,c,p,id,errors,worker}=await fixture({syncImage:true})
+const {a,b,c,p,id,errors,worker}=await fixture({syncImage:true,writer:'auto'})
 const ext='chrome-extension://'+id+'/'
 const counts=async()=>[await a.evaluate(()=>window.calls),...await b.evaluate(()=>[window.uploads,window.calls])]
 const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)

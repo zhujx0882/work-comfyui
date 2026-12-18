@@ -14,7 +14,7 @@ for(const [mode,images] of [['story',23],['continuous',0],['mixed',7]]){
  assert.deepEqual(estimate(shots,2,.5),{images,videos:24,seconds:240,amount:120+images*2})
 }
 console.log('PASS • 60/120/240/600s timelines, non-round tails, mode counts and estimates')
-const {c,b,a,p,id,png,errors,worker}=await fixture({syncImage:true})
+const {c,b,a,p,id,png,errors,worker}=await fixture({syncImage:true,writer:'auto'})
 const idle=()=>p.waitForFunction(()=>!document.querySelector('#composer').inert)
 const click=async s=>{await p.click(s);await idle()}
 const message=()=>p.innerText('#message')

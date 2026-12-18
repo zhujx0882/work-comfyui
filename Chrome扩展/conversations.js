@@ -30,7 +30,10 @@ function describe(item,pending,log){
   const label=[mode,kind,progress,task||item.state].filter(Boolean).join(' · ')
   const plan=shots.length?shots.map((s,i)=>(i+1)+' · '+[s.scene,s.motion,s.caption].filter(Boolean).join(' / ')).join('\n'):
     [item.form?.scene,item.form?.motion].filter(Boolean).join('\n')
-  const text=[item.idea||item.goal||item.title,plan,item.answer,item.error].filter(Boolean)
+  const written=item.optimized?.map(r=>[r.image,r.negative,r.video].filter(Boolean).join(' / ')).map((line,i)=>
+    item.optimized[i].id+' · '+line).join('\n')
+  const text=[item.idea||item.goal||item.title,plan,item.answer,
+    written&&'上次优化稿 · '+item.writerModel+'\n'+written,item.error].filter(Boolean)
   return {label,text,task}
 }
 function node(parent,tag,text='',cls=''){
