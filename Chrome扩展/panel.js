@@ -4,7 +4,7 @@ import {canvas} from './canvas.js'
 import {localPlan,failureAdvice,validate,payload,ask,fieldsFor,defaultModel,builtins,listModels,supportsImages} from './plan.js'
 import {fileGraph} from './file.js'
 import {editGraph,parseOperation} from './structure.js'
-import {mediaTypes,collectMedia,mediaValue,parseMedia,validName} from './media.js'
+import {mediaTypes,collectMedia,mediaValue,parseMedia,validName,pngDigest,h3Reference} from './media.js'
 
 const $=id=>document.getElementById(id)
 $('version').textContent='v'+chrome.runtime.getManifest().version
@@ -176,8 +176,9 @@ async function dispatch(t,request){
   if(!result?.ok)throw Error(result?.error || '画布已关闭或网页已刷新，请重新读取。')
   return result
 }
-async function execute(t,changes,undo=false,diagnosis=null){
-  await dispatch(t,{changes,undo,...(diagnosis?{diagnosis,expected:expectedGraph(t)}:{})})
+async function execute(t,changes,undo=false,diagnosis=null,handoff=null){
+  const guard=handoff?{handoff:true,expected:handoff}:diagnosis?{diagnosis,expected:expectedGraph(t)}:{}
+  await dispatch(t,{changes,undo,...guard})
   for(const c of changes){
     const n=t.snap.nodes.find(n=>n.id===c.id)
     fieldsFor(n).find(f=>f.name===c.name).value=c.value
@@ -350,6 +351,29 @@ function mediaEditor(row,t,n,f){
   type.onchange=()=>{cancel();populate()}
   choices.onchange=cancel
   if(list){
+    if(!t.file&&n.type==='MiniMaxH3EasyMediaLoader'){
+      const input=el('input','',row)
+      input.type='file';input.accept='image/png';input.hidden=true
+      input.onchange=job(async()=>{
+        const file=input.files[0]
+        input.value=''
+        if(!file)return
+        cancel()
+        const digest=await pngDigest(file)
+        const snap=await reread(t)
+        if(!row.isConnected||snap.token!==t.snap.token||expectedGraph({snap})!==expectedGraph(t))
+          throw Error('画布已变化，请重新读取后再核对原图。')
+        const result=h3Reference(snap.nodes,n.id,digest)
+        if(result.matched){
+          notice('#'+n.id+' 当前图片名与所选 PNG 的 SHA-256 一致。请核对缩略图、启用状态和提交图。')
+          return
+        }
+        const changes=validate([n],{changes:[{id:n.id,name:f.name,value:result.value}]})
+        preview([{t,changes,handoff:expectedGraph({snap}),summary:'本页 #'+result.source+' 当前文件名与原图 SHA-256 一致。将替换 #'+n.id+' 的图片引用。应用后请核对缩略图、启用状态和提交图。'}])
+      })
+      button(row,'用原图核对并预览交接',()=>input.click())
+      el('p','选择已核实的 PNG，仅在本地比对本页文件名，不上传、不生成。',row)
+    }
     for(const [a,label] of [['append','追加'],['replace','替换'],['clear','清空此类']])button(row,'预览'+label,()=>{
       const names=Array.from(choices.selectedOptions,o=>o.value)
       propose(mediaValue(f.value,type.value,a,names,collectMedia(t.snap.nodes,type.value)))
@@ -1201,10 +1225,11 @@ async function commit(batch){
       if(p.op)await applyStructure(p)
       else {
         if(p.t.file)p.before=JSON.stringify(p.t.file.data)
-        await execute(p.t,p.changes,false,p.diagnosis)
+        await execute(p.t,p.changes,false,p.diagnosis,p.handoff)
         if(p.t.file)p.after=JSON.stringify(p.t.file.data)
       }
       if(p.t.file)p.t.dirty=true
+      delete p.handoff
       history.unshift(p)
       plans=plans.filter(x=>x!==p)
     }catch(e){errors.push(p.t.label+' · '+e.message)}

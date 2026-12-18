@@ -34,3 +34,38 @@ export function mediaValue(raw,kind,action,names,available){
   for(const filename of new Set(names))if(!known.has(filename))items.push({filename})
   return JSON.stringify(data)
 }
+
+// Hash locally. Neither the file nor its client-side name leaves the panel.
+export async function pngDigest(file){
+  if(!file?.size||file.size>64*1024*1024)throw Error('请选取不超过 64 MiB 的 PNG 原图。')
+  const data=await file.arrayBuffer()
+  const bytes=new Uint8Array(data)
+  if(bytes.length<57||![137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v)||
+      ![0,0,0,0,73,69,78,68,174,66,96,130].every((v,i)=>bytes[bytes.length-12+i]===v))
+    throw Error('需要完整的 PNG 文件，请下载原图。')
+  const hash=await crypto.subtle.digest('SHA-256',data)
+  return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')
+}
+
+// Only reuse a current reference from this document. A digest is not a
+// remote asset handle and must never be used to manufacture a new one.
+export function h3Reference(nodes,id,digest){
+  const target=nodes.find(n=>n.id===id&&n.type==='MiniMaxH3EasyMediaLoader')
+  const field=target?.fields.find(f=>f.name==='media_state'&&f.media==='list')
+  if(!field||!/^[a-f0-9]{64}$/.test(digest))throw Error('无法核对目标媒体列表。')
+  if(target.inputs.length)throw Error('媒体加载器仍有外部连线，请先核对并断开直连。')
+  const data=parseMedia(field.value)
+  if(data.images.length>1||data.videos.length||data.audios.length)
+    throw Error('检测到多素材，请手动核对顺序和启用状态。')
+  const entry=data.images[0]
+  if(entry&&typeof entry!=='string'&&Object.keys(entry).some(k=>k!=='filename'))
+    throw Error('图片含附加设置，请手动核对启用状态。')
+  const matches=name=>name===digest+'.png'
+  if(matches(entry?.filename??entry))return {matched:true}
+  const source=nodes.find(n=>n.type==='LoadImage'&&n.fields.some(f=>
+    f.media==='image'&&f.name==='image'&&matches(f.value)))
+  if(!source)throw Error('原图与本页当前引用不匹配。请在目标页上传原图，重新读取后再核对。')
+  const filename=source.fields.find(f=>f.name==='image').value
+  data.images=[{filename}]
+  return {matched:false,source:source.id,value:JSON.stringify(data)}
+}

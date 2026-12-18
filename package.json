@@ -8,10 +8,11 @@
   },
   "scripts": {
     "test": "node verify.mjs && node route-test.mjs && node structure-test.mjs",
+    "test:handoff": "node handoff-test.mjs",
     "test:manual": "node manual-test.cjs",
     "test:chrome": "node chrome-test.cjs",
     "test:graph": "node litegraph-test.cjs",
-    "test:all": "node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node chrome-test.cjs && node manual-test.cjs"
+    "test:all": "node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node handoff-test.mjs && node chrome-test.cjs && node manual-test.cjs"
   },
   "devDependencies": {
     "@comfyorg/litegraph": "0.17.2",

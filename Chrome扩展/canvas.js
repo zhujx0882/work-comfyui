@@ -391,7 +391,7 @@ export async function canvas(request = {}, offline = null) {
          activeJob.failure.node!==d.node||activeJob.failure.kind!==d.kind)
         throw Error('失败回执或画布已变化，请刷新状态并重新核对。')
     }
-    if(request.diagnosis||request.task==='review'||request.task==='run'){
+    if(request.handoff||request.diagnosis||request.task==='review'||request.task==='run'){
       if(offline)throw Error('工作流文件不支持运行。')
       const current=nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])])
       if(request.expected!==JSON.stringify(current))throw Error('画布参数或连线已变化，请重新读取后再操作。')
@@ -650,6 +650,8 @@ export async function canvas(request = {}, offline = null) {
             if(saved!==undefined&&saved!==value)stale.push('#'+n.id+' '+field.name)
           }
           const report=await reviewPrompt(jobs)
+          if(request.handoff&&report?.compared!==jobs.length)
+            throw Error('提交图缺少媒体列表，无法确认原图交接。')
           const bad=[...new Set([...stale,...(report?.mismatches||[])])]
           if(!bad.length)break
           if(pass===2)throw Error('节点显示值与提交值不一致，请检查 '+bad.join('、')+'。')

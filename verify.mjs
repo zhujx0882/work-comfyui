@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {createHash} from 'node:crypto'
+import {pngDigest,h3Reference} from './Chrome扩展/media.js'
 import {canvas} from './Chrome扩展/canvas.js'
 import {localPlan,validate,payload,failureAdvice} from './Chrome扩展/plan.js'
 import {fileGraph} from './Chrome扩展/file.js'
@@ -126,4 +129,54 @@ console.log('PASS • delayed custom widget serialization settles before success
   assert(!advise({...n,type:'Unrelated'}).change)
   assert(!advise({...n,meta:[]}).change)
   console.log('PASS • H3 patch recovery only for enabled SelfLift samplers with tiling turned on')
+}
+
+{
+  const png=readFileSync(new URL('./Chrome扩展/icon16.png',import.meta.url))
+  const hash=await pngDigest(new File([png],'arbitrary-local-name.png'))
+  assert.equal(hash,createHash('sha256').update(png).digest('hex'))
+  await assert.rejects(pngDigest(new Blob([png.subarray(0,-1)])),/完整/)
+  await assert.rejects(pngDigest({size:64*1024*1024+1}),/64 MiB/)
+  const name=hash+'.png'
+  const test=frame(20)
+  const image={name:'image',value:name,options:{values:['other.png',name]}}
+  const list={name:'media_state',type:'hidden',value:'{"images":[{"filename":"old.png"}],"videos":[],"audios":[]}'}
+  const loader={id:5,type:'MiniMaxH3EasyMediaLoader',widgets:[list]}
+  test.a.graph._nodes.push({id:4,type:'LoadImage',widgets:[image]},loader)
+  const snap=await read(test)
+  const resolve=nodes=>h3Reference(nodes,'5',hash)
+  const ref=resolve(snap.nodes)
+  assert.equal(ref.source,'4')
+  assert.equal(JSON.parse(ref.value).images[0].filename,name)
+  assert(!payload(snap.nodes,'test').includes(hash))
+  assert.throws(()=>resolve(snap.nodes.slice(2)),/不匹配/)
+  const request={handoff:true,token:snap.token,
+    expected:JSON.stringify(snap.nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])])),
+    changes:validate(snap.nodes,{changes:[{id:5,name:'media_state',value:ref.value}]})}
+  image.value='other.png'
+  const changed=await read(test)
+  assert.throws(()=>resolve(changed.nodes),/不匹配/)
+  assert.match((await test.invoke(request)).error,/已变化/)
+  image.value=name
+  const old=list.value
+  test.a.graphToPrompt=async()=>({output:{4:{class_type:'LoadImage',inputs:{image:name}}}})
+  assert.match((await test.invoke(request)).error,/缺少媒体列表.*已恢复/)
+  assert.equal(list.value,old)
+  test.a.graphToPrompt=async()=>({output:{5:{class_type:loader.type,inputs:{media_state:list.value}}}})
+  assert.equal((await test.invoke(request)).ok,true)
+  assert.equal(loader.properties.media_loader_state,ref.value)
+  assert.equal(resolve((await read(test)).nodes).matched,true)
+  assert.equal((await test.invoke(reverse({token:snap.token,changes:request.changes}))).ok,true)
+  assert.equal(list.value,old)
+  loader.inputs=[{name:'images',link:1}]
+  const linked=await read(test)
+  assert.throws(()=>resolve(linked.nodes),/外部连线/)
+  assert.match((await test.invoke(request)).error,/已变化/)
+  loader.inputs=[]
+  for(const mixed of [{images:[name,name]},{videos:['clip.mp4']},{audios:['sound.wav']},{images:[{filename:name,enabled:false}]}]){
+    list.value=JSON.stringify(mixed)
+    const current=await read(test)
+    assert.throws(()=>resolve(current.nodes),/多素材|附加设置/)
+  }
+  console.log('PASS • PNG digest, same-page H3 reference preview, stale graph refusal, prompt rollback, undo and mixed inputs')
 }
