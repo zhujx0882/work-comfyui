@@ -5,12 +5,14 @@
 <title>工作流智驾</title>
 <link rel="stylesheet" href="panel.css">
 <header><a id="guide" href="manual.html?full=1" target="_blank" rel="noopener" title="打开操作手册" aria-label="打开操作手册"><img src="icon48.png" alt="" width="36" height="36"><span>手册</span></a><div><h1>工作流智驾</h1><small>RUNNINGHUB  ·  <span id="version"></span></small></div><button id="setup">连接设置</button></header>
+<button id="stopChain" hidden>停止后续接力（不取消已提交任务）</button>
 <main>
 <div id="workspace">
 <section class="source">
 <div class="line"><strong id="title">工作流标签页</strong><button id="refresh">刷新列表</button></div>
 <div id="tabs"></div>
 <div class="line"><button class="primary" id="read">读取所选画布</button><button id="check">只读检查</button></div>
+<div id="chainRecord" hidden><p id="chainInfo"></p><button id="clearChain">核对并清除接力记录</button></div>
 <p id="status">先在 RunningHub 打开 ComfyUI 工作流。</p>
 <div id="diagnostics" hidden>
 <pre id="report"></pre>
@@ -26,6 +28,10 @@
 <div id="routeList"></div>
 </section>
 <section id="editor" hidden>
+<div id="chainBox" hidden>
+<button class="primary" id="startChain">无人值守 · 文生图 → 图生视频</button>
+<p>使用两页已有提示词。请保持侧栏和编辑器打开，遇到缺失回执会停止，不会自动重试。</p>
+</div>
 <div id="quickImage" hidden>
 <button id="identify">识别单图正面提示词</button>
 <p id="identified">按实际连线定位，只检查，不花费算力。</p>

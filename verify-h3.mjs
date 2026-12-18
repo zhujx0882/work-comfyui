@@ -6,7 +6,8 @@ import assert from 'node:assert/strict'
 import {canvas} from './Chrome扩展/canvas.js'
 
 const [file,image,option]=process.argv.slice(2)
-const bound=option==='--bound'
+const chain=option==='--chain'
+const bound=option==='--bound'||chain
 if(bound)assert(image,'--bound 需要原图')
 assert(file,'node verify-h3.mjs 工作流.json [参考图.png]')
 const graph=JSON.parse(readFileSync(file,'utf8'))
@@ -20,11 +21,12 @@ const links=new Map(graph.links.map(l=>Array.isArray(l)?[l[0],l]:[l.id,[l.id,l.o
 assert.equal(links.size,graph.links.length,'连线重复')
 const generated=[]
 for(const n of active){
-  if(!['MiniMaxH3Easy','MiniMaxH3EasyMediaLoader','MiniMaxH3EasyLoader','LoadImage'].includes(n.type))continue
+  if(!chain&&!['MiniMaxH3Easy','MiniMaxH3EasyMediaLoader','MiniMaxH3EasyLoader','LoadImage'].includes(n.type))continue
   const {inputs}=output[n.id]
   for(const [index,port] of (n.inputs||[]).entries()){
     if(port.link==null)continue
     const [,src,slot,dest,to]=links.get(port.link)||[]
+    if(chain&&!output[src]&&graph.nodes.find(x=>x.id===src)?.mode===4)continue
     assert(dest===n.id&&index===to&&output[src]&&Number.isSafeInteger(slot)&&slot>=0,'无法还原连线或跨越旁路 #'+n.id)
     inputs[port.name]=[String(src),slot]
   }
@@ -41,7 +43,8 @@ const invoke=runInNewContext('('+canvas.toString()+')',{window:{app},crypto,loca
 const {nodes,token}=await invoke()
 const expected=JSON.stringify(nodes.map(n=>[n.id,n.type,[],n.meta.map(f=>[f.name,f.value]),[]]))
 const boundMedia=bound?String(output[generated[0].id].inputs.media?.[0]):undefined
-const review=await invoke({task:'review',token,expected,boundMedia})
+const videoSave=chain?String(active.find(n=>n.type==='SaveVideo')?.id):undefined
+const review=await invoke({task:'review',token,expected,boundMedia,videoSave})
 assert(review.ok,'无法模拟核对提交图')
 if(image){
   assert(generated.length===1,'仅为单个 H3 节点比对参考图')

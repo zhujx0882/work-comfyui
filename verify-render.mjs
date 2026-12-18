@@ -4,6 +4,7 @@ import {readFileSync,statSync} from 'node:fs'
 import {crc32} from 'node:zlib'
 import {runInNewContext} from 'node:vm'
 import {isDeepStrictEqual} from 'node:util'
+import {checkOriginal} from './Chrome扩展/chain.js'
 import {canvas} from './Chrome扩展/canvas.js'
 
 function check(ok,message){if(!ok)throw Error(message)}
@@ -75,14 +76,15 @@ async function verify(image,workflow){
   check(used.size===links.size,'存在未核对的连线')
   const graph={_nodes:Object.entries(output).map(([id,n])=>({id:Number(id),type:n.class_type,inputs:[],
     widgets:Object.entries(n.inputs).filter(([,v])=>!Array.isArray(v)).map(([name,value])=>({name,value}))}))}
-  const app={graph,graphToPrompt:async()=>({output})}
+  const app={graph,api:{apiURL:path=>path},graphToPrompt:async()=>({output})}
   const inspect=runInNewContext('('+canvas.toString()+')',{window:{app},crypto,TextEncoder,
     location:{protocol:'https:',hostname:'www.runninghub.cn',pathname:'/comfyui/'},document:{querySelectorAll:()=>[]}})
   const {nodes,token}=await inspect()
   const expected=JSON.stringify(nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),[]]))
-  const review=await inspect({task:'review',token,expected,identify:true})
+  const review=await inspect({task:'review',token,expected,identify:true,chain:true})
   check(review.ok&&review.image,'不符合单图运行条件')
   check(width===review.image.width&&height===review.image.height,'图片尺寸与执行图不同')
+  await checkOriginal(new Blob([readFileSync(image)]),review.image)
   console.log('PASS · '+width+'×'+height+' · '+ref.size+' 节点 · '+links.size+' 连线 · '+fields+' 个输入值 · 正向 #'+review.positive+' · '+review.image.steps+' 步')
 }
 verify(...process.argv.slice(2)).catch(e=>{

@@ -1,3 +1,4 @@
+import {pairFor,videoPlan,checkOriginal,waitForTask,transferOriginal} from './chain.js'
 import {addFiles,attachedData} from './attachments.js'
 import {routePlan} from './route.js'
 import {canvas} from './canvas.js'
@@ -576,6 +577,7 @@ function params(){
   updateData()
 }
 function render(preserve=false){
+  $('chainBox').hidden=!pairFor(targets)
   const previous=$('scope').value
   if(!preserve)cancel()
   $('composer').hidden=$('editor').hidden=!targets.length
@@ -791,6 +793,138 @@ $('identify').onclick=job(async()=>{
   $('identified').textContent='已选 #'+positive+' text · '+image.width+'×'+image.height+' · '+image.steps+' 步 · 单张'
   notice('正向连接已核对。输入指令，再选择只改参数或自驾并生成一张。')
 })
+const chainKey='oneChain'
+const getChain=async()=>(await chrome.storage.session.get(chainKey))[chainKey]
+const lockChain=fn=>navigator.locks.request('rh-chain-run',{ifAvailable:true},lock=>{
+  if(!lock)throw Error('另一侧栏正在执行两页接力。')
+  return fn()
+})
+let stopped=false
+$('stopChain').onclick=()=>{
+  stopped=true
+  notice('已要求停止后续步骤。已经发出的任务仍可能运行，请核对网页。')
+}
+function showChain(record){
+  $('chainRecord').hidden=!record
+  if(!record)return
+  $('chainInfo').textContent=[record.stage,record.image&&'图片 '+record.image,record.video&&'视频 '+record.video,
+    new Date(record.time).toLocaleString()].filter(Boolean).join(' · ')
+}
+getChain().then(showChain).catch(()=>{})
+$('clearChain').onclick=job(()=>lockChain(async()=>{
+  const record=await getChain()
+  if(record&&!confirm('请先核对两页任务与账单，确认任务已结束或未被受理。清除后可重新生成，可能再次扣费。仅清除接力记录？'))return
+  await chrome.storage.session.remove(chainKey)
+  showChain(null)
+}))
+async function checkChain(t){
+  const record=await getChain()
+  if(record&&[record.from,record.to].includes(handoffKey(t))){
+    showChain(record)
+    throw Error('已有接力记录，请核对任务与账单后再清除，避免重复运行。')
+  }
+}
+async function freshChain(t,uploaded){
+  const snap=await reread(t)
+  const expected=structuredClone(t.snap)
+  if(uploaded)expected.nodes.find(n=>n.id===uploaded.id).fields.find(f=>f.name==='image').value=uploaded.name
+  if(snap.token!==expected.token||expectedGraph({snap})!==expectedGraph({snap:expected}))
+    throw Error('画布、素材或参数已变化，未继续接力。')
+  return snap
+}
+$('startChain').onclick=job(()=>lockChain(async()=>{
+  if(plans.length)throw Error('请先处理已有预览。')
+  const prior=await getChain()
+  if(prior){showChain(prior);throw Error('已有接力记录，请核对后再清除。')}
+  const pair=pairFor(targets)
+  if(!pair)throw Error('只选一个单图页和一个 H3 视频页。')
+  const {source,video}=pair
+  const from=handoffKey(source),to=handoffKey(video)
+  if(!from||!to||from===to||new URL(source.url).origin!==new URL(video.url).origin)
+    throw Error('需要同一站点的两个不同工作流编辑器。')
+  if((await chrome.storage.session.get(to))[to])throw Error('视频页已有交接记录，请先核对。')
+  for(const t of [source,video]){
+    if(!t.snap.capabilities.run||!t.snap.capabilities.events||!t.snap.capabilities.prompt)
+      throw Error('需要两个编辑器都开放提交图、运行和反馈接口。')
+    await freshChain(t)
+    const state=await dispatch(t,{task:'status'})
+    if(state.active||state.waiting||state.sending)throw Error('已有任务在运行或等待核对。')
+  }
+  const plan=videoPlan(video.snap.nodes)
+  const {image,positive}=await dispatch(source,{task:'review',expected:expectedGraph(source),identify:true,chain:true})
+  const text=source.snap.nodes.find(n=>n.id===positive)?.fields.find(f=>f.name==='text')?.value
+  if(!text?.trim())throw Error('请先设置图片正向提示词。')
+  const videoGuard={boundMedia:plan.media,videoSave:plan.save}
+  const review=async()=>dispatch(video,{task:'review',expected:expectedGraph(video),...videoGuard})
+  const before=await review()
+  if(before.mismatches.length||before.blockers.some(b=>!b.endsWith('缺少参考图或参考视频 #'+plan.media)))
+    throw Error('视频预检未通过。'+[...before.blockers,...before.mismatches].slice(0,4).join('、'))
+  if(!confirm('按两页现有提示词接力一次？\n'+source.label+' · '+image.width+'×'+image.height+' · '+image.steps+' 步\n'+
+    video.label+' · '+plan.resolution+' · '+plan.seconds+' 秒\n将读取任务 PNG 原件，按需上传到视频页 #'+plan.load+
+    '，替换 #'+plan.media+' 参考图。网页可能自动保存。最多提交一次图片和一次视频，均可能扣除 RunningHub 积分。请保持两页和侧栏打开。'))return
+  stopped=false
+  $('stopChain').hidden=false
+  const record={from,to,time:Date.now()}
+  const check=()=>{if(stopped)throw Error('已停止接力。请核对已发出的任务。')}
+  const save=async stage=>{
+    record.stage=stage
+    await chrome.storage.session.set({[chainKey]:record})
+    showChain(record)
+    notice(stage)
+  }
+  const run=async(t,kind,request)=>{
+    const label=kind==='image'?'文生图':'图生视频'
+    check()
+    await save(label+' · 准备提交，请勿重复运行')
+    check()
+    const state=await dispatch(t,{task:'run',expected:expectedGraph(t),...request})
+    const done=await waitForTask(state,()=>dispatch(t,{task:'status'}),s=>{
+      if(s.confirmed)record[kind]=s.id
+      notice(label+' · '+s.phase+(s.confirmed?' · '+s.id:''))
+    },check)
+    await save(label+'完成')
+    return done
+  }
+  try{
+    const done=await run(source,'image',{single:{id:positive,hash:image.hash,text},chain:{save:image.save,proof:image.proof}})
+    check()
+    await save('正在核对原始 PNG 和执行图')
+    const {encoded}=await dispatch(source,{task:'original',ticket:done.ticket,id:done.id,node:image.save})
+    const file=new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'})
+    const digest=await checkOriginal(file,image)
+    check()
+    await save('正在核对视频页并交接原图')
+    await withHandoff(video,async saved=>{
+      if(saved)throw Error('视频页交接状态已变化。')
+      await transferOriginal({video,plan,digest,encoded,check,
+        read:name=>freshChain(video,name?{id:plan.load,name}:null),
+        upload:async upload=>{
+          const result=await dispatch(video,{upload})
+          history.unshift({t:video,changes:[{id:plan.load,name:'image',old:plan.old,value:result.value}]})
+          return result
+        },
+        write:async change=>{
+          const changes=[change]
+          await execute(video,changes,false,null,expectedGraph(video))
+          history.unshift({t:video,changes})
+        }
+      })
+    })
+    check()
+    const after=await review()
+    if(after.blockers.length||after.mismatches.length)throw Error('接力后提交图核对失败。')
+    await run(video,'video',videoGuard)
+    await save('两页执行完成，请在视频页查看成品')
+  }catch(e){
+    if(record.stage)await save(record.stage+' · 已停止，请核对任务与账单')
+    throw e
+  }finally{
+    $('stopChain').hidden=true
+    records()
+    render(true)
+  }
+}))
+
 const runners=new WeakMap()
 function taskRows(){
   const root=$('tasks')
@@ -1008,6 +1142,7 @@ function taskRows(){
     if(c.run)runners.set(t,async single=>{
       if(!row.isConnected)throw Error('运行面板已变化，请重新读取。')
       if(plans.some(p=>p.t===t&&p.changes.length))throw Error('当前预览尚未应用，先应用或关闭预览。')
+      await checkChain(t)
       if(!single&&!confirm('在「'+t.label+'」提交一次生成任务？将使用 RunningHub 算力，可能产生费用。'))return
       notice('正在请求运行，请勿重复提交。')
       const before=await readTaskList(t)

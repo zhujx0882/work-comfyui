@@ -2,13 +2,15 @@
 
 接手开发请先看 [开发任务](开发任务.md)。文档包含 Windows 环境准备、17 条原版命令对照、待办优先级与验收步骤。
 
-在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.11.2。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.12.0。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
 
 新版可根据连线识别正面提示词，在标准单图工作流中只授权这个字段，确认一次后完成写入、回读与单次生成。使用前请阅读[单图操作与算力说明](使用说明.md#自驾并生成一张)。真实环境的验收范围见[验证记录](验证记录.md)。
 
 v0.11.0 增加「选工作流」。读取多个编辑器后，输入「先出图再做视频」即可在本地按连线匹配，按步骤选择页面和入口节点。已确认任务失败时可定位节点，部分显存不足的情况可预览调低批量。v0.11.0 已在 Mac Chrome 实测文生图、手动交接原图与图生视频。v0.11.1 补充同工作流跨页核对、任务账单入口、H3 采样器和素材兼容检查及分块修复预览，新增代码在隔离浏览器验收。
 
 v0.11.2 增加 PNG 原图比对、交接恢复和重复提交保护。详见[素材和任务](使用说明.md#素材和任务)。
+
+v0.12.0 增加「无人值守 · 文生图 → 图生视频」。按两页现有参数运行，最多各提交一次。需保持浏览器、侧栏和编辑器在线，缺少明确回执时停止。详见[两页接力](使用说明.md#无人值守两页接力)。
 
 点击工具栏图标先打开十章操作手册，再点「打开智驾侧栏」。侧栏左上角图标可打开独立阅读页。支持关键词筛选、复制指令及打印整本。可在解压目录直接打开 [manual.html](Chrome扩展/manual.html)。获取本机最新版本请使用下方离线开发包，在线分支可能落后。
 
@@ -25,17 +27,17 @@ node structure-test.mjs
 
 需要离线交接时可用以下步骤。
 
-1. 将 `RunningHub-Copilot-0.11.2.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
+1. 将 `RunningHub-Copilot-0.12.0.bundle` 复制到 Windows 的下载目录，安装 Git for Windows。若收到开发交接 ZIP，先解压得到 bundle。打开 PowerShell，在文件所在目录执行以下命令。
 
 ```powershell
-git clone -b main .\RunningHub-Copilot-0.11.2.bundle RunningHub-Copilot
+git clone -b main .\RunningHub-Copilot-0.12.0.bundle RunningHub-Copilot
 Set-Location .\RunningHub-Copilot
 git status
 git tag --list
 git switch -c windows-dev
 ```
 
-2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.11.2。
+2. 在 Chrome 打开 `chrome://extensions`，开启开发者模式，点「加载已解压的扩展程序」。选择刚克隆的 `RunningHub-Copilot\Chrome扩展` 文件夹。修改源码后在扩展管理页点重新加载，再开侧栏。确认版本为 0.12.0。
 3. 在 Windows Chrome 里单独登录 RunningHub，打开两个工作流，勾选后点「只读检查」。先核对报告，勿直接用生产工作流做写入、上传、扣费测试。
 4. 如需 AI，请用新建的 DeepSeek 密钥在扩展内连接。浏览器会话、账号、密钥、私有工作流和本机经验不随 Git 传输。
 5. 首次提交前按需要用 `git config user.name` 和 `git config user.email` 设置本仓库的作者信息。检查 `git status` 与 `git diff` 后再提交。示例只暂存插件源码。

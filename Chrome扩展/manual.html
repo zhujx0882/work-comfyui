@@ -10,7 +10,7 @@
 <body>
 <header>
   <img src="icon48.png" alt="" width="34" height="34">
-  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.11.2</small></div>
+  <div class="brand"><b>工作流智驾</b><small>操作手册　v0.12.0</small></div>
   <a id="expand" href="manual.html?full=1" target="_blank" rel="noopener" hidden>独立阅读 ↗</a>
   <button id="print" hidden>打印 / PDF</button>
   <button id="launch" hidden disabled>打开智驾侧栏</button>
@@ -110,12 +110,12 @@
 
 <section id="video" data-label="图生视频">
 <h1>把一张参考图做成短片</h1>
-<p class="intro">示例采用「智驾验证-AI视频生成工作流」的 MiniMax H3 参考生视频模式。已实测图像生成、原图上传和视频下载。先用 480P、5 秒检查整条链路。</p>
+<p class="intro">无人值守时，只选单图和 H3 视频两页，读取后点「无人值守 · 文生图 → 图生视频」。确认后各运行一次。保持侧栏和两页打开，未收到原件时先查任务账单。</p>
 <div class="flow"><b>下载原图</b><b>#979 素材</b><b>#978 H3</b><b>#985 合成</b><b>#981 保存</b></div>
 <h2>先让视频节点真正收到图片</h2>
 <ol>
 <li>读取视频页。#979 缺图时用「上传媒体」，核对 1/1、缩略图和到 #978 的连线。</li>
-<li>若接着 #998，先「断开 #979.images」再上传。#989 打开 highres_tiling，选 Global stream 后关闭开关。</li>
+<li>保留未连线的 #998 作中转，断开 #979.images。#989 打开 highres_tiling，选 Global stream 后关闭开关。</li>
 <li>在侧栏 #979 填已核实的图片任务号，点「用原图核对并预览交接」选 PNG。同一会话刷新后可「恢复交接」。</li>
 <li>#977 检查 REF2VA、文本编码器、视频和音频 VAE。首尾帧模式另查 FL2VA。</li>
 </ol>

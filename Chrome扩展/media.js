@@ -49,7 +49,7 @@ export async function pngDigest(file){
 
 // Only reuse a current reference from this document. A digest is not a
 // remote asset handle and must never be used to manufacture a new one.
-export function h3Reference(nodes,id,digest){
+export function h3Reference(nodes,id,digest,allowMissing=false){
   const target=nodes.find(n=>n.id===id&&n.type==='MiniMaxH3EasyMediaLoader')
   const field=target?.fields.find(f=>f.name==='media_state'&&f.media==='list')
   if(!field||!/^[a-f0-9]{64}$/.test(digest))throw Error('无法核对目标媒体列表。')
@@ -64,6 +64,7 @@ export function h3Reference(nodes,id,digest){
   if(matches(entry?.filename??entry))return {matched:true}
   const source=nodes.find(n=>n.type==='LoadImage'&&n.fields.some(f=>
     f.media==='image'&&f.name==='image'&&matches(f.value)))
+  if(!source&&allowMissing)return null
   if(!source)throw Error('原图与本页当前引用不匹配。请在目标页上传原图，重新读取后再核对。')
   const filename=source.fields.find(f=>f.name==='image').value
   data.images=[{filename}]
