@@ -1,6 +1,6 @@
 {
   "name": "runninghub-workflow-copilot",
-  "version": "0.18.0",
+  "version": "0.18.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,8 +12,9 @@
     "test:manual": "node manual-test.cjs",
     "test:chrome": "node chrome-test.cjs",
     "test:graph": "node litegraph-test.cjs",
+    "test:connection": "node connection-test.mjs",
     "test:studio": "node studio-test.mjs && node film-test.mjs",
-    "test:all": "node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node handoff-test.mjs && node chain-test.mjs && node chrome-test.cjs && node studio-test.mjs && node film-test.mjs && node manual-test.cjs"
+    "test:all": "node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node handoff-test.mjs && node chain-test.mjs && node chrome-test.cjs && node connection-test.mjs && node studio-test.mjs && node film-test.mjs && node manual-test.cjs"
   },
   "devDependencies": {
     "@comfyorg/litegraph": "0.17.2",

@@ -1,3 +1,4 @@
+import {connection,saveConnection,clearConnection} from './connection.js'
 import {probe,dispatch,execute,reread,checkPage,handoffKey,pendingNotice,withHandoff,readTaskList,expectedGraph,decode} from './bridge.js'
 import {protect,locked as lockChain} from './recovery.js'
 import {pairFor,videoPlan,checkOriginal,waitForTask,transferOriginal} from './chain.js'
@@ -1193,7 +1194,7 @@ async function generate(drive=false,runImage=false){
   cancel()
   const instruction=$('instruction').value
   if(!instruction.trim())throw Error('请先输入指令。')
-  const {key,model=defaultModel,modelList}=await chrome.storage.session.get(['key','model','modelList'])
+  const {key,model=defaultModel,modelList}=ai?await connection(true):{}
   if(ai && !key){settings();throw Error('先设置密钥，再点击发送。')}
   if(ai&&model!==shownModel)throw Error('智驾模型已在其他窗口更改，请核对后重新发送。')
   const images=ai?attachments.filter(a=>a.url).map(a=>a.url):[]
@@ -1359,11 +1360,11 @@ function showModel(id=defaultModel,list){
   updateData()
 }
 async function syncModel(){
-  const {model,modelList}=await chrome.storage.session.get(['model','modelList'])
+  const {model,modelList}=await connection().catch(()=>({}))
   showModel(model,modelList)
 }
 chrome.storage.onChanged.addListener((changes,area)=>{
-  if(area==='session'&&(changes.model||changes.modelList))syncModel()
+  if(area==='session'&&(changes.model||changes.modelList||changes.connectionRevision))syncModel()
 })
 syncModel()
 
@@ -1387,16 +1388,26 @@ function renderModels(list,selected){
   const summary=list?'已获取 '+options.length+' 个模型 · '+new Date(list.time).toLocaleTimeString():'内置列表，点击刷新查询最新模型。'
   modelNotice(missing?'当前模型不在列表中，请重新选择。':summary,missing)
 }
+function rememberHint(){
+  $('rememberHint').textContent=$('rememberKey').checked?
+    '本机加密保存，重启后自动使用。能使用此 Chrome 个人资料的人也能调用。':
+    '仅限本次会话。保存后会删除本机记住的设置，重启需重新填写。'
+}
+$('rememberKey').onchange=rememberHint
 async function settings(){
-  const {key,model=defaultModel,modelList}=await chrome.storage.session.get(['key','model','modelList'])
+  if($('settings').open)return
+  const info=await connection().catch(e=>({error:e.message}))
   $('key').value=''
-  $('keyState').textContent=key?'本次会话已设置，留空继续使用。':'尚未设置密钥。'
-  renderModels(modelList,model)
+  $('rememberKey').checked=info.remember||!info.hasKey&&!info.model
+  rememberHint()
+  $('keyState').textContent=info.error||(info.hasKey?
+    (info.remember?'此设备已记住密钥。':'本次会话已设置。')+'留空继续使用。':'尚未设置密钥。')
+  renderModels(info.modelList,info.model||defaultModel)
   $('settings').showModal()
 }
 function setLookup(controller){
   pendingLookup=controller
-  for(const id of ['save','key','model','refreshModels','clear'])$(id).disabled=!!controller
+  for(const id of ['save','key','rememberKey','model','refreshModels','clear'])$(id).disabled=!!controller
   $('refreshModels').textContent=controller?'刷新中…':'刷新模型'
 }
 const validKey=k=>/^sk-[a-z0-9_-]+$/i.test(k)
@@ -1409,7 +1420,7 @@ $('refreshModels').onclick=async()=>{
   setLookup(controller)
   const timer=setTimeout(()=>controller.abort(),12000)
   try{
-    const key=$('key').value.trim()||(await chrome.storage.session.get('key')).key
+    const key=$('key').value.trim()||(await connection(true)).key
     if(!key||!validKey(key))return modelNotice('请先输入有效的 DeepSeek API Key。',true)
     modelNotice('正在查询 DeepSeek 模型列表…')
     const items=await listModels(key,controller.signal)
@@ -1426,24 +1437,44 @@ $('save').onclick=async()=>{
   const key=$('key').value.trim(),model=$('model').value
   if(key&&!validKey(key))return modelNotice('请检查密钥格式。',true)
   if(!model)return modelNotice('请先选择智驾模型。',true)
-  await chrome.storage.session.set({model,modelList:draftList||null,...(key?{key}:{})})
-  showModel(model,draftList)
-  $('settings').close()
-  notice('已保存本次会话设置 · '+model)
+  const remember=$('rememberKey').checked
+  await changeConnection(async()=>{
+    const hasKey=await saveConnection({key,model,modelList:draftList||null,remember})
+    showModel(model,draftList)
+    notice((remember?(hasKey?'已在此设备记住密钥和模型':'已在此设备记住模型，尚无密钥'):'已保存本次会话设置')+' · '+model)
+  })
 }
-$('clear').onclick=async()=>{
-  await chrome.storage.session.remove(['key','model','modelList'])
+let saving=false
+async function changeConnection(fn){
+  if(saving||pendingLookup)return
+  saving=true
+  const controls=[...$('settings').querySelectorAll('button,input,select')]
+  controls.forEach(c=>c.disabled=true)
+  try{
+    await fn()
+    $('key').value=''
+    $('settings').close()
+  }catch{
+    modelNotice('设置未能完整更新，请重新打开连接设置核对。',true)
+  }finally{
+    saving=false
+    controls.forEach(c=>c.disabled=false)
+  }
+}
+$('settings').oncancel=e=>{if(saving)e.preventDefault();else $('key').value=''}
+$('clear').onclick=()=>changeConnection(async()=>{
+  await clearConnection()
   showModel()
-  $('settings').close()
-  notice('已清除密钥和本次会话的模型设置。')
-}
+  notice('已清除此设备和本次会话的密钥、模型与列表。')
+})
 $('settings').onclose=()=>{
+  if($('settings').open)return
   pendingLookup?.abort()
   setLookup(null)
   draftList=null
   $('key').value=''
 }
-$('close').onclick=()=>$('settings').close()
+$('close').onclick=()=>{$('key').value='';$('settings').close()}
 $('setup').onclick=$('currentModel').onclick=settings
 $('refresh').onclick=job(refresh)
 $('scope').onchange=()=>{cancel();params()}

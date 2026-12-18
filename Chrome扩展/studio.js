@@ -1,3 +1,4 @@
+import {connection} from './connection.js'
 import {titles,presets,prepare,draft,defaultsFor,secret,shotList,validateCreative} from './director.js'
 import {field,originalFor,noPending,scan,fail,checkFree,changesFor,preflight,writePlan,imageStage,videoStage} from './engine.js'
 import {locked,archive,findCards,pending} from './recovery.js'
@@ -183,7 +184,7 @@ async function refresh(){
 }
 $('scan').onclick=act(refresh)
 async function aiDraft(text,images=[],task='plan'){
-  const {key,model=defaultModel,modelList}=await chrome.storage.session.get(['key','model','modelList'])
+  const {key,model=defaultModel,modelList}=await connection(true)
   if(!key)fail('请在专业模式的连接设置中填写 DeepSeek 密钥，或使用本地规划。')
   if(secret(text))fail('请先移除输入中的密钥。')
   if(images.length&&!supportsImages(model,modelList))fail('当前模型未声明支持图片，请在专业模式更换模型。')

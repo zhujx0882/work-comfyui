@@ -105,9 +105,11 @@
 </dialog>
 <dialog id="settings">
 <h2>连接 DeepSeek</h2>
-<p>密钥仅保留在本次 Chrome 会话。发送指令或确认 AI 自驾可能产生 API 费用。</p>
+<p>发送指令或确认 AI 自驾可能产生 API 费用。</p>
 <label for="key">API Key</label><input type="password" autocomplete="off" id="key" placeholder="sk-…">
 <p id="keyState"></p>
+<label class="remember"><input type="checkbox" id="rememberKey" checked>在此设备记住密钥和模型</label>
+<p id="rememberHint"></p>
 <div class="line"><label for="model">智驾模型</label><button id="refreshModels">刷新模型</button></div>
 <select id="model" aria-describedby="modelState"></select>
 <p id="modelState" role="status"></p>

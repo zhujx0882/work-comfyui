@@ -65,6 +65,9 @@ article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{
 #modelState{color:var(--green)}
 #modelState.error{color:#a22e22}
 #settings .line{flex-wrap:wrap}
+#settings .remember{display:flex;align-items:center;gap:8px;cursor:pointer}
+#rememberKey{width:17px;height:17px;accent-color:var(--green);margin:0}
+#rememberHint{margin:5px 0 12px}
 
 #attachments{padding:2px 0 3px}
 #attachmentHint{flex:1;color:var(--green);font-size:12px}

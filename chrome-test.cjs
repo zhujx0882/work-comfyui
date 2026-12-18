@@ -73,7 +73,12 @@ async function run(){
   await p.goto('chrome-extension://'+id+'/panel.html')
   await p.setViewportSize({width:360,height:780})
   const ready=()=>p.waitForFunction(()=>!document.querySelector('main').inert)
-  const click=async s=>{await p.locator(s).first().click();await ready()}
+  const click=async s=>{
+    await p.locator(s).first().click()
+    await ready()
+    if(s==='#setup'||s==='#currentModel')await p.waitForSelector('#settings[open]')
+    if(s==='#clear'||s==='#save')await p.waitForFunction(()=>!document.querySelector('#save').disabled)
+  }
   const undo=async()=>{await p.getByRole('button',{name:'撤销上次修改'}).first().click();await ready();assert.match(await p.innerText('#notice'),/已撤销/)}
   const preview=async line=>{
     await p.fill('#instruction',line);await click('#generate')
