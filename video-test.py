@@ -1,5 +1,9 @@
 """Offline regression using temporary synthetic color frames, no network."""
 import importlib.util
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import av
@@ -25,3 +29,45 @@ with TemporaryDirectory() as folder:
         assert bool(result["issues"]) != moving
         assert len(module.check_video(path, 25, 2, 160, 90)["issues"]) >= 3
 print("PASS • decode, timestamps, dimensions, frame count, motion and mismatch detection")
+
+# Real H3 files can run a few frames beyond the requested cut. Verify the
+# chosen frame and never approve a transition just because the end looks fine.
+with TemporaryDirectory() as folder:
+    path = Path(folder) / "overshoot.mp4"
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("mpeg4", rate=24)
+        stream.codec_context.width, stream.codec_context.height = 90, 160
+        for index in range(51):
+            shade = (50 + index * 6 if index < 24 else 0 if index < 48 else 200)
+            frame = av.VideoFrame.from_ndarray(np.full((160, 90, 3), shade, np.uint8), format="rgb24")
+            for packet in stream.encode(frame):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+    def inspect(cut):
+        return module.check_video(path, 24, 2.125, 90, 160, cut=cut)
+
+    assert "relay" not in inspect(None)
+    before = inspect(1)["relay"]
+    assert before["frame_number"] == 24 and not before["warnings"]
+    actual = inspect(2)
+    assert not actual["issues"] and actual["relay"]["frame_number"] == 48
+    assert actual["relay"]["warnings"] == ["交接帧接近全黑", "交接前画面持续静止"]
+    assert not inspect(2.125)["relay"]["warnings"]
+    assert inspect(3)["relay"] is None and inspect(3)["issues"]
+    cli = [sys.executable, "-B", str(Path(module.__file__)), str(path),
+           "--seconds", "2.125", "--width", "90", "--height", "160"]
+    for extra, status in [([], 0), (["--cut", "2"], 1), (["--cut", "1"], 0), (["--cut", "3"], 1)]:
+        run = subprocess.run(cli + extra, capture_output=True, text=True, encoding="utf-8",
+                             env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        assert run.returncode == status, run.stderr
+        assert ("relay" in json.loads(run.stdout)) == bool(extra)
+    for bad in [0, -1, float("nan"), float("inf")]:
+        try:
+            inspect(bad)
+        except ValueError:
+            continue
+        raise AssertionError("unsafe cut accepted")
+
+print("PASS • planned cut uses PTS, catches black/frozen relay before overshoot and rejects invalid times")
