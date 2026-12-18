@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {canvas} from './Chrome扩展/canvas.js'
-import {localPlan,validate,payload} from './Chrome扩展/plan.js'
+import {localPlan,validate,payload,failureAdvice} from './Chrome扩展/plan.js'
 import {fileGraph} from './Chrome扩展/file.js'
 import {runInNewContext} from 'node:vm'
 const make=(steps)=>({id:3,type:'KSampler',widgets:[
@@ -101,3 +101,19 @@ widget.serializeValue=async()=>++calls===1?20:widget.value
 assert((await delayed.invoke(plan(s0))).ok)
 assert(calls>=2)
 console.log('PASS • delayed custom widget serialization settles before success')
+
+{
+  const meta=[{name:'@模式',value:'正常'}]
+  const source={id:'2',type:'EmptyLatentImage',meta,inputs:[],fields:[{name:'batch_size',value:4}]}
+  const sampler={id:'3',type:'KSampler',meta,inputs:[{name:'latent_image',from:'2',slot:0}]}
+  const suggest=(nodes,kind='memory')=>failureAdvice(nodes,{node:'3',kind}).change
+  assert.deepEqual(suggest([source,sampler]),{id:'2',name:'batch_size',value:1})
+  assert(!suggest([source,sampler],'file'))
+  assert(!suggest([source,sampler,{...sampler,id:'4'}]))
+  assert(!suggest([{...source,type:'CustomLoader'},sampler]))
+  assert(!suggest([{...source,meta:[{name:'@模式',value:'旁路'}]},sampler]))
+  assert(!suggest([source,{...sampler,inputs:[]}]))
+  for(const field of [{value:1},{value:4,min:2},{value:4,choices:[2,4]}])
+    assert(!suggest([{...source,fields:[{name:'batch_size',...field}]},sampler]))
+  console.log('PASS • memory advice skips shared, bypassed, unsupported or constrained sources')
+}

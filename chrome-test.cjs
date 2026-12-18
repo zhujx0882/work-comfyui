@@ -395,12 +395,70 @@ async function run(){
     assert(await outer.getByRole('button',{name:'运行一次'}).isDisabled())
     await b.evaluate(()=>document.getElementById('transient').remove())
   }
-  console.log('PASS • watermark, network and loading hints keep pending receipts locked')
+  // The failure toast disappears before the next poll. A stale list or an
+  // empty shell with a reload action is not evidence of a rejected submission.
+  await pressOuter('刷新状态')
+  assert.match(await outer.innerText(),/只有提交前的记录/)
+  await b.evaluate(()=>{
+    document.querySelector('aside div').hidden=true
+    document.querySelector('aside').insertAdjacentHTML('beforeend',
+      '<section id="empty">暂无数据<div role="alert"><button>重新加载</button></div></section>')
+    window.reloadClicks=0
+    document.querySelector('#empty button').onclick=()=>window.reloadClicks++
+  })
+  await pressOuter('刷新状态')
+  assert.match(await outer.innerText(),/网页提示重新加载.*勿重复提交/)
+  assert(await outer.getByRole('button',{name:'运行一次'}).isDisabled())
+  assert.equal(await outer.getByRole('button',{name:'匹配此回执'}).count(),0)
+  assert.equal(await b.evaluate(()=>window.reloadClicks),0)
+  await b.evaluate(()=>document.querySelector('#empty [role=alert]').hidden=true)
+  await pressOuter('刷新状态')
+  assert.doesNotMatch(await outer.innerText(),/网页提示重新加载|只有提交前的记录/)
+  assert.match(await outer.innerText(),/任务列表为空/)
+  await b.evaluate(()=>{
+    document.querySelector('#empty').remove()
+    document.querySelector('aside div').hidden=false
+  })
+  console.log('PASS • watermark, stale history, fading errors and empty reload states keep receipts locked')
+  // Realistic parent layout. A late card from a different workflow may be
+  // active, and a workflow name may itself contain a phase label.
+  await b.evaluate(()=>document.querySelector('aside').insertAdjacentHTML('afterbegin',`
+    <section id="history-test">
+      <div class="workflow-title"><div class="title"><div class="show"><p>private-title 生成中</p></div></div></div>
+      <div class="history-list">
+        <div class="history-item"><div><span class="history-name__title">private-other</span>
+          <div class="history-create-time">2026-05-01 06:00:00</div>
+          <div class="history-id">taskid: 9000000000000000005</div>排队中</div></div>
+        <div class="history-item"><div><span class="history-name__title">private-title 生成中</span>
+          <div class="history-create-time">2026-05-01 07:32:01</div>
+          <div class="history-id">taskid: 9000000000000000006</div>运行时长: 00:11</div>
+          <button>下载</button></div>
+      </div>
+    </section>`))
+  await pressOuter('刷新状态')
+  assert.match(await outer.innerText(),/工作流名称不一致.*1/)
+  assert.doesNotMatch(await outer.locator('.observed').textContent(),/private-|9000000000000000005|见过排队或生成/)
+  assert.match(await outer.locator('.observed details').textContent(),/9000000000000000006 · 结果可下载 · 00:11 · 2026-05-01 07:32:01/)
+  assert(await outer.getByRole('button',{name:'运行一次'}).isDisabled())
+  assert.equal(await outer.getByRole('button',{name:'匹配此回执'}).count(),0)
+  // A missing name may arrive after the first active observation. Drop
+  // the stale candidate from both the row and the restored session.
+  await b.evaluate(()=>document.querySelector('#history-test .history-name__title').hidden=true)
+  await pressOuter('刷新状态')
+  assert.match(await outer.innerText(),/9000000000000000005 · 排队中 · 2026-05-01 06:00:00/)
+  await b.evaluate(()=>document.querySelector('#history-test .history-name__title').hidden=false)
+  await pressOuter('刷新状态')
+  assert.doesNotMatch(await outer.locator('.observed').textContent(),/9000000000000000005/)
+  await b.evaluate(()=>document.getElementById('history-test').remove())
+  await click('#read')
+  await pressOuter('刷新状态')
+  assert.doesNotMatch(await outer.locator('.observed').textContent(),/9000000000000000005/)
+  console.log('PASS • mismatched workflow excluded, title cannot fake progress, timestamp stays with its own card')
   await b.evaluate(()=>document.querySelector('aside').insertAdjacentHTML('afterbegin',
     '<div id="running">Standard private-title 生成中 00:02 <span>taskid: 9000000000000000002</span></div>'))
   await pressOuter('刷新状态')
   assert.match(await outer.innerText(),/9000000000000000002 · 生成中/)
-  assert.doesNotMatch(await outer.innerText(),/9000000000000000001|private-title/)
+  assert.doesNotMatch(await outer.innerText(),/9000000000000000001|private-title|只有提交前的记录|网页提示重新加载|任务列表为空/)
   await b.evaluate(()=>{
     document.querySelector('#running').hidden=true
     document.querySelector('aside').insertAdjacentHTML('beforeend','<div>taskid: 9000000000000000004 运行时长: 00:15 <button>下载</button></div>')
@@ -617,6 +675,60 @@ async function run(){
   assert.match(await task.innerText(),/qa-single-1/)
   assert.equal((await runs()).length,1)
   console.log('PASS • opt-in one-image mode, cancel, batch guard, graph drift, advanced sampler and duplicate prevention')
+  const aiBeforeFailure=mockedAI
+  await a.evaluate(()=>{
+    window.emit('execution_success',{prompt_id:'qa-single-1'})
+    const graph=window.app.graph
+    graph._nodes=[
+      {id:2,type:'EmptyLatentImage',widgets:[{name:'batch_size',value:4}]},
+      {id:3,type:'KSampler',widgets:[{name:'steps',value:20}],inputs:[{name:'latent_image',link:1}]}
+    ]
+    graph.links={1:{origin_id:2,origin_slot:0}}
+    window.app.graphToPrompt=async()=>({output:{
+      2:{class_type:'EmptyLatentImage',inputs:{batch_size:graph._nodes[0].widgets[0].value}},
+      3:{class_type:'KSampler',inputs:{steps:graph._nodes[1].widgets[0].value,latent_image:['2',0]}}
+    }})
+    window.app.queuePrompt=async()=>{
+      window.submits++
+      window.emit('execution_error',{prompt_id:'other',node_id:2,message:'private-failure'})
+      window.emit('execution_error',{prompt_id:'oom-test',node_id:3,exception_message:'CUDA out of memory at /private-failure/file'})
+      return {prompt_id:'oom-test'}
+    }
+  })
+  await click('#read')
+  const initialSubmits=await submit()
+  const batchValue=()=>a.evaluate(()=>window.app.graph._nodes[0].widgets[0].value)
+  p.once('dialog',d=>d.accept())
+  await control('运行一次')
+  await checkStatus(/节点 #3 失败.*显存不足/)
+  assert.doesNotMatch(await task.innerText(),/private-failure|节点 #2 失败/)
+  await control('定位失败节点')
+  assert.deepEqual(await a.evaluate(()=>Object.keys(window.app.canvas.selected_nodes)),['3'])
+  await checkStatus(/节点 #3 失败/)
+  await p.selectOption('#scope','id:3')
+  await control('预览批量降为 1')
+  assert.match(await p.innerText('#notice'),/纳入操作范围/)
+  await p.selectOption('#scope','all')
+  await control('预览批量降为 1')
+  assert.match(await p.innerText('#diff'),/#2 · batch_size/)
+  assert.equal(await batchValue(),4)
+  await a.evaluate(()=>window.app.graph.links[1].origin_slot=1)
+  await click('#diff .primary')
+  assert.match(await p.innerText('#notice'),/失败回执或画布已变化/)
+  assert.equal(await batchValue(),4)
+  await a.evaluate(()=>window.app.graph.links[1].origin_slot=0)
+  await click('#diff .primary')
+  assert.equal(await batchValue(),1,await p.innerText('#notice'))
+  await click('#records article:first-child button:last-child')
+  assert.equal(await batchValue(),4)
+  await a.evaluate(()=>window.app.graph.links[1].origin_slot=1)
+  await click('#read')
+  await checkStatus(/节点 #3 失败/)
+  await control('定位失败节点')
+  assert.match(await p.innerText('#notice'),/失败回执或画布已变化/)
+  assert.equal(await submit(),initialSubmits+1)
+  assert.equal(mockedAI,aiBeforeFailure)
+  console.log('PASS • scoped failure hints, private errors, node focus, guarded batch preview, apply and undo without retry')
   if(fixture){
     const initial=JSON.parse(fs.readFileSync(fixture,'utf8'))
     await p.setInputFiles('#file',fixture);await ready()

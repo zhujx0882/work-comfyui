@@ -1,6 +1,6 @@
 import {addFiles,attachedData} from './attachments.js'
 import {canvas} from './canvas.js'
-import {localPlan,validate,payload,ask,fieldsFor,defaultModel,builtins,listModels,supportsImages} from './plan.js'
+import {localPlan,failureAdvice,validate,payload,ask,fieldsFor,defaultModel,builtins,listModels,supportsImages} from './plan.js'
 import {fileGraph} from './file.js'
 import {editGraph,parseOperation} from './structure.js'
 import {mediaTypes,collectMedia,mediaValue,parseMedia,validName} from './media.js'
@@ -174,8 +174,8 @@ async function dispatch(t,request){
   if(!result?.ok)throw Error(result?.error || '画布已关闭或网页已刷新，请重新读取。')
   return result
 }
-async function execute(t,changes,undo=false){
-  await dispatch(t,{changes,undo})
+async function execute(t,changes,undo=false,diagnosis=null){
+  await dispatch(t,{changes,undo,...(diagnosis?{diagnosis,expected:expectedGraph(t)}:{})})
   for(const c of changes){
     const n=t.snap.nodes.find(n=>n.id===c.id)
     fieldsFor(n).find(f=>f.name===c.name).value=c.value
@@ -544,17 +544,34 @@ function readTaskCards(url){
   // Do not pass titles, prompts, URLs or other text to the side panel.
   for(const m of text.matchAll(pattern))ids.set(m[1],'记录已出现')
   if(ids.size>150)return null
+  const metadata=new Map()
+  const visibleText=(root,selector)=>{
+    const nodes=[...root.querySelectorAll(selector)].filter(n=>n.getClientRects().length)
+    return nodes.length===1?nodes[0].innerText.trim():''
+  }
+  const workflow=visibleText(document,'.workflow-title .title .show p')
   const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT)
   for(let leaf=walker.nextNode();leaf;leaf=walker.nextNode()){
     if(!/task\s*id/i.test(leaf.data))continue
     let el=leaf.parentElement
-    for(let i=0;el&&el!==document.body&&i<7;i++,el=el.parentElement){
+    // Keep the card's own controls and status together. Never search its
+    // neighbours for a download button or interpret the title as a phase.
+    const card=el?.closest('.history-list .history-item')
+    if(card)el=card
+    for(let i=0;el&&el!==document.body&&i<(card?1:7);i++,el=el.parentElement){
       if(el.textContent.length>2500||!el.getClientRects().length)break
-      const body=el.innerText||''
+      const title=card?visibleText(card,'.history-name__title'):''
+      const body=title?el.innerText.replace(title,''):el.innerText||''
       const hits=[...body.matchAll(pattern)]
       if(!hits.length)continue
       if(hits.length!==1||!ids.has(hits[0][1]))break
       const id=hits[0][1]
+      if(card){
+        const created=visibleText(card,'.history-create-time')
+        const stamp=/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(created)?created:''
+        // A name mismatch is a warning. Equal names never prove ownership.
+        metadata.set(id,{other:Boolean(workflow&&title&&workflow!==title),stamp})
+      }
       const time=body.match(/运行时长\s*[:：]\s*(\d{1,3}:\d{2}(?::\d{2})?)/)?.[1]
       const state=/生成失败|运行失败|执行失败/.test(body)?'失败':
         /已取消|已中断/.test(body)?'已取消或中断':
@@ -563,11 +580,14 @@ function readTaskCards(url){
       if(state){ids.set(id,state);break}
     }
   }
-  // Send fixed states only. An outer-page notice is never a task receipt.
+  // An outer-page notice is never a task receipt.
   const hint=text.includes('设置水印提醒')&&text.includes('无需设置')?'watermark':
     text.includes('响应失败，请稍后重试')?'network':
+    !ids.size&&text.includes('暂无数据')&&text.includes('重新加载')&&
+      [...document.querySelectorAll('[role="alert"] button')].some(btn=>
+        btn.getClientRects().length&&btn.innerText.trim()==='重新加载')?'reload':
     text.includes('暂无数据')&&text.includes('Thinking')?'loading':''
-  return {items:[...ids].map(([id,phase])=>({id,phase})),hint}
+  return {items:[...ids].map(([id,phase])=>({id,phase,...metadata.get(id)})),hint}
 }
 async function readTaskList(t){
   if(!t.embedded||!new URL(t.url).pathname.startsWith('/workflow/'))return null
@@ -658,22 +678,34 @@ function taskRows(){
       const hint={
         watermark:'网页正在提示设置水印。请在网页处理后刷新状态，勿重复提交。',
         network:'网页响应失败，任务仍可能已受理。请核对记录，勿重复提交。',
+        reload:'网页提示重新加载，暂时无法核实是否受理。请核对平台记录，勿重复提交。',
         loading:'网页任务列表仍在载入，暂时没有记录不能证明提交失败。'
       }[list.hint]
       if(hint)el('p',hint,cards)
       // An empty pre-submit list may mean that history hasn't loaded yet.
       // Keep IDs actually seen in progress separate from late finished cards.
-      const fresh=list.items.filter(item=>!prior.seen.has(item.id))
+      const unseen=list.items.filter(item=>!prior.seen.has(item.id))
+      const fresh=unseen.filter(item=>!item.other)
       const size=prior.running.size
+      if(unseen.length!==fresh.length){
+        for(const item of unseen)if(item.other)prior.running.delete(item.id)
+        el('p','工作流名称不一致，已单独排除 '+(unseen.length-fresh.length)+' 条。若有改名，请核对网页时间与编号，勿重复提交。',cards)
+      }
+      if(!hint&&!unseen.length&&!prior.running.size){
+        const state=list.items.length?'任务列表只有提交前的记录':'当前任务列表为空'
+        el('p',state+'。请按工作流、时间和任务号核对，勿重复提交。',cards)
+      }
+      const changed=prior.running.size!==size
       for(const item of fresh){
         if(prior.running.size<30&&['排队中','生成中'].includes(item.phase))prior.running.add(item.id)
       }
-      if(prior.running.size!==size){
+      if(changed||prior.running.size!==size){
         const {ticket,doc,seen,running}=prior
         await chrome.storage.session.set({[savedKey]:{ticket,doc,frame:t.doc,seen:[...seen],running:[...running]}}).catch(()=>{})
         if(prior!==baseline||status!==active||!row.isConnected)return
       }
-      const current=new Map(fresh.map(item=>[item.id,item.phase]))
+      const describe=item=>item.phase+(item.stamp?' · '+item.stamp:'')
+      const current=new Map(fresh.map(item=>[item.id,describe(item)]))
       if(prior.running.size){
         el('b','提交后见过排队或生成 · 待核对',cards)
         for(const id of [...prior.running].slice(0,6))
@@ -683,7 +715,7 @@ function taskRows(){
       if(uncertain.length){
         const more=el('details','',cards)
         el('summary','未见执行过程 · 可能是历史任务（'+uncertain.length+'）',more)
-        for(const item of uncertain.slice(0,6))el('p',item.id+' · '+item.phase,more)
+        for(const item of uncertain.slice(0,6))el('p',item.id+' · '+describe(item),more)
       }
       if(prior.running.size||uncertain.length)
         el('p','可能包含其他会话的任务。请核对网页编号和成品，勿重复提交。',cards)
@@ -706,6 +738,28 @@ function taskRows(){
       if(targets.length===1&&row.isConnected)$('single').disabled=Boolean(s.active||s.waiting)
       release.hidden=s.sending||!(s.waiting||s.active)
       matches.replaceChildren()
+      if(s.confirmed&&s.failure?.kind){
+        const {node,hint,change}=failureAdvice(t.snap.nodes,s.failure)
+        const diagnosis={ticket:s.ticket,id:s.id,...s.failure}
+        const check=async(select=false)=>{
+          if(plans.length)throw Error('请先处理已有预览。')
+          return dispatch(t,{diagnosis,expected:expected(),...(select?{select:[node.id]}:{})})
+        }
+        el('p',hint,matches)
+        if(node)button(matches,'定位失败节点',async()=>{
+          const {selected}=await check(true)
+          t.snap.selected=selected
+          await chrome.tabs.update(t.tabId,{active:true})
+          render(true)
+          notice('已选中失败节点 #'+node.id+'，未修改参数。')
+        })
+        if(change)button(matches,'预览批量降为 1',async()=>{
+          if(!scoped(t).some(n=>n.id===change.id))throw Error('请先将 #'+change.id+' 纳入操作范围。')
+          await check()
+          const plan=build(t,{summary:'尝试降低 #'+change.id+' 的内存占用，每批只生成一张。应用后不会自动运行。',changes:[change]})
+          preview([{...plan,diagnosis}])
+        })
+      }
       for(const item of s.candidates||[]){
         el('p','待核对 · '+item.id+' · '+item.phase,matches)
         button(matches,'匹配此回执',async()=>{
@@ -1026,7 +1080,7 @@ async function commit(batch){
       if(p.op)await applyStructure(p)
       else {
         if(p.t.file)p.before=JSON.stringify(p.t.file.data)
-        await execute(p.t,p.changes)
+        await execute(p.t,p.changes,false,p.diagnosis)
         if(p.t.file)p.after=JSON.stringify(p.t.file.data)
       }
       if(p.t.file)p.t.dirty=true

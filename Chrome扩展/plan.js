@@ -98,3 +98,31 @@ export async function ask(key,model,data,images=[]) {
   try {return JSON.parse((await response.json()).choices[0].message.content)}
   catch {throw Error('未收到完整方案，请缩短指令后重试。')}
 }
+
+// Only suggest a smaller batch on a known latent source with one consumer.
+// Never infer a link from node order or change a model, seed or resolution.
+export function failureAdvice(nodes,failure){
+  const node=nodes.find(n=>n.id===failure.node)
+  if(!node)return {hint:'无法唯一定位失败节点，请先在网页核对任务详情和子图。'}
+  const hint=({
+    memory:'先检查批量和分辨率。视频还需检查帧数与模型的显存要求。',
+    file:'检查加载节点中的文件是否存在。重新选择平台已有模型或上传缺失素材后，再核对提交图。',
+    shape:'检查上游模型、编码器和 VAE 是否配套，再核对各路输入的宽高。',
+    input:'核对必需输入的连线、上游节点的执行模式和参考素材。'
+  })[failure.kind]||'请对照网页报错检查节点参数和上游连线。'
+  const result={node,hint}
+  const enabled=n=>n?.meta?.find(f=>f.name==='@模式')?.value==='正常'
+  if(failure.kind!=='memory'||!enabled(node))return result
+  let source=node
+  if(['KSampler','KSamplerAdvanced','SamplerCustomAdvanced'].includes(node.type)){
+    const links=node.inputs.filter(i=>i.name==='latent_image')
+    if(links.length!==1||links[0].slot!==0)return result
+    source=nodes.find(n=>n.id===links[0].from)
+  }
+  if(!enabled(source)||!['EmptyLatentImage','EmptySD3LatentImage'].includes(source.type))return result
+  if(nodes.flatMap(n=>n.inputs).filter(i=>i.from===source.id).length>1)return result
+  const field=source.fields.find(f=>f.name==='batch_size')
+  if(!Number.isSafeInteger(field?.value)||field.value<=1||field.min>1||
+     (field.choices&&!field.choices.includes(1)))return result
+  return {...result,change:{id:source.id,name:field.name,value:1}}
+}

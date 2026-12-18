@@ -130,7 +130,7 @@ export async function canvas(request = {}, offline = null) {
       stop:typeof api?.interrupt==='function'&&api.interrupt.length>=1,export:typeof graph.serialize==='function',structure:typeof graph.configure==='function'}
     if(request.inspect)return {rhEditor,capabilities,nodes:nodes.map(n=>({fields:n.fields.map(f=>({name:f.name}))}))}
     const snapshot={token,nodes,selected,rhEditor,capabilities,name:text(offline?.name || flow?.key || flow?.name || document.title || 'ComfyUI')}
-    if (!request.changes && !request.select && !request.structure && !request.task && !request.upload && !request.workflow) return snapshot
+    if (!request.changes && !request.select && !request.structure && !request.task && !request.upload && !request.workflow && !request.diagnosis) return snapshot
     if (token!==request.token) throw Error('工作流已切换或节点有变化，请重新读取。')
     const writing=request.workflow==='open'||['run','review'].includes(request.task)||request.changes||request.structure==='replace'||request.upload
     if(writing&&!offline){
@@ -362,10 +362,24 @@ export async function canvas(request = {}, offline = null) {
       const image=positive||request.single?await singleImage(output,byId,positive||request.single.id):null
       return {count,compared,skipped,mismatches,mapped,warnings,blockers,image,positive}
     }
-    if(request.task==='review'||request.task==='run'){
+    // Bind recovery to the submitted topology, even after a fresh read.
+    // Retain no text fields or raw error messages in this comparison.
+    const recoveryKey=()=>JSON.stringify([token,nodes.map(n=>[n.id,n.type,n.inputs,
+      n.meta.find(f=>f.name==='@模式')?.value,n.fields.find(f=>f.name==='batch_size'&&typeof f.value==='number')?.value])])
+    if(request.diagnosis){
+      const d=request.diagnosis
+      if(!activeJob?.confirmed||!activeJob.terminal||!activeJob.failure||activeJob.api!==api||
+         activeJob.ticket!==d.ticket||activeJob.id!==d.id||activeJob.runKey!==recoveryKey()||
+         activeJob.failure.node!==d.node||activeJob.failure.kind!==d.kind)
+        throw Error('失败回执或画布已变化，请刷新状态并重新核对。')
+    }
+    if(request.diagnosis||request.task==='review'||request.task==='run'){
       if(offline)throw Error('工作流文件不支持运行。')
       const current=nodes.map(n=>[n.id,n.type,n.fields.map(f=>[f.name,f.value]),n.meta.map(f=>[f.name,f.value]),n.inputs.map(i=>[i.name,i.from,i.slot])])
-      if(request.expected!==JSON.stringify(current))throw Error('画布参数或连线已变化，请重新读取后再运行。')
+      if(request.expected!==JSON.stringify(current))throw Error('画布参数或连线已变化，请重新读取后再操作。')
+      if(request.diagnosis&&!request.changes&&!request.select)return {ok:true}
+    }
+    if(request.task==='review'||request.task==='run'){
       const report=await reviewPrompt(refs.values())
       if((request.single||request.identify)&&(!report?.image||report.mismatches.length||report.blockers.length||report.warnings.length))
         throw Error('单图检查未通过，请先核对提交图。')
@@ -407,8 +421,9 @@ export async function canvas(request = {}, offline = null) {
             Object.assign(this,{id,confirmed:true,phase:'已排队，等待执行'},candidates.get(id))
             candidates.clear()
           },
-          async submit(){
+          async submit(runKey){
             this.begin()
+            this.runKey=runKey
             let result
             try{result=await app.queuePrompt(0,1)}catch{
               this.phase='提交状态未知，请核对网页任务列表。不会自动重试。'
@@ -454,8 +469,16 @@ export async function canvas(request = {}, offline = null) {
               if(k==='execution_success')s.phase='执行完成'
               if(k==='execution_interrupted')s.phase='已中断'
               if(k==='execution_error'){
-                s.failure={node:text(d.node_id??'?'),message:text(d.exception_message||d.message||'请在网页查看详情')}
-                s.phase='节点 #'+s.failure.node+' 失败 · '+s.failure.message
+                // Keep raw exceptions (paths, prompts or keys) inside the page.
+                const reason=[d.exception_type,d.exception_message,d.message].filter(v=>typeof v==='string').map(v=>v.slice(0,2048)).join(' ')
+                const [kind,message]=/OutOfMemoryError|out of memory|显存不足|显存溢出/i.test(reason)?['memory','内存或显存不足']:
+                  /FileNotFoundError|no such file|file not found|找不到文件/i.test(reason)?['file','找不到文件']:
+                  /shape mismatch|shapes cannot be multiplied|size mismatch|尺寸不匹配/i.test(reason)?['shape','输入尺寸或模型不匹配']:
+                  /missing required input|required input is missing|缺少必需输入/i.test(reason)?['input','缺少必需输入']:
+                  ['other','请在网页查看错误详情']
+                const node=String(d.node_id??'')
+                s.failure={node:/^\d{1,16}$/.test(node)?node:'?',kind}
+                s.phase='节点 #'+s.failure.node+' 失败 · '+message
               }
             }
             s.active=!s.terminal
@@ -484,7 +507,7 @@ export async function canvas(request = {}, offline = null) {
       if(request.task!=='run'||!capabilities.run||!capabilities.events)throw Error('页面未开放完整提交与事件接口。')
       if(app.processingQueue)throw Error('网页已有提交请求正在处理，请稍后核对任务列表。')
       if(job.active||job.sending||job.waiting)throw Error('已有任务或请求等待确认，未重复提交。')
-      await Promise.race([job.submit(),new Promise(resolve=>setTimeout(resolve,2500))])
+      await Promise.race([job.submit(recoveryKey()),new Promise(resolve=>setTimeout(resolve,2500))])
       return job.status()
     }
     if(request.upload){
