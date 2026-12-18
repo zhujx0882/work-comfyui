@@ -22,8 +22,8 @@ export function draft(text,mode,previous={},fileType=''){
     negative:previous.negative||'',style:hint||previous.style||'自然',ratio:ratio||previous.ratio||'',
     quality:res?res+'P':previous.quality||'',seconds:duration||previous.seconds||'',count}
 }
-export function prepare(live,kind,preferred={},transfer=kind==='both'){
-  const route=routePlan(live,titles[kind])
+export function prepare(live,kind,preferred={},transfer=kind==='both',referenceBoard=false){
+  const route=routePlan(live,titles[kind],referenceBoard)
   return route.stages.map(step=>{
     const choices=step.options.map(o=>{
       const t=live[o.index],key=handoffKey(t)
@@ -39,7 +39,7 @@ export function prepare(live,kind,preferred={},transfer=kind==='both'){
           if(transfer)rank=parseMedia(plan.raw).images.length?1:0
         }catch(e){why.push(e.message)}
       }
-      return {...o,t,key,kind:step.kind,why,rank:rank+(why.length?100:0)-(preferred[step.kind]===key?0.25:0)}
+      return {...o,t,key,kind:step.kind,referenceBoard:o.kind==='board',why,rank:rank+(why.length?100:0)-(preferred[step.kind]===key?0.25:0)}
     }).sort((a,b)=>a.rank-b.rank||Number(b.t.active)-Number(a.t.active))
     const seen=new Set()
     for(const option of choices){
@@ -96,7 +96,7 @@ export function storySpec(text){
   const count=s.match(/(\d+)个?(?:分镜|镜头|镜)/)
   const per=s.match(/每(?:个)?(?:分镜|镜头|镜)(?:时长|约|为)?(\d+)秒/)
   const total=sec(s.replace(per?.[0]||'',''))
-  const video=/视频|短片|动画|动起来|成片|宣传片|广告片/.test(s)&&!/视频封面|视频海报/.test(s)
+  const video=(/视频|短片|动画|动起来|成片|宣传片|广告片/.test(s)||total&&/分镜/.test(s)&&/运镜|720P|480P/i.test(s))&&!/视频封面|视频海报/.test(s)
   const image=/出图|生图|画图|生成.*(?:图|照片)|配图|绘制/.test(s)
   const excluded=/不要|不用|无需|不需要|别做|只做分镜|只要分镜|或者|还是|仅解释/.test(s)
   const output=excluded?'':video?'both':image?'image':''

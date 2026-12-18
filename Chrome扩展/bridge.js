@@ -1,7 +1,28 @@
 import {displayName} from './picker.js'
 import {canvas} from './canvas.js'
 import {fieldsFor} from './plan.js'
+// Only retry transient reads. Never reload a tab, submit a job or move a receipt.
+const warming=e=>/graph-canvas|画布尚未就绪|画布没有节点|没有找到 ComfyUI 画布|未找到可访问的节点接口/.test(e.message)
 async function probe(t,inspect=false){
+  for(const delay of [0,500,1250]){
+    if(delay)await new Promise(ok=>setTimeout(ok,delay))
+    try{return await probeOnce(t,inspect)}
+    catch(e){if(inspect||!warming(e)||delay===1250)throw e}
+  }
+}
+export async function sameWorkflowPage(t,tabs,error){
+  const key=handoffKey(t)
+  if(!key||!(warming(error)||/接口超时|标签页处于休眠/.test(error.message)))return
+  // Never infer identity from a title or a short ID. Stay inside the same window.
+  const choices=tabs.filter(x=>x.id!==t.id&&x.windowId===t.windowId&&!x.discarded&&!x.box.checked&&handoffKey(x)===key)
+  for(const x of choices.sort((a,b)=>Number(b.active)-Number(a.active)||(b.lastAccessed||0)-(a.lastAccessed||0)).slice(0,4)){
+    try{
+      const target=await probeOnce(x)
+      if(target.snap.capabilities.prompt&&target.snap.capabilities.run)return {tab:x,target}
+    }catch{}
+  }
+}
+async function probeOnce(t,inspect=false){
   const live=await chrome.tabs.get(t.id)
   if(live.url!==t.url)throw Error('页面已跳转，请刷新列表并重新勾选。')
   if(live.discarded)throw Error('标签页处于休眠状态，请先点「查看」激活。')

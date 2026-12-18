@@ -59,11 +59,20 @@ function inspect(nodes){
       add('story',out,writer,['先核对分镜提示词和循环次数，建议从一条开始。'])
       continue
     }
-    if(video||find('LoadImage')||find('MiniMaxH3Easy'))continue
+    if(video||find('MiniMaxH3Easy'))continue
     const sampler=path.find(n=>['KSampler','KSamplerAdvanced','SamplerCustomAdvanced'].includes(n.type))
     const positive=input(sampler?.type==='SamplerCustomAdvanced'?input(sampler,'guider'):sampler,'positive')
     const clip=positive?.type==='CLIPTextEncode'&&path.includes(positive)&&field(positive,'text')?positive:null
     const latent=input(sampler,'latent_image')
+    // A reference board is never a plain text-to-image or professional single-image target.
+    if(find('LoadImage')){
+      const scale=input(latent,'pixels'),load=input(scale,'image')
+      if(!videoSaves.length&&clip&&out.type==='SaveImage'&&latent?.type==='VAEEncode'&&
+        scale?.type==='ImageScale'&&load?.type==='LoadImage'&&field(load,'image')?.drop&&
+        [latent,scale,load].every(enabled)&&find('VAEDecode'))
+        add('board',out,clip,['分镜参考版 · 每镜由同一张参考图重绘'])
+      continue
+    }
     if(!writer&&!(clip&&enabled(latent)&&['EmptyLatentImage','EmptySD3LatentImage'].includes(latent.type)&&find('VAEDecode')))continue
     const loader=find('CheckpointLoaderSimple')
     const missing=loader&&empty(field(loader,'ckpt_name')?.value)
@@ -111,10 +120,10 @@ function inspect(nodes){
   return routes
 }
 
-export function routePlan(targets,text){
+export function routePlan(targets,text,referenceBoard=false){
   const intent=intentOf(text)
   const options=targets.flatMap((t,index)=>inspect(t.snap.nodes).map(r=>({...r,index})))
-  const step=kind=>({kind,label:labels[kind],options:options.filter(r=>r.kind===kind).sort((a,b)=>a.rank-b.rank)})
+  const step=kind=>({kind,label:labels[kind],options:options.filter(r=>r.kind===(referenceBoard&&kind==='image'?'board':kind)).sort((a,b)=>a.rank-b.rank)})
   const stages=intent==='both'?[step('image'),step('video')]:intent?[step(intent)]:[]
   const combined=intent==='both'?step('both'):null
   return {intent,label:labels[intent],stages,combined}

@@ -1,0 +1,919 @@
+{
+  "last_link_id": 1517,
+  "nodes": [
+    {
+      "outputs": [
+        {
+          "name": "MODEL",
+          "slot_index": 0,
+          "links": [
+            1503,
+            1506
+          ],
+          "type": "MODEL",
+          "localized_name": "MODEL"
+        },
+        {
+          "name": "CLIP",
+          "slot_index": 1,
+          "links": [
+            1501,
+            1502
+          ],
+          "type": "CLIP",
+          "localized_name": "CLIP"
+        },
+        {
+          "name": "VAE",
+          "slot_index": 2,
+          "links": [
+            1513,
+            1517
+          ],
+          "type": "VAE",
+          "localized_name": "VAE"
+        }
+      ],
+      "widgets_values": [
+        "epicrealism_naturalSinRC1VAE.safetensors"
+      ],
+      "inputs": [
+        {
+          "widget": {
+            "name": "ckpt_name"
+          },
+          "name": "ckpt_name",
+          "type": "COMBO",
+          "localized_name": "ckpt_name"
+        }
+      ],
+      "flags": {},
+      "type": "CheckpointLoaderSimple",
+      "title": "基础模型",
+      "mode": 0,
+      "size": [
+        330,
+        130
+      ],
+      "pos": [
+        0,
+        240
+      ],
+      "id": 941,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "CheckpointLoaderSimple"
+      },
+      "order": 0,
+      "widgets_values_named": {
+        "ckpt_name": "epicrealism_naturalSinRC1VAE.safetensors"
+      }
+    },
+    {
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "slot_index": 0,
+          "links": [
+            1504
+          ],
+          "type": "CONDITIONING",
+          "localized_name": "CONDITIONING"
+        }
+      ],
+      "widgets_values": [
+        "cinematic storyboard still, urban rooftop at sunrise, adult athlete in a red jacket, full body, dynamic composition, natural light"
+      ],
+      "inputs": [
+        {
+          "widget": {
+            "name": "text"
+          },
+          "name": "text",
+          "type": "STRING",
+          "localized_name": "text"
+        },
+        {
+          "name": "clip",
+          "link": 1501,
+          "type": "CLIP",
+          "localized_name": "clip"
+        }
+      ],
+      "flags": {},
+      "type": "CLIPTextEncode",
+      "title": "分镜画面 · 智驾逐镜写入",
+      "mode": 0,
+      "size": [
+        390,
+        185
+      ],
+      "pos": [
+        395,
+        40
+      ],
+      "id": 986,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "order": 4,
+      "widgets_values_named": {
+        "text": "cinematic storyboard still, urban rooftop at sunrise, adult athlete in a red jacket, full body, dynamic composition, natural light"
+      }
+    },
+    {
+      "outputs": [
+        {
+          "name": "CONDITIONING",
+          "slot_index": 0,
+          "links": [
+            1505
+          ],
+          "type": "CONDITIONING",
+          "localized_name": "CONDITIONING"
+        }
+      ],
+      "widgets_values": [
+        "lettering, watermark, text, split screen, deformed hands, duplicate face, out of focus"
+      ],
+      "inputs": [
+        {
+          "widget": {
+            "name": "text"
+          },
+          "name": "text",
+          "type": "STRING",
+          "localized_name": "text"
+        },
+        {
+          "name": "clip",
+          "link": 1502,
+          "type": "CLIP",
+          "localized_name": "clip"
+        }
+      ],
+      "flags": {},
+      "type": "CLIPTextEncode",
+      "title": "负面提示词",
+      "mode": 0,
+      "size": [
+        390,
+        155
+      ],
+      "pos": [
+        395,
+        305
+      ],
+      "id": 925,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "CLIPTextEncode"
+      },
+      "order": 5,
+      "widgets_values_named": {
+        "text": "lettering, watermark, text, split screen, deformed hands, duplicate face, out of focus"
+      }
+    },
+    {
+      "mode": 0,
+      "outputs": [
+        {
+          "name": "NOISE",
+          "slot_index": 0,
+          "links": [
+            1507
+          ],
+          "type": "NOISE",
+          "localized_name": "NOISE"
+        }
+      ],
+      "size": [
+        290,
+        90
+      ],
+      "pos": [
+        850,
+        -70
+      ],
+      "widgets_values": [
+        20261217,
+        "fixed"
+      ],
+      "inputs": [
+        {
+          "widget": {
+            "name": "noise_seed"
+          },
+          "name": "noise_seed",
+          "type": "INT",
+          "localized_name": "noise_seed"
+        }
+      ],
+      "flags": {},
+      "id": 931,
+      "type": "RandomNoise",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.36.0",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "RandomNoise"
+      },
+      "order": 2,
+      "widgets_values_named": {
+        "noise_seed": 20261217,
+        "control_after_generate": "fixed"
+      }
+    },
+    {
+      "mode": 0,
+      "outputs": [
+        {
+          "name": "SAMPLER",
+          "slot_index": 0,
+          "links": [
+            1509
+          ],
+          "type": "SAMPLER",
+          "localized_name": "SAMPLER"
+        }
+      ],
+      "size": [
+        290,
+        80
+      ],
+      "pos": [
+        850,
+        350
+      ],
+      "widgets_values": [
+        "euler"
+      ],
+      "inputs": [
+        {
+          "widget": {
+            "name": "sampler_name"
+          },
+          "name": "sampler_name",
+          "type": "COMBO",
+          "localized_name": "sampler_name"
+        }
+      ],
+      "flags": {},
+      "id": 932,
+      "type": "KSamplerSelect",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.36.0",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "KSamplerSelect"
+      },
+      "order": 3,
+      "widgets_values_named": {
+        "sampler_name": "euler"
+      }
+    },
+    {
+      "mode": 0,
+      "outputs": [
+        {
+          "name": "GUIDER",
+          "slot_index": 0,
+          "links": [
+            1508
+          ],
+          "type": "GUIDER",
+          "localized_name": "GUIDER"
+        }
+      ],
+      "size": [
+        290,
+        145
+      ],
+      "pos": [
+        850,
+        110
+      ],
+      "widgets_values": [
+        6.5
+      ],
+      "inputs": [
+        {
+          "name": "model",
+          "link": 1503,
+          "type": "MODEL",
+          "localized_name": "model"
+        },
+        {
+          "name": "positive",
+          "link": 1504,
+          "type": "CONDITIONING",
+          "localized_name": "positive"
+        },
+        {
+          "name": "negative",
+          "link": 1505,
+          "type": "CONDITIONING",
+          "localized_name": "negative"
+        },
+        {
+          "widget": {
+            "name": "cfg"
+          },
+          "name": "cfg",
+          "type": "FLOAT",
+          "localized_name": "cfg"
+        }
+      ],
+      "flags": {},
+      "id": 940,
+      "type": "CFGGuider",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.37.0",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "CFGGuider"
+      },
+      "order": 8,
+      "widgets_values_named": {
+        "cfg": 6.5
+      }
+    },
+    {
+      "mode": 0,
+      "outputs": [
+        {
+          "name": "SIGMAS",
+          "slot_index": 0,
+          "links": [
+            1510
+          ],
+          "type": "SIGMAS",
+          "localized_name": "SIGMAS"
+        }
+      ],
+      "size": [
+        290,
+        130
+      ],
+      "pos": [
+        850,
+        510
+      ],
+      "widgets_values": [
+        "normal",
+        20,
+        0.68
+      ],
+      "inputs": [
+        {
+          "name": "model",
+          "link": 1506,
+          "type": "MODEL",
+          "localized_name": "model"
+        },
+        {
+          "widget": {
+            "name": "scheduler"
+          },
+          "name": "scheduler",
+          "type": "COMBO",
+          "localized_name": "scheduler"
+        },
+        {
+          "widget": {
+            "name": "steps"
+          },
+          "name": "steps",
+          "type": "INT",
+          "localized_name": "steps"
+        },
+        {
+          "widget": {
+            "name": "denoise"
+          },
+          "name": "denoise",
+          "type": "FLOAT",
+          "localized_name": "denoise"
+        }
+      ],
+      "flags": {},
+      "id": 933,
+      "type": "BasicScheduler",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "BasicScheduler"
+      },
+      "order": 7,
+      "widgets_values_named": {
+        "scheduler": "normal",
+        "denoise": 0.68,
+        "steps": 20
+      },
+      "title": "重绘强度 · denoise 越高变化越大"
+    },
+    {
+      "mode": 0,
+      "outputs": [
+        {
+          "name": "output",
+          "slot_index": 0,
+          "links": [
+            1512
+          ],
+          "type": "LATENT",
+          "localized_name": "output"
+        },
+        {
+          "name": "denoised_output",
+          "slot_index": 1,
+          "links": [],
+          "type": "LATENT",
+          "localized_name": "denoised_output"
+        }
+      ],
+      "size": [
+        310,
+        340
+      ],
+      "pos": [
+        1210,
+        110
+      ],
+      "inputs": [
+        {
+          "name": "noise",
+          "link": 1507,
+          "type": "NOISE",
+          "localized_name": "noise"
+        },
+        {
+          "name": "guider",
+          "link": 1508,
+          "type": "GUIDER",
+          "localized_name": "guider"
+        },
+        {
+          "name": "sampler",
+          "link": 1509,
+          "type": "SAMPLER",
+          "localized_name": "sampler"
+        },
+        {
+          "name": "sigmas",
+          "link": 1510,
+          "type": "SIGMAS",
+          "localized_name": "sigmas"
+        },
+        {
+          "name": "latent_image",
+          "link": 1511,
+          "type": "LATENT",
+          "localized_name": "latent_image"
+        }
+      ],
+      "flags": {},
+      "id": 930,
+      "type": "SamplerCustomAdvanced",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.36.0",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "SamplerCustomAdvanced"
+      },
+      "order": 10
+    },
+    {
+      "mode": 0,
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            1514
+          ],
+          "type": "IMAGE",
+          "localized_name": "IMAGE"
+        }
+      ],
+      "bgcolor": "#355",
+      "size": [
+        300,
+        120
+      ],
+      "color": "#233",
+      "pos": [
+        1210,
+        555
+      ],
+      "inputs": [
+        {
+          "name": "samples",
+          "link": 1512,
+          "type": "LATENT",
+          "localized_name": "samples"
+        },
+        {
+          "name": "vae",
+          "link": 1513,
+          "type": "VAE",
+          "localized_name": "vae"
+        }
+      ],
+      "flags": {},
+      "id": 929,
+      "type": "VAEDecode",
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.36.0",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "VAEDecode"
+      },
+      "order": 11
+    },
+    {
+      "outputs": [
+        {
+          "name": "image_urls",
+          "type": "STRING",
+          "localized_name": "image_urls"
+        },
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "localized_name": "images"
+        }
+      ],
+      "widgets_values": [
+        "Storyboard"
+      ],
+      "inputs": [
+        {
+          "name": "images",
+          "link": 1514,
+          "type": "IMAGE",
+          "localized_name": "images"
+        },
+        {
+          "widget": {
+            "name": "filename_prefix"
+          },
+          "name": "filename_prefix",
+          "type": "STRING",
+          "localized_name": "filename_prefix"
+        }
+      ],
+      "flags": {},
+      "type": "SaveImage",
+      "title": "分镜首帧 · 每次一张 PNG",
+      "mode": 0,
+      "size": [
+        420,
+        570
+      ],
+      "pos": [
+        1590,
+        110
+      ],
+      "id": 988,
+      "properties": {
+        "cnr_id": "comfy-core",
+        "widget_ue_connectable": {},
+        "Node name for S&R": "SaveImage"
+      },
+      "order": 12,
+      "widgets_values_named": {
+        "filename_prefix": "Storyboard"
+      }
+    },
+    {
+      "id": 989,
+      "type": "LoadImage",
+      "title": "人物参考 · 选图或由智驾上传",
+      "pos": [
+        0,
+        520
+      ],
+      "size": [
+        330,
+        360
+      ],
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "COMBO",
+          "widget": {
+            "name": "image"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            1515
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "slot_index": 1,
+          "links": []
+        }
+      ],
+      "widgets_values": [
+        "example.png"
+      ],
+      "widgets_values_named": {
+        "image": "example.png"
+      },
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "LoadImage"
+      },
+      "order": 1
+    },
+    {
+      "id": 990,
+      "type": "ImageScale",
+      "title": "分镜画幅 · 居中裁切",
+      "pos": [
+        395,
+        555
+      ],
+      "size": [
+        330,
+        175
+      ],
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 1515
+        },
+        {
+          "name": "upscale_method",
+          "type": "COMBO",
+          "widget": {
+            "name": "upscale_method"
+          }
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "widget": {
+            "name": "width"
+          }
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "widget": {
+            "name": "height"
+          }
+        },
+        {
+          "name": "crop",
+          "type": "COMBO",
+          "widget": {
+            "name": "crop"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "slot_index": 0,
+          "links": [
+            1516
+          ]
+        }
+      ],
+      "widgets_values": [
+        "lanczos",
+        1024,
+        576,
+        "center"
+      ],
+      "widgets_values_named": {
+        "upscale_method": "lanczos",
+        "width": 1024,
+        "height": 576,
+        "crop": "center"
+      },
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "ImageScale"
+      },
+      "order": 6
+    },
+    {
+      "id": 927,
+      "type": "VAEEncode",
+      "title": "编码参考画面",
+      "pos": [
+        850,
+        765
+      ],
+      "size": [
+        290,
+        90
+      ],
+      "flags": {},
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "pixels",
+          "type": "IMAGE",
+          "link": 1516
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 1517
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "slot_index": 0,
+          "links": [
+            1511
+          ]
+        }
+      ],
+      "widgets_values": [],
+      "widgets_values_named": {},
+      "properties": {
+        "cnr_id": "comfy-core",
+        "Node name for S&R": "VAEEncode"
+      },
+      "order": 9
+    }
+  ],
+  "extra": {
+    "ds": {
+      "scale": 0.62,
+      "offset": [
+        62,
+        138
+      ]
+    }
+  },
+  "groups": [],
+  "links": [
+    [
+      1503,
+      941,
+      0,
+      940,
+      0,
+      "MODEL"
+    ],
+    [
+      1504,
+      986,
+      0,
+      940,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      1505,
+      925,
+      0,
+      940,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      1506,
+      941,
+      0,
+      933,
+      0,
+      "MODEL"
+    ],
+    [
+      1507,
+      931,
+      0,
+      930,
+      0,
+      "NOISE"
+    ],
+    [
+      1508,
+      940,
+      0,
+      930,
+      1,
+      "GUIDER"
+    ],
+    [
+      1509,
+      932,
+      0,
+      930,
+      2,
+      "SAMPLER"
+    ],
+    [
+      1510,
+      933,
+      0,
+      930,
+      3,
+      "SIGMAS"
+    ],
+    [
+      1511,
+      927,
+      0,
+      930,
+      4,
+      "LATENT"
+    ],
+    [
+      1512,
+      930,
+      0,
+      929,
+      0,
+      "LATENT"
+    ],
+    [
+      1513,
+      941,
+      2,
+      929,
+      1,
+      "VAE"
+    ],
+    [
+      1514,
+      929,
+      0,
+      988,
+      0,
+      "IMAGE"
+    ],
+    [
+      1501,
+      941,
+      1,
+      986,
+      1,
+      "CLIP"
+    ],
+    [
+      1502,
+      941,
+      1,
+      925,
+      1,
+      "CLIP"
+    ],
+    [
+      1515,
+      989,
+      0,
+      990,
+      0,
+      "IMAGE"
+    ],
+    [
+      1516,
+      990,
+      0,
+      927,
+      0,
+      "IMAGE"
+    ],
+    [
+      1517,
+      941,
+      2,
+      927,
+      1,
+      "VAE"
+    ]
+  ],
+  "id": "d2dcdbcb-6e36-4dff-919a-956e43b9b37f",
+  "config": {},
+  "version": 0.4,
+  "last_node_id": 990,
+  "revision": 0
+}

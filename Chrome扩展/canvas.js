@@ -307,14 +307,15 @@ export async function canvas(request = {}, offline = null) {
         const ref=output[k]?.inputs?.[name]
         if(!Array.isArray(ref)||ref.length!==2||String(ref[0])!==source||ref[1]!==slot)fail()
       }
-      const model=unique('CheckpointLoaderSimple'),latent=unique('EmptyLatentImage')
+      const board=request.referenceBoard===true
+      const model=unique('CheckpointLoaderSimple'),latent=unique(board?'VAEEncode':'EmptyLatentImage')
       const save=unique('SaveImage'),decode=unique('VAEDecode')
       const advanced=Object.values(output).some(n=>n.class_type==='SamplerCustomAdvanced')
       const sampler=unique(advanced?'SamplerCustomAdvanced':'KSampler')
       const guider=advanced?unique('CFGGuider'):sampler
       const schedule=advanced?unique('BasicScheduler'):sampler
       const clips=Object.keys(output).filter(k=>output[k].class_type==='CLIPTextEncode')
-      if(clips.length!==2||!clips.includes(id)||Object.keys(output).length!==(advanced?11:7))fail()
+      if(clips.length!==2||!clips.includes(id)||Object.keys(output).length!==(advanced?11:7)+(board?2:0))fail()
       if(typeof output[model].inputs.ckpt_name!=='string')fail()
       for(const k of clips)edge(k,'clip',model,1)
       const text=output[id].inputs.text
@@ -333,7 +334,22 @@ export async function canvas(request = {}, offline = null) {
       edge(decode,'samples',sampler)
       edge(decode,'vae',model,2)
       edge(save,'images',decode)
-      const {batch_size,width,height}=output[latent].inputs
+      let size=latent
+      if(board){
+        const load=unique('LoadImage')
+        size=unique('ImageScale')
+        edge(latent,'pixels',size)
+        edge(latent,'vae',model,2)
+        edge(size,'image',load)
+        const path=output[load].inputs.image
+        const denoise=output[schedule].inputs.denoise
+        if(typeof path!=='string'||byId.get(load)?.widgets?.find(w=>w.name==='image')?.value!==path||
+           typeof denoise!=='number'||!(denoise>0&&denoise<1)||output[size].inputs.crop!=='center')fail()
+        if(request.task==='run'&&(!request.chain||!/^[a-f0-9]{64}\.png$/.test(path)||path!==request.boardName))
+          throw Error('分镜参考图与本次确认不一致，未提交。')
+      }
+      const {width,height}=output[size].inputs
+      const batch_size=board?1:output[latent].inputs.batch_size
       const {steps}=output[schedule].inputs
       if(batch_size!==1||![width,height,steps].every(x=>Number.isInteger(x)&&x>0)||
         width>2048||height>2048||width*height>1048576||steps>40)fail()

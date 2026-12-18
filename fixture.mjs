@@ -4,13 +4,13 @@ import {readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {crc32} from 'node:zlib'
 const ext=resolve(process.env.EXTENSION_PATH||'Chrome扩展')
-export async function fixture({syncImage=false,writer=false,hosted=false}={}){
+export async function fixture({syncImage=false,writer=false,hosted=false,boardGraph=null}={}){
  const c=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking']})
 try{
  const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker',{timeout:12000})
  const id=new URL(worker.url()).hostname
  const node=(class_type,inputs)=>({class_type,inputs})
- const output={
+ const output=boardGraph||{
   1:node('CheckpointLoaderSimple',{ckpt_name:'stub'}),
   2:node('EmptyLatentImage',{width:16,height:16,batch_size:1}),
   3:node('KSampler',{steps:8,seed:1,model:['1',0],positive:['10',0],negative:['11',0],latent_image:['2',0]}),
@@ -41,7 +41,7 @@ try{
     requests++
     // Follow the requested latent size in aspect-ratio tests. Use a real
     // resized PNG rather than weakening width or execution-graph checks.
-    const {width,height}=output[2].inputs
+    const {width,height}=output[boardGraph?990:2].inputs
     const source=syncImage&&(width!==16||height!==16)?Buffer.from(await a.evaluate(([width,height])=>{
       const image=document.createElement('canvas')
       image.width=width;image.height=height
@@ -71,8 +71,9 @@ try{
    queuePrompt:async()=>{
     const prompt_id='900000000000000000'+(++window.calls)
     const emit=(k,d)=>api.dispatchEvent(new CustomEvent(k,{detail:{prompt_id,...d}}))
-    emit('executed',{node:'5',prompt_id:'other',output:{images:[{filename:'foreign.png',type:'output'}]}})
-    if(!window.missing)emit('executed',{node:'5',output:{images:[{filename:'test.png',type:'output'}]}})
+    const save=output[988]?'988':'5'
+    emit('executed',{node:save,prompt_id:'other',output:{images:[{filename:'foreign.png',type:'output'}]}})
+    if(!window.missing)emit('executed',{node:save,output:{images:[{filename:'test.png',type:'output'}]}})
     emit('execution_success',{})
     return {prompt_id}
    }}
@@ -80,6 +81,14 @@ try{
   let link=0
   g.links={}
   for(const n of g._nodes){
+    if(n.type==='LoadImage'){
+      window.uploads=0
+      n.onDragDrop=async e=>{
+        window.uploads++
+        n.widgets.find(w=>w.name==='image').value=e.dataTransfer.files[0].name
+        return true
+      }
+    }
     n.inputs=[]
     for(const [name,val] of Object.entries(output[n.id].inputs))if(Array.isArray(val)){
       g.links[++link]={origin_id:Number(val[0]),origin_slot:val[1]}

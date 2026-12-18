@@ -300,6 +300,8 @@ async function createPlan(){
   const total=minutes?minutes*60+(spec.total||0):spec.total||Number(spec.count)*Number(spec.per)
   const cast=spec.output==='both'&&defaultMode(idea)==='character'
   const shortBoard=!cast&&spec.count&&spec.count<=24&&spec.explicit&&total<=120&&!reference
+  if(reference&&total>0&&spec.output==='both'&&/分镜图|参考分镜|逐镜重绘/.test(spec.request)&&!frames.length&&d.kind!=='imitate')
+    return openLong(idea,{...d,seconds:total})
   if(total>10&&!shortBoard&&!frames.length&&d.kind!=='imitate'&&(reference||spec.output==='both'||['video','both'].includes(d.kind)))
     return openLong(idea,{...d,seconds:total})
   chat=null

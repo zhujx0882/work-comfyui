@@ -1,6 +1,6 @@
 {
   "name": "runninghub-workflow-copilot",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -10,6 +10,7 @@
     "test": "node verify.mjs && node route-test.mjs && node structure-test.mjs",
     "test:handoff": "node handoff-test.mjs",
     "test:manual": "node manual-test.cjs",
+    "test:board": "node board-test.mjs",
     "test:character": "node character-test.mjs",
     "test:long": "node long-test.mjs && node clip-test.mjs",
     "test:h3-prompt": "node h3-editor-test.mjs && node h3-prompt-test.mjs",
@@ -22,7 +23,7 @@
     "test:writer": "node writer-test.mjs",
     "test:resume": "node resume-test.mjs",
     "test:studio": "node studio-test.mjs && node live-receipt-test.mjs && node bill-test.mjs && node generation-recovery-test.mjs && node pending-preview-test.mjs && node film-test.mjs",
-    "test:all": "node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node handoff-test.mjs && node chain-test.mjs && node picker-test.mjs && node composer-test.mjs && node auto-reference-test.mjs && node automatic-test.mjs && node h3-editor-test.mjs && node h3-prompt-test.mjs && node long-test.mjs && node clip-test.mjs && node character-test.mjs && node chrome-test.cjs && node connection-test.mjs && node studio-test.mjs && node live-receipt-test.mjs && node bill-test.mjs && node generation-recovery-test.mjs && node pending-preview-test.mjs && node film-test.mjs && node resume-test.mjs && node writer-test.mjs && node manual-test.cjs"
+    "test:all": "node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node handoff-test.mjs && node chain-test.mjs && node picker-test.mjs && node composer-test.mjs && node auto-reference-test.mjs && node automatic-test.mjs && node h3-editor-test.mjs && node h3-prompt-test.mjs && node long-test.mjs && node clip-test.mjs && node character-test.mjs && node board-test.mjs && node chrome-test.cjs && node connection-test.mjs && node studio-test.mjs && node live-receipt-test.mjs && node bill-test.mjs && node generation-recovery-test.mjs && node pending-preview-test.mjs && node film-test.mjs && node resume-test.mjs && node writer-test.mjs && node manual-test.cjs"
   },
   "devDependencies": {
     "@comfyorg/litegraph": "0.17.2",

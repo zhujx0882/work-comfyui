@@ -2,7 +2,7 @@ import {defaultMode,characterRule,pinRule,fixedRows,firstImage,startImage,imageT
 import {writerStage} from './writer.js'
 import {conversation,remember,reply,sensitive} from './conversations.js'
 import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
-import {syncNextShot,changesFor,checkVideoPrompt,scan,inspectRoute,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
+import {prepareBoard,syncNextShot,changesFor,checkVideoPrompt,scan,inspectRoute,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
 import {locked,archive,pending,forcedResult,retryLimit,usedRetries} from './recovery.js'
 import {download,saveLong,allItems,removeItem} from './library.js'
 import {pngDigest} from './media.js'
@@ -10,12 +10,13 @@ import {sample,tailFrame,compose} from './film.js'
 import {fullPicker,pageInfo} from './picker.js'
 
 const $=id=>document.getElementById(id)
-const modes={character:'人物一致性优先',continuous:'连续拍摄',story:'智能分镜',mixed:'混合模式'}
+const hasCast=mode=>['character','reference'].includes(mode)
+const modes={reference:'参考分镜',character:'人物一致性优先',continuous:'连续拍摄',story:'智能分镜',mixed:'混合模式'}
 const labels={anchor:'第一镜人物图',board:'本段分镜图',ref:'原始参考图',tail:'上一段尾帧',fresh:'重新出图'}
 const status={waiting:'待制作',image:'图片回执待核对',video:'视频回执待核对',missing:'待导入短片',done:'已完成',ready:'已备图'}
 export function splitDuration(n,idea,mode){
   if(!Number.isInteger(n)||n<1||n>600)fail('总时长请填 1 至 600 的整数。')
-  if(mode==='character'&&idea){
+  if(hasCast(mode)&&idea){
     const {count,per}=storySpec(idea)
     if(count||per){
       const k=count||Math.ceil(n/per)
@@ -23,6 +24,10 @@ export function splitDuration(n,idea,mode){
         fail('请核对人物分镜数量与总时长。最多 60 镜，每镜 1 至 10 秒。')
       return Array.from({length:k},(_,i)=>!count&&per?Math.min(per,n-i*per):Math.floor(n/k)+Number(i<n%k))
     }
+  }
+  if(mode==='reference'){
+    const k=Math.min(60,Math.ceil(n/5))
+    return Array.from({length:k},(_,i)=>Math.floor(n/k)+Number(i<n%k))
   }
   return Array.from({length:Math.ceil(n/10)},(_,i)=>Math.min(10,n-i*10))
 }
@@ -45,7 +50,7 @@ export function longDraft(idea,seconds,mode,ref,ai=[]){
     const scene=ai[i]?.scene||(lines.length<parts.length?lines[Math.floor(i*lines.length/parts.length)]:
       lines.slice(Math.floor(i*lines.length/parts.length),Math.floor((i+1)*lines.length/parts.length)).join('。'))||script
     const cut=mode==='story'||mode==='mixed'&&(i%3===0||/转场|换景|切换场景/.test(scene))
-    const source=i===0?(ref?'ref':'fresh'):mode==='character'?(ref?'ref':'anchor'):cut?'fresh':'tail'
+    const source=mode==='reference'?'fresh':i===0?(ref?'ref':'fresh'):mode==='character'?(ref?'ref':'anchor'):cut?'fresh':'tail'
     const direction=verbs[i===0?0:i===parts.length-1?3:1+(i-1)%2]
     const motion=ai[i]?.motion||direction
     const caption=ai[i]?.caption||(copy&&lines.length===parts.length?scene:'')
@@ -137,11 +142,12 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
   function hint(){
     const n=+$('totalSeconds').value
     const mode=$('longMode').value
-    $('characterSetup').hidden=mode!=='character'
+    $('characterSetup').hidden=!hasCast(mode)
+    $('openBoard').hidden=mode!=='reference'
     let count
     try{count=splitDuration(n,$('longIdea').value,mode).length}catch(e){$('longHint').textContent=e.message;return}
     $('longHint').textContent=count+' 段，每段最多 10 秒。'+
-      ({character:'每段用同一张原图或第一镜图片，减少人物变样。动作和背景可能重置，换景可导入不同分镜图。',continuous:'按裁切点提取尾帧，无法保证人物全程一致。',story:'逐镜独立出图，首镜优先使用参考图。',mixed:'默认每三段换景，拆分后可逐段调整。'})[mode]
+      ({reference:'每段先用同一参考图重绘一张分镜，再交给视频画布。请打开「AI影视分镜出图-智驾参考版」。参考图按画幅居中裁切，单人原图不能锁定多人，建议使用合照并分别描述服装。',character:'每段用同一张原图或第一镜图片，减少人物变样。动作和背景可能重置，换景可导入不同分镜图。',continuous:'按裁切点提取尾帧，无法保证人物全程一致。',story:'逐镜独立出图，首镜优先使用参考图。',mixed:'默认每三段换景，拆分后可逐段调整。'})[mode]
   }
   $('longIdea').oninput=$('totalSeconds').oninput=$('longMode').onchange=hint
   for(const b of $('longPresets').children)b.onclick=()=>{$('totalSeconds').value=b.textContent;hint()}
@@ -183,8 +189,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     $('longSetup').hidden=false;$('longPlan').hidden=true
     $('longIdea').value=idea
     $('longTitle').value='长视频 '+new Date().toLocaleString()
-    $('totalSeconds').value=values.seconds>10?values.seconds:60
-    $('longMode').value=defaultMode(idea)
+    const referenceStory=reference&&/分镜图|参考分镜|逐镜重绘/.test(storySpec(idea).request)&&!/不要分镜|不用分镜|一镜到底|尾帧续拍|连续拍摄/.test(idea)
+    $('totalSeconds').value=values.seconds>10||referenceStory&&values.seconds?values.seconds:60
+    $('longMode').value=referenceStory?'reference':defaultMode(idea)
     $('characterText').value=existing?.character||values.character||''
     $('longRatio').value=values.ratio||'16:9'
     $('longQuality').value=values.quality||'720P'
@@ -201,7 +208,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     if(project.type==='chat'){
       const idea=$('longIdea').value.trim()
       if(!idea)return
-      Object.assign(project,{goal:idea,character:$('longMode').value==='character'?$('characterText').value.trim():'',seconds:$('totalSeconds').value,mode:$('longMode').value,
+      Object.assign(project,{goal:idea,character:hasCast($('longMode').value)?$('characterText').value.trim():'',seconds:$('totalSeconds').value,mode:$('longMode').value,
         title:$('longTitle').value.trim(),ratio:$('longRatio').value,quality:$('longQuality').value})
     }
     await save()
@@ -224,10 +231,11 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
   }
   async function build(ai){
     const idea=$('longIdea').value.trim(),seconds=+$('totalSeconds').value,mode=$('longMode').value
+    if(mode==='reference'&&!project.ref)fail('参考分镜需要原图，请返回创作添加图片，或选择智能分镜逐镜文生图。')
     const parts=splitDuration(seconds,idea,mode)
     if(!idea||secret(idea))fail('请填写拍摄要求，移除密钥或令牌。')
     const shots=[]
-    const brief=characterRule(project)+(storySpec(idea).copy||idea.replace(/\d+\s*(?:秒|分钟)/g,''))
+    const brief=characterRule(project)+(mode==='reference'?'每个镜头单独重绘。若有多人，先固定每人编号、发型、标志服装和颜色，逐镜重复出场者的对应特征。首镜交代各人造型。':'')+(storySpec(idea).copy||idea.replace(/\d+\s*(?:秒|分钟)/g,''))
     if(ai){
       for(let offset=0;offset<parts.length;offset+=12){
         const durations=parts.slice(offset,offset+12)
@@ -287,11 +295,11 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     const work=project.shots.filter(todo)
     if(!work.length){budget();say(allDone()?'全部短片已就绪，可在本机合成。':$('longGuide').textContent);return}
     say('正在核对已打开的画布…')
-    const {live}=await scan()
+    const {live,unread}=await scan()
     const receipt=await pending()
     writePrompts=writerStage('longWriter',live,say)
     const {preferred}=await chrome.storage.local.get('preferred')
-    const stages=prepare(live,work.some(needsImage)?'both':'video',preferred,true)
+    const stages=prepare(live,work.some(needsImage)?'both':'video',preferred,true,project.mode==='reference')
     for(const stage of stages){
       const dest=project.destinations[stage.kind]
       for(const c of stage.choices){
@@ -309,7 +317,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     const suggested=bestRoute(stages)
     for(const [i,stage] of stages.entries()){
       const key=stage.kind,dest=project.destinations[key]
-      const label=key==='video'?'图生视频':'文生图'
+      const label=key==='video'?'图生视频':project.mode==='reference'?'参考分镜':'文生图'
       const wrap=el('div',container)
       el('label',wrap,label)
       const select=el('select',wrap)
@@ -323,6 +331,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
         const item=select.value===''?null:stage.choices[+select.value]
         targets[key]=item
         note.textContent=!item?(dest?'原定画布未连接，请核对后重新选择。':'请打开可用的'+label+'工作流并刷新。'):item.why.join(' ')||(item.deferred?'待核对任务所在画布，仅检查了节点和参数。':'画布读取检查通过')
+        if(!item&&key==='image'&&project.mode==='reference'){
+          const waiting=unread.find(t=>t.label.includes('智驾参考版'))
+          note.textContent=waiting?waiting.label+' · '+waiting.message:'请从「选分镜工作流」打开智驾参考版，等节点显示后点「刷新画布」。'
+        }
         note.className=!item||item.why.length?'error':''
         if(item&&!item.why.length)project.destinations[key]={key:item.key,tabId:item.t.tabId}
         budget()
@@ -363,11 +375,12 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
   const numberOf=s=>project.shots.indexOf(s)+1
   function castStatus(){
     const waiting=editableShots()
-    const fixed=project.mode==='character'
+    const fixed=hasCast(project.mode)
+    $('castBoard').hidden=!project.ref||project.mode==='reference'||!waiting.some(s=>s.source!=='board')
     const boards=waiting.filter(s=>s.source==='board').length
     $('castEdit').hidden=!fixed
     $('castTitle').textContent=fixed?'人物参考与分镜首帧':'人物与分镜首帧'
-    $('castHint').textContent=fixed?'每镜保留同一人物描述。优先使用各段选定的分镜图。沿用同一张图时，构图与动作可能重新开始。':'只调整未拍镜头，已完成、已备图和待核对的镜头保持原样。'
+    $('castHint').textContent=project.mode==='reference'?'同一原图逐镜重绘。选择「重新出图」的镜头会先生成分镜图，已导入的分镜图直接交给视频画布。':fixed?'每镜保留同一人物描述。优先使用各段选定的分镜图。沿用同一张图时，构图与动作可能重新开始。':'只调整未拍镜头，已完成、已备图和待核对的镜头保持原样。'
     $('castCount').textContent=waiting.length?'待拍 '+waiting.length+' 段，已选分镜图 '+boards+' 张。按文件名数字顺序导入，单张替换请展开对应镜头。':'当前没有可换图的待拍镜头。'
     $('castImport').hidden=$('castExport').hidden=!waiting.length
     $('castApply').hidden=!waiting.length||fixed
@@ -403,6 +416,15 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     try{await save()}catch(e){project=prior;throw e}
     draw();await routes()
   }
+  $('castBoard').onclick=act(async()=>{
+    const list=editableShots().filter(s=>s.source!=='board')
+    if(!project.ref||!list.length)return
+    if(!await askUser('待拍段改用参考分镜？','为 '+list.length+' 段增加逐镜重绘步骤，先出图再生成视频。保留已备图、已完成、待核对及导入的分镜。此处只更新本机计划。','修改计划'))return
+    const shots=project.shots.map(s=>list.includes(s)?{...s,source:'fresh'}:s)
+    const destinations={...project.destinations}
+    delete destinations.image
+    await commitCast({mode:'reference',shots,destinations})
+  })
   $('castApply').onclick=act(async()=>{
     const list=editableShots().filter(s=>s.source!=='board')
     if(!await askUser('切换到人物一致性优先？','将为 '+list.length+' 个待拍镜头使用同一张人物图。保留分镜图、已备图和已完成的短片。姿势和背景可能重新开始。不会提交生成。','应用到待拍段'))return
@@ -467,7 +489,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     const {image,video}=targets
     if(!video||video.why.length)return video?.why[0]||'请检查图生视频画布。'
     if(work.some(needsImage)){
-      if(!image||image.why.length)return image?.why[0]||'请检查文生图画布。'
+      if(project.mode==='reference'&&!project.ref)return '请先添加分镜参考图。'
+      if(!image||image.why.length)return image?.why[0]||(project.mode==='reference'?'请打开「AI影视分镜出图-智驾参考版」并刷新画布。原版的轩轩循环节点不参与执行。':'请检查文生图画布。')
       if(image.key===video.key||new URL(image.t.url).origin!==new URL(video.t.url).origin)return '请选同一站点的两个不同画布。'
     }
     for(const s of work){
@@ -616,7 +639,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     clearMovie()
     project=item;targets={};showReference()
     $('castText').value=item.character||''
-    $('castPanel').open=item.mode==='character'
+    $('castPanel').open=hasCast(item.mode)
     page('long')
     $('longSetup').hidden=true;$('longPlan').hidden=false
     $('longPicPrice').value=item.pic;$('longSecPrice').value=item.sec
@@ -739,9 +762,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
     if(await previewOnly(written,scope+' · '+project.quality+' · '+project.ratio+'\n'+preview.join('\n\n')))return
     await noPending()
     const confirm=askUser('核对'+scope+' · '+project.quality+' · '+project.ratio,
-      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传所选原图、分镜首帧或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一执行事件与任务卡或账单编号一致时自动接续。上传明确报网络错误时仅重传同一张素材。成片按任务号从任务卡或编辑器取回，网络异常时自动重试读取。\n续拍排队返回失败、响应失败、超时、空值或 Failed to fetch 时，每次等待 2 分钟。列表与新账单均核实上一段且无新任务或事件，才可补发。已受理的网络失败还需任务卡及账单确认失败且未扣费。每段最多补发 3 次（含首次共 4 次）。平台延迟入账仍可能重复扣费。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')
+      '写作助手已优化 → '+pageNames.join(' → ')+'\n'+cost(work)+(image?.referenceBoard&&work.some(needsImage)?'\n同一张参考图将上传至分镜画布，按所选画幅居中裁切及重绘。每镜生成的 PNG 分别上传至视频画布。不能保证人脸完全一致。':'')+(work.some(s=>s.source==='ref')?'\n参考图可能保留原背景。需要换景时，请先核对场景，建议只试第一段。':'')+'\n将按顺序改写画布并上传所选原图、分镜首帧或上一段尾帧，可能自动保存和扣费。素材和进度保存在本机。原页唯一执行事件与任务卡或账单编号一致时自动接续。上传明确报网络错误时仅重传同一张素材。成片按任务号从任务卡或编辑器取回，网络异常时自动重试读取。\n续拍排队返回失败、响应失败、超时、空值或 Failed to fetch 时，每次等待 2 分钟。列表与新账单均核实上一段且无新任务或事件，才可补发。已受理的网络失败还需任务卡及账单确认失败且未扣费。每段最多补发 3 次（含首次共 4 次）。平台延迟入账仍可能重复扣费。请保持侧栏和原页打开。\n\n'+preview.join('\n\n'),'确认生成')
     const images=work.filter(s=>s.source==='board').map(s=>({file:s.board,label:'第 '+(project.shots.indexOf(s)+1)+' 段'}))
-    if(project.mode==='character'&&firstImage(project)&&!images.some(x=>x.file===firstImage(project)))images.unshift({file:firstImage(project),label:'人物参考'})
+    if(hasCast(project.mode)&&firstImage(project)&&!images.some(x=>x.file===firstImage(project)))images.unshift({file:firstImage(project),label:'人物参考'})
     if(!await withPictures(confirm,images)){say('已取消预览，未提交生成。');return}
     await written.verify()
     reading=new AbortController()
@@ -783,6 +806,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,holdNote,reso
           await next()
           if(needsImage(s)){
             status('正在准备首帧图片')
+            if(image.referenceBoard)image.boardName=await prepareBoard(image,project.ref,options)
             const part=step(image,s,optimized.get(s))
             await writePlan([part],()=>preflight(part,false))
             const result=await imageStage(part,meta,options)

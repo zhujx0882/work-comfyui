@@ -99,7 +99,7 @@ export function changesFor(item,form){
   if(kind==='image'){
     if(node?.type!=='CLIPTextEncode')fail('请选用标准单图工作流。写作节点请用专业模式。')
     put(node,'text',form.scene)
-    const latent=[...named(t,'EmptyLatentImage'),...named(t,'EmptySD3LatentImage')]
+    const latent=item.referenceBoard?named(t,'ImageScale'):[...named(t,'EmptyLatentImage'),...named(t,'EmptySD3LatentImage')]
     if(form.ratio&&latent.length!==1)fail('无法唯一定位画幅，请在专业模式核对空潜空间节点。')
     if(form.ratio&&latent.length===1){
       const [width,height]=({'9:16':[576,1024],'16:9':[1024,576],'1:1':[768,768]})[form.ratio]
@@ -160,7 +160,7 @@ export async function preflight(item,transfer){
   await checkFree(t)
   await checkSubmissionPage(t)
   if(kind==='image'){
-    const {image,positive}=await review(t,{identify:true,chain:true})
+    const {image,positive}=await review(t,{identify:true,chain:true,referenceBoard:!!item.referenceBoard})
     if(!image||positive!==focus)fail('正面提示词与计划不一致，未提交。')
     return {image,positive}
   }
@@ -433,11 +433,33 @@ export async function submit(item,meta,request,output,options){
   await save()
   return {done,record}
 }
+// The approved source is the project PNG. Read back its exact loader name and
+// revalidate the whole submission graph, including the VAE and scale edges.
+export async function prepareBoard(item,file,options){
+  const {t}=item
+  if(!item.referenceBoard||!file||file.size>18*1024*1024)fail('请核对分镜画布及 18 MiB 以内的参考图。')
+  const [load]=named(t,'LoadImage'),widget=field(load,'image')
+  if(!widget?.drop||named(t,'LoadImage').length!==1)fail('分镜画布需要唯一的可上传图片节点。')
+  const filename=await pngDigest(file)+'.png'
+  await noPending()
+  await preflight(item)
+  options.check()
+  if(widget.value!==filename){
+    options.status('上传分镜参考图并核对文件')
+    const encoded=await encode(file)
+    options.check()
+    const response=await dispatch(t,{upload:{id:load.id,name:'image',old:widget.value,filename,mime:'image/png',encoded}})
+    if(response.value!==filename)fail('分镜参考图上传文件名不一致，未提交。')
+    t.snap=await fresh(t,{id:load.id,name:filename})
+  }
+  options.check()
+  return filename
+}
 export async function imageStage(item,meta,options){
   const {t}=item
   const {image,positive}=await preflight(item)
   const text=value(t.snap.nodes.find(n=>n.id===positive),'text')
-  const {record,done}=await submit(item,meta,{single:{id:positive,hash:image.hash,text},chain:{save:image.save,proof:image.proof}},
+  const {record,done}=await submit(item,meta,{...(item.referenceBoard?{referenceBoard:true,boardName:item.boardName}:{}),single:{id:positive,hash:image.hash,text},chain:{save:image.save,proof:image.proof}},
     {width:image.width,height:image.height,save:image.save,proof:image.proof},options)
   options.check()
   return {record,file:await originalFor(t,done,image)}

@@ -2,7 +2,7 @@ import {conversation,conversations,remember,reply,sensitive} from './conversatio
 import {workflowMenu} from './workspace.js'
 import {displayName,pageInfo,matches,fullPicker,pageGroups,pageToggle} from './picker.js'
 import {connection,saveConnection,clearConnection} from './connection.js'
-import {probe,dispatch,execute,reread,checkPage,handoffKey,pendingNotice,withHandoff,readTaskList,expectedGraph,decode} from './bridge.js'
+import {sameWorkflowPage,probe,dispatch,execute,reread,checkPage,handoffKey,pendingNotice,withHandoff,readTaskList,expectedGraph,decode} from './bridge.js'
 import {protect,locked as lockChain} from './recovery.js'
 import {pairFor,videoPlan,checkOriginal,waitForTask,transferOriginal} from './chain.js'
 import {addFiles,attachedData} from './attachments.js'
@@ -1196,10 +1196,27 @@ async function readSelected(requireAll=false){
   notice('正在读取所选画布…')
   const results=await Promise.allSettled(checked.map(t=>probe(t)))
   const lines=[]
+  let switched=false
+  for(const [i,r] of results.entries()){
+    if(r.status!=='rejected')continue
+    const old=checked[i]
+    const match=await sameWorkflowPage(old,tabs,r.reason)
+    if(!match||!old.box.checked||match.tab.box.checked)continue
+    const note=old.label+' 暂不可读。同一工作流已有可用页面 '+match.target.label+'（'+match.target.snap.nodes.length+' 个节点）。'
+    if(!confirm(note+'\n改选并只读检查该页？不会刷新原页、发送指令或转移任务。'))continue
+    old.box.checked=false
+    match.tab.box.checked=true
+    results[i]={status:'fulfilled',value:match.target}
+    lines.push(note)
+    switched=true
+  }
+  if(switched)syncCanvasList()
   results.forEach((r,i)=>{
     if(r.status==='fulfilled'){
       targets.push(r.value)
       lines.push(r.value.label+' · '+r.value.snap.nodes.length+' 个节点')
+      if(r.value.snap.nodes.some(n=>n.type==='XuanXuanLoopStart'))
+        lines.push('检测到旧版轩轩循环。参考分镜请打开「AI影视分镜出图-智驾参考版」，点自动选画布。')
     }else lines.push(checked[i].label+' · '+r.reason.message)
   })
   $('status').textContent=lines.join('\n')
@@ -1209,6 +1226,7 @@ async function readSelected(requireAll=false){
     throw Error('部分画布未读到，已停止。请核对勾选和读取结果，未发送指令。')
   }
   render()
+  if(switched&&requireAll)throw Error('已切换到同一工作流的可读页面。请先核对标签，再点发送。尚未发送指令。')
   notice('成功读取 '+targets.length+' / '+checked.length+' 个页面，仅对读取成功的页面生成方案。',targets.length!==checked.length)
 }
 $('read').onclick=job(()=>readSelected())

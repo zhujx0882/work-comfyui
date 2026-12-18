@@ -2,7 +2,9 @@
 
 接手开发请先看 [开发任务](开发任务.md)。文档包含 Windows 环境准备、17 条原版命令对照、待办优先级与验收步骤。
 
-在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.26.0 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.27.0 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+
+v0.27.0 新增[参考分镜工作流](templates/AI影视分镜出图-智驾参考版.json)，用 13 个 ComfyUI 标准节点替换缺失的轩轩循环和写作组件。智驾负责逐镜执行和 PNG 核对。另加暂时不可读时的同工作流页面选择。可用 `node board-test.mjs` 离线验证。
 
 v0.26.0 在长视频中增加「人物一致性优先」。固定人物描述，逐镜使用同一原图或各自的分镜图。支持分镜词导出、批量核对首帧和已拍片段本机对照，详见[使用说明](使用说明.md)。
 

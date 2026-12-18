@@ -56,8 +56,9 @@
 <label>项目名称<input id="longTitle" maxlength="60"></label>
 <label>成片总时长（秒）<input id="totalSeconds" type="number" min="1" max="600" value="60"></label>
 <div class="row" id="longPresets"><button>60</button><button>120</button><button>240</button><button>600</button></div>
-<label>拍摄模式<select id="longMode"><option value="character">人物一致性优先 · 固定人物参考</option><option value="continuous">连续拍摄 · 上段尾帧续拍</option><option value="story">智能分镜 · 每镜独立画面</option><option value="mixed">混合模式 · 换场重新出图</option></select></label>
+<label>拍摄模式<select id="longMode"><option value="reference">参考分镜 · 同图逐镜重绘</option><option value="character">人物一致性优先 · 固定人物参考</option><option value="continuous">连续拍摄 · 上段尾帧续拍</option><option value="story">智能分镜 · 每镜独立画面</option><option value="mixed">混合模式 · 换场重新出图</option></select></label>
 <p id="longHint"></p>
+<button id="openBoard" class="link" data-workspace="智驾参考版" hidden>从我的工作流打开参考分镜</button>
 <label id="characterSetup" hidden>固定人物描述（选填）<textarea id="characterText" rows="2" maxlength="300" placeholder="例如，黑色齐肩短发，浅蓝连衣裙，银色耳钉。动作和场景写在下方。"></textarea></label>
 <div class="grid"><label>画幅<select id="longRatio"><option>16:9</option><option>9:16</option><option>1:1</option></select></label>
 <label>质量<select id="longQuality"><option>720P</option><option>480P</option></select></label></div>
@@ -74,9 +75,9 @@
 <summary id="castTitle">人物与分镜首帧</summary>
 <p id="castHint"></p>
 <label id="castEdit" hidden>每段共用的人物描述<textarea id="castText" maxlength="300" rows="2" placeholder="固定脸型、发型、服饰和配饰"></textarea></label>
-<div class="row"><button id="castApply">待拍段改用人物参考</button><button id="castCompare" class="link">对照已拍片段</button></div>
-<p>换景时，在「AI影视分镜出图」用同一张人物原图生成不同场景的首帧。每行一镜，出图后按镜头编号导入。画布出图需在平台操作。</p>
-<div class="row"><button id="castExport">优化并导出分镜词</button><button data-workspace="AI影视分镜出图">选分镜工作流</button>
+<div class="row"><button id="castBoard">待拍段改用参考分镜</button><button id="castApply">待拍段改用人物参考</button><button id="castCompare" class="link">对照已拍片段</button></div>
+<p>使用参考分镜时，打开「AI影视分镜出图-智驾参考版」并刷新画布，智驾将逐镜重绘。也可以按镜头编号导入已做好的图片。</p>
+<div class="row"><button id="castExport">优化并导出分镜词</button><button data-workspace="智驾参考版">选分镜工作流</button>
 <label class="button" id="castImport">导入分镜图<input type="file" id="castFiles" hidden multiple accept="image/png,image/jpeg,image/webp"></label></div>
 <p id="castCount"></p>
 </details>

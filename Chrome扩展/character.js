@@ -8,8 +8,10 @@ export function defaultMode(idea){
   return /混合/.test(idea)?'mixed':/智能分镜|独立分镜/.test(idea)?'story':'continuous'
 }
 export function characterRule(project){
-  if(project.mode!=='character')return ''
+  if(!['character','reference'].includes(project.mode))return ''
   const description=project.character?.trim().replace(/[。！？]+$/,'')
+  const cast=(project.idea||project.goal||'').split(/(?:文案|脚本|旁白|原文)\s*[:：]/)[0].match(/([2-9]|[二两三四五六七八九])\s*[个位名]?\s*(?:美女|女子|女性|男子|男性|女孩|男孩|运动员|选手|角色|演员|模特|人物|人)/)
+  if(cast)return '全片固定'+cast[1]+'位不同角色，各自保持五官、发型和服装一致，不互换身份，按各镜需要出场。'+(description?description+'。':'')
   return '全片保持同一人物的五官、脸型、发型、服装与配饰一致。'+(description?description+'。':'')
 }
 export function pinRule(project,text){
