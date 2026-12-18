@@ -41,6 +41,7 @@ try{
  await first.locator('textarea').last().fill(example.motion)
  await first.locator('input:not([type=file])').fill(example.caption)
  await p.click('#longStart')
+ await p.waitForSelector('#review[open]')
  assert.ok((await p.innerText('#details')).includes(shotPrompt(example)))
  await p.click('#approve')
  await p.waitForFunction(()=>document.querySelector('#message').innerText.includes('排队连接异常'))

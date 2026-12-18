@@ -1,3 +1,4 @@
+import {conversation,remember,reply,sensitive} from './conversations.js'
 import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
 import {changesFor,checkVideoPrompt,scan,preflight,noPending,imageStage,videoStage,recoverVideo,writePlan,fail} from './engine.js'
 import {locked,archive} from './recovery.js'
@@ -129,10 +130,19 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
   }
   $('totalSeconds').oninput=$('longMode').onchange=hint
   for(const b of $('longPresets').children)b.onclick=()=>{$('totalSeconds').value=b.textContent;hint()}
-  const save=async()=>{
-    if(secret(project.idea)||secret(project.title)||project.shots.some(s=>secret(s.scene+s.motion+s.caption)))fail('请先移除密钥或令牌。')
+  // Blur, preview and receipt updates may overlap. Keep revision writes in order.
+  let writing=Promise.resolve()
+  function save(){
+    const current=project
+    const next=writing.then(()=>persist(current))
+    writing=next.catch(()=>{})
+    return next
+  }
+  async function persist(project){
+    if(sensitive(project.idea||'')||sensitive(project.title||'')||project.shots.some(s=>sensitive([s.scene,s.motion,s.caption])))fail('请先移除密钥或令牌。')
     project.time=Date.now()
-    await saveLong(project)
+    if(project.type==='chat')await remember(project)
+    else await saveLong(project)
   }
   function showReference(){
     if(refURL)URL.revokeObjectURL(refURL)
@@ -150,9 +160,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     clearMovie()
     home()
   })
-  function setup(idea,values,reference,task,destination){
+  function setup(idea,values,reference,task,destination,existing){
     clearMovie()
-    project={id:crypto.randomUUID(),type:'long',ref:reference,refTask:task,shots:[],destinations:destination?{video:destination}:{},auto:true}
+    project=existing||conversation(idea,$('brain').value,{setup:true,ref:reference,refTask:task,shots:[],destinations:destination?{video:destination}:{},auto:true})
     targets={}
     page('long')
     $('longSetup').hidden=false;$('longPlan').hidden=true
@@ -163,7 +173,38 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     $('longRatio').value=values.ratio||'16:9'
     $('longQuality').value=values.quality||'720P'
     $('longSource').textContent=reference?'首镜已带入参考图。拆分后自动匹配视频画布，确认生成后才上传图片。':'未带入图片，第一镜需要文生图画布。'
+    if(existing){
+      $('longMode').value=existing.mode
+      $('longTitle').value=existing.title
+      $('totalSeconds').value=existing.seconds
+    }
     showReference();hint();say('先选总时长和拍摄方式，再拆分镜头。')
+  }
+  async function saveDraft(){
+    if(!project||$('long').hidden)return
+    if(project.type==='chat'){
+      const idea=$('longIdea').value.trim()
+      if(!idea)return
+      Object.assign(project,{goal:idea,seconds:$('totalSeconds').value,mode:$('longMode').value,
+        title:$('longTitle').value.trim(),ratio:$('longRatio').value,quality:$('longQuality').value})
+    }
+    await save()
+  }
+  $('longBody').addEventListener('change',e=>{
+    if(e.target.type!=='file'&&!e.target.disabled)saveDraft().catch(e=>say(e.message,true))
+  })
+  async function plan(ai){
+    project.brain=ai?'ai':'local'
+    delete project.error
+    await saveDraft()
+    try{await build(ai)}
+    catch(e){
+      if(project.type==='chat'&&project.rev){
+        project.error=reply(e.message)
+        await saveDraft()
+      }
+      throw e
+    }
   }
   async function build(ai){
     const idea=$('longIdea').value.trim(),seconds=+$('totalSeconds').value,mode=$('longMode').value
@@ -180,18 +221,21 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
         shots.push(...result.shots)
       }
     }
-    Object.assign(project,{idea,seconds,mode,title:$('longTitle').value.trim()||'长视频',ratio:$('longRatio').value,quality:$('longQuality').value,
+    Object.assign(project,{type:'long',idea,seconds,mode,title:$('longTitle').value.trim()||'长视频',ratio:$('longRatio').value,quality:$('longQuality').value,
       shots:longDraft(idea,seconds,mode,project.ref,shots),pic:'',sec:''})
+    delete project.setup
+    delete project.goal
+    await save()
     await open(project)
   }
-  $('longBuild').onclick=act(()=>build(false))
-  $('longAI').onclick=act(()=>build(true))
+  $('longBuild').onclick=act(()=>plan(false))
+  $('longAI').onclick=act(()=>plan(true))
   $('longRedraft').onclick=act(async()=>{
     if(!await askUser('另建一个计划？','当前镜头和进度保存在本机，新计划单独制作。','保存并另建'))return
     await save()
     const prior=project
     setup(prior.idea,prior,prior.ref,prior.refTask,prior.destinations.video)
-    $('longMode').value=prior.mode;hint()
+    $('longMode').value=prior.mode;hint();await saveDraft()
   })
   $('longSave').onclick=act(async()=>{await save();say('已保存，重新打开「我的作品」可以继续。')})
   for(const [id,key] of [['longPicPrice','pic'],['longSecPrice','sec']]){
@@ -200,9 +244,9 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
   $('longVoice').onchange=act(async e=>{
     const file=e.target.files[0];e.target.value=''
     if(!file)return
-    project.voice=file;clearMovie();budget()
+    project.voice=file;clearMovie();budget();await save()
   })
-  $('longMute').onclick=()=>{delete project.voice;clearMovie();budget()}
+  $('longMute').onclick=act(async()=>{delete project.voice;clearMovie();budget();await save()})
   $('longAuto').onchange=()=>{project.auto=$('longAuto').checked}
   $('longSrt').onclick=act(()=>{
     const data=subtitles(project.shots)
@@ -509,6 +553,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
   $('longStart').onclick=act(()=>run())
   async function run(index){
     if(project.shots.some(unresolved))fail('请先处理待核对的任务或补齐短片。')
+    delete project.error
+    await save()
     const work=index===undefined?project.shots.filter(todo):[project.shots[index]]
     const reason=issue(work)
     if(reason)fail(reason)
@@ -586,7 +632,10 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     }catch(e){
       const pending=project.shots.findIndex(unresolved)
       const reason=pending>=0?'第 '+(pending+1)+' 段需核对，请勿重复提交。':''
-      throw Error((stop?'':'已停止后续步骤。')+reason+e.message)
+      const message=(stop?'':'已停止后续步骤。')+reason+e.message
+      project.error=reply(message)
+      try{await save()}catch{throw Error(message+' 最新状态未能保存，请核对任务后再继续。')}
+      throw Error(message)
     }finally{
       running(false)
       draw()
@@ -604,5 +653,8 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       await refresh()
     },'link')
   }
-  return {setup,list,syncReceipt}
+  return {setup,list,syncReceipt,saveDraft,flush:()=>writing,open:async item=>{
+    if(item.type==='long')return open(item)
+    setup(item.goal,item,item.ref,item.refTask,item.destinations.video,item)
+  }}
 }

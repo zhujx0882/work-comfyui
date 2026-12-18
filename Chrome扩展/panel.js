@@ -1,3 +1,5 @@
+import {conversation,conversations,remember,reply,sensitive} from './conversations.js'
+import {workflowMenu} from './workspace.js'
 import {displayName,pageInfo,matches,fullPicker,pageGroups,pageToggle} from './picker.js'
 import {connection,saveConnection,clearConnection} from './connection.js'
 import {probe,dispatch,execute,reread,checkPage,handoffKey,pendingNotice,withHandoff,readTaskList,expectedGraph,decode} from './bridge.js'
@@ -1355,6 +1357,18 @@ function preview(list){
   notice(count?'请核对每页的新旧值。':'没有待应用的修改，请查看说明。')
 }
 async function generate(drive=false,runImage=false){
+  const goal=$('instruction').value.trim()
+  if(!goal||sensitive(goal))return generatePlan(drive,runImage)
+  const item=conversation(goal,ai?'ai':'local',{pro:true,attachment:!!attachments.length})
+  await remember(item)
+  try{await generatePlan(drive,runImage,item)}
+  catch(e){
+    item.error=reply(e.message)
+    await remember(item)
+    throw e
+  }
+}
+async function generatePlan(drive,runImage,item){
   let single=null
   cancel()
   const instruction=$('instruction').value
@@ -1415,6 +1429,10 @@ async function generate(drive=false,runImage=false){
       if(plan.op && plan.changes?.length)throw Error('请将结构和参数操作分开发送。')
       list.push(plan.op?await structurePlan(t,plan.op):build(t,plan))
     }catch(e){list.push({t,summary:'未生成方案 · '+e.message,changes:[]})}
+  }
+  if(item){
+    item.answer=reply(list.map((p,i)=>'画布 '+(i+1)+' · '+p.summary).join('\n'))
+    await remember(item)
   }
   if(!drive)return preview(list)
   if(list.some(p=>p.op||!p.changes.length||p.changes.some(c=>!allowed.has(p.t.snap.nodes.find(n=>n.id===c.id)?.fields.find(f=>f.name===c.name))))){
@@ -1662,6 +1680,19 @@ $('ai').onclick=()=>mode(true)
 $('local').onclick=()=>mode(false)
 $('cancel').onclick=cancel
 $('apply').onclick=job(()=>commit(plans.filter(p=>p.changes.length)))
+const resumeChat=conversations({pro:true,run:job,before:()=>{
+  if(targets.some(t=>t.dirty))throw Error('请先下载已修改的文件副本。')
+},restore:item=>{
+  if((plans.length||attachments.length||$('instruction').value.trim()&&$('instruction').value.trim()!==item.goal)&&
+    !confirm('用历史指令替换当前输入？将清除附件和修改预览。'))return
+  setFiles([])
+  $('instruction').value=item.goal
+  mode(item.brain==='ai')
+  $('instruction').focus()
+  notice(item.attachment?'已恢复指令，请重新添加附件并核对画布。':'已恢复指令，请核对当前画布后再发送。')
+}})
 mode(true)
-job(refresh)()
+job(async()=>{await refresh();await resumeChat()})()
 if(location.hash==='#settings')settings()
+
+workflowMenu()

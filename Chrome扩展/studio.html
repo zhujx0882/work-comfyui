@@ -5,11 +5,12 @@
 <title>工作流智驾 · 创作</title>
 <link rel="stylesheet" href="studio.css">
 <link rel="stylesheet" href="picker.css">
-<header><img src="icon48.png" width="32" height="32" alt=""><strong>工作流智驾</strong><a href="manual.html?full=1" target="_blank" rel="noopener">手册</a><a href="panel.html">专业模式</a></header>
+<link rel="stylesheet" href="conversations.css">
+<header><img src="icon48.png" width="32" height="32" alt=""><strong>工作流智驾</strong><button id="recent" aria-haspopup="dialog" aria-label="历史对话">历史</button><a href="manual.html?full=1" target="_blank" rel="noopener">手册</a><a href="panel.html">专业模式</a></header>
 <main>
 <div id="alert" hidden class="card attention" role="status"></div>
 <section id="home">
-<div class="row greeting"><h1>今天想做什么？</h1><button id="scan" class="link">刷新</button></div>
+<div class="row greeting"><h1>今天想做什么？</h1><button id="myFlows" aria-haspopup="dialog">我的工作流</button><button id="scan" class="link">刷新</button></div>
 <div id="connect" class="muted" role="status">正在查看打开的工作流…</div>
 <div id="shortcuts"></div>
 <div class="card" id="guide">
@@ -19,7 +20,7 @@
 <button class="example">做 2 个分镜，每镜 5 秒，先出图再生成视频。文案：红舟穿过晨雾。霞光染红湖面。</button>
 </div>
 <section id="plan" hidden class="card">
-<div class="row"><h2>创作计划</h2><button class="link" id="reset">重新开始</button></div>
+<div class="row"><h2>创作计划</h2><button data-workspace aria-haspopup="dialog">我的工作流</button><button class="link" id="reset">重新开始</button></div>
 <div id="sequence" hidden></div><div id="steps"></div>
 <div id="parameters">
 <label id="imagePrompt">画面描述<textarea id="scene" rows="3" maxlength="3000"></textarea></label>
@@ -67,7 +68,7 @@
 <progress id="longProgress" aria-label="已完成的分段"></progress>
 <div class="row"><button id="longRedraft" class="link">重新规划</button><button id="longSave">保存到本机</button></div>
 <div id="longRoutes"></div>
-<div class="row"><button id="longScan" class="link">刷新画布</button><button id="longProbe" class="link" hidden>试写提示词并还原</button></div>
+<div class="row"><button data-workspace aria-haspopup="dialog">我的工作流</button><button id="longScan" class="link">刷新画布</button><button id="longProbe" class="link" hidden>试写提示词并还原</button></div>
 <details><summary>积分估算与配音</summary>
 <div class="grid"><label>每张图积分<input id="longPicPrice" type="number" min="0" step="any" placeholder="填账单单价"></label>
 <label>每秒视频积分<input id="longSecPrice" type="number" min="0" step="any" placeholder="填估算单价"></label></div>

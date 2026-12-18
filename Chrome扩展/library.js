@@ -11,14 +11,15 @@ function db(){
 async function op(method,arg){
   const database=await db()
   return new Promise((ok,bad)=>{
-    const tx=database.transaction('items',method==='getAll'?'readonly':'readwrite')
+    const tx=database.transaction('items',method.startsWith('get')?'readonly':'readwrite')
     const request=tx.objectStore('items')[method](arg)
     tx.oncomplete=()=>ok(request.result)
     tx.onabort=()=>bad(Error('本机存储失败，请检查剩余空间。'))
   })
 }
 export const saveItem=entry=>op('put',entry)
-export const allItems=async()=> (await op('getAll',undefined)).sort((a,b)=>b.time-a.time)
+export const getItem=id=>op('get',id)
+export const allItems=async(includeChats=false)=> (await op('getAll',undefined)).filter(x=>includeChats||x.type!=='chat').sort((a,b)=>b.time-a.time)
 export const removeItem=id=>op('delete',id)
 export function projectData(raw){
   if(raw?.version!==1||!Array.isArray(raw.shots)||raw.shots.length>24||!raw.form||
@@ -38,22 +39,26 @@ export function download(file,name){
 }
 
 // Reject stale sidebars atomically, including after a project has been removed.
-export async function saveLong(item){
+async function updateRevision(item,remove){
   const dbHandle=await db()
   const rev=item.rev||0
   await new Promise((resolve,reject)=>{
     const tx=dbHandle.transaction('items','readwrite'),items=tx.objectStore('items')
     const current=items.get(item.id)
     current.onsuccess=()=>{
-      if((current.result?.rev||0)!==rev){
+      if((current.result?.rev||0)!==rev||remove&&current.result?.type!=='chat'){
         reject(Error('该项目已被删除或在其他侧栏更新，请从我的作品重新打开。'))
         tx.abort()
         return
       }
-      items.put({...item,rev:rev+1})
+      if(remove)items.delete(item.id)
+      else items.put({...item,rev:rev+1})
     }
     tx.oncomplete=resolve
     tx.onabort=()=>reject(Error('本机保存失败，请检查剩余空间。'))
   })
-  item.rev=rev+1
+  if(!remove)item.rev=rev+1
 }
+export const saveRevision=item=>updateRevision(item,false)
+export const removeChat=item=>updateRevision(item,true)
+export const saveLong=saveRevision

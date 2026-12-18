@@ -1,3 +1,5 @@
+import {conversation,conversations,remember,reply,sensitive} from './conversations.js'
+import {workflowMenu} from './workspace.js'
 import {displayName,fullPicker,pageInfo} from './picker.js'
 import {connection} from './connection.js'
 import {titles,presets,prepare,draft,storySpec,storyShots,bestRoute,routeIndex,defaultsFor,secret,shotList,validateCreative} from './director.js'
@@ -59,6 +61,7 @@ const main=document.querySelector('main')
 const fmt=time=>new Date(time).toLocaleString()
 let live=[],kind='',selected='',reference=null,frames=[],shots=[],stages=[],last={},paused=false,stop=false
 let sequence=null,sequenceStarted=false
+let chat,writing=Promise.resolve()
 let activeProject='',editorController,clips=[],voice,referenceTarget
 const urls=new Map()
 const imageTasks=new WeakMap()
@@ -83,6 +86,7 @@ function edit(){
   page('home');$('idea').focus()
 }
 function reset(){
+  chat=null
   if(kind)last=form()
   sequence=null
   $('queue').hidden=true;shots=[];drawShots()
@@ -207,20 +211,22 @@ async function aiDraft(text,images=[],task='plan'){
   return validateCreative(await ask(key,model,JSON.stringify({task,text}),images,true))
 }
 const long=longEditor({act,el,button,page,say,askUser,aiDraft,home:()=>page('home'),displayReceipt:displayPending})
-function openLong(text,values){
+async function openLong(text,values){
+  chat=null
   long.setup(text,values,reference,imageTasks.get(reference),referenceTarget)
+  await long.saveDraft()
 }
 $('newLong').onclick=act(()=>{
   const text=$('idea').value.trim()
-  openLong(text,draft(text,'video'))
+  return openLong(text,draft(text,'video'))
 })
 $('asLong').onclick=act(()=>{
   const data=form()
-  openLong([kind==='both'?data.scene:'',data.motion,data.continuity].filter(Boolean).join('。'),data)
+  return openLong([kind==='both'?data.scene:'',data.motion,data.continuity].filter(Boolean).join('。'),data)
 })
 async function createPlan(){
   const idea=$('idea').value.trim()
-  if(secret(idea))fail('请先移除密钥或令牌。')
+  if(sensitive(idea))fail('请先移除密钥或令牌。')
   const spec=storySpec(idea)
   const mode=selected||(!frames.length&&spec.explicit&&!/模仿|复刻|拆解视频|视频.*提取分镜/.test(spec.request)?'story':'')
   const d=draft(spec.copy?spec.request:idea,mode,last,reference?'image':frames.length?'video':'')
@@ -230,6 +236,19 @@ async function createPlan(){
   const shortBoard=spec.count&&spec.count<=24&&spec.explicit&&total<=120&&!reference
   if(total>10&&!shortBoard&&!frames.length&&d.kind!=='imitate'&&(reference||spec.output==='both'||['video','both'].includes(d.kind)))
     return openLong(idea,{...d,seconds:total})
+  chat=null
+  activeProject=''
+  if(idea||reference||frames.length){
+    chat=conversation(idea,$('brain').value,{selected,ref:reference,refTask:imageTasks.get(reference),attachment:!!frames.length})
+    await remember(chat)
+  }
+  try{await planRequest(idea,d,spec)}
+  catch(e){
+    if(chat)await checkpoint({error:reply(e.message),state:'规划中断'})
+    throw e
+  }
+}
+async function planRequest(idea,d,spec){
   if(!d.kind)fail('请选择文生图、图生视频或一键成片，或说明想要图片还是视频。')
   if(d.kind==='imitate'&&!frames.length)fail('请先添加要分析的本机视频。')
   if(d.kind==='story'||d.kind==='imitate'||d.seconds>10){
@@ -289,6 +308,7 @@ async function present(d,batch=null){
   $('queue').hidden=true
   fill({scene:'',motion:'',quality:'',ratio:'',style:'自然',seconds:'',count:1,negative:'',variants:'',continuity:'',...d})
   page('home')
+  await checkpoint({state:'待预览',error:''})
   await routes(true)
   say('可修改计划。确认前不会写入画布或提交任务。')
 }
@@ -455,6 +475,7 @@ function videoDestination(record){
   if(record.kind==='image'&&record.to&&record.to!==record.from)return {key:record.to}
 }
 async function resumeImage(file,record){
+  chat=null
   setImage(file,'已恢复的原图',videoDestination(record))
   kind=selected='video'
   activeProject=record.project||''
@@ -474,6 +495,7 @@ function imageCard(container,item){
   img.alt='已核实原图';img.src=urlOf(item.file)
   el('small',card,shotLabel(item)+fmt(item.time))
   button(card,'用这张做视频',async()=>{
+    chat=null
     const current=form()
     last=item.form||current
     kind=selected='video'
@@ -492,7 +514,30 @@ function imageCard(container,item){
     if(await askUser('从本机作品库移除？','请先下载需要保留的原图。不会影响云端文件。','移除')){await removeItem(item.id);await library()}
   })
 }
+function checkpoint(extra={}){
+  if(!chat)return
+  const current=chat
+  if(!$('home').hidden&&!$('plan').hidden||!$('board').hidden){
+    Object.assign(current,{kind,form:form(),shots:structuredClone(shots),batch:!!sequence,
+      ref:reference,refTask:imageTasks.get(reference),project:activeProject||current.id})
+  }
+  Object.assign(current,extra)
+  const next=writing.then(()=>remember(current))
+  writing=next.catch(()=>{})
+  return next
+}
+for(const id of ['plan','shots'])$(id).addEventListener('change',()=>{
+  checkpoint()?.catch(e=>say(e.message,true))
+})
 async function runPlan(){
+  await checkpoint()
+  try{await executePlan()}
+  catch(e){
+    await checkpoint({error:reply(e.message),state:'需核对'})
+    throw e
+  }
+}
+async function executePlan(){
   const base=form(),n=sequence?.length||+base.count,manual=$('strategy').value==='manual'
   if(!sequence&&kind!=='image'&&+base.seconds>10)
     return openLong([kind==='both'?base.scene:'',base.motion,base.continuity].filter(Boolean).join('。'),base)
@@ -508,7 +553,7 @@ async function runPlan(){
   if(!chosen.length)fail('工作流未就绪，请刷新。')
   if(kind==='both'&&new URL(chosen[0].t.url).origin!==new URL(chosen[1].t.url).origin)fail('请使用同一站点的两个编辑器。')
   if(kind==='both'&&chosen[0].key===chosen[1].key)fail('两步需要不同的工作流。')
-  const meta={from:handoffKey(chosen[0].t),to:handoffKey(chosen.at(-1).t),project:activeProject||crypto.randomUUID()}
+  const meta={from:handoffKey(chosen[0].t),to:handoffKey(chosen.at(-1).t),project:activeProject||chat?.id||crypto.randomUUID()}
   const work=kind==='both'&&!automatic&&!manual?[chosen[0]]:chosen
   // Each preview uses the previous variant's values, including a return to the original text.
   const simulated=structuredClone(work)
@@ -524,6 +569,7 @@ async function runPlan(){
   const extra=transfer?'\n允许把 PNG 原图上传到指定视频页并替换参考图。':kind==='video'&&!manual?'\n沿用视频画布中的参考图，请先核对缩略图。':''
   await noPending()
   if(!await askUser(manual?'核对参数':'确认最多 '+count+' 次生成',preview+extra,manual?'写入参数':'确认生成'))return
+  await checkpoint({state:'已确认，请核对任务',error:''})
   if(sequence){sequenceStarted=true;budget()}
   stop=paused=false
   $('queue').hidden=false;$('pause').hidden=$('stop').hidden=manual
@@ -572,6 +618,7 @@ async function runPlan(){
     if(sequence)status('已完成 '+n+' 镜，生成 '+n+' 张图'+(automatic?'、'+n+' 段视频':'')+'。')
     last=inputs.at(-1)
     if(!manual&&kind==='both'&&!automatic)status('请选择一张原图继续。尚未提交视频。')
+    await checkpoint({state:reply($('stage').textContent)})
   }catch(e){
     status('已停止后续步骤。'+e.message)
     await displayPending()
@@ -775,7 +822,7 @@ async function library(){
     if(item.type==='long'){long.list(card,item,library);continue}
     el('h3',card,item.title);el('p',card,fmt(item.time)+' · '+item.shots.length+' 镜')
     button(card,'打开',async()=>{
-      clearFile();activeProject=item.id;shots=structuredClone(item.shots);kind=selected=item.kind
+      chat=null;clearFile();activeProject=item.id;shots=structuredClone(item.shots);kind=selected=item.kind
       $('idea').value=item.goal;fill(item.form)
       if(['story','imitate'].includes(kind)||shots.length){drawShots();page('board')}
       else await present(item.form)
@@ -889,6 +936,7 @@ async function board(d={},spec=storySpec('')){
   }
   fill({continuity:'',variants:'',...d,count:1})
   drawShots();page('board')
+  await checkpoint({state:'分镜可编辑'})
   if(auto)return planShots(auto)
   say(frames.length?'取样帧仅用于参考。核对运镜和脚本后逐镜制作。':'分镜可逐镜修改，保存项目后可再次打开。')
 }
@@ -947,6 +995,42 @@ $('start').onclick=act(runPlan)
 chrome.storage.onChanged.addListener((changes,area)=>{
   if(!busy&&((area==='local'&&changes.studioPending)||(area==='session'&&changes.studioEvidence)))displayPending().catch(e=>say(e.message,true))
 })
+async function restoreChat(item){
+  reset()
+  last={}
+  $('brain').value=item.brain==='local'?'local':'ai'
+  $('idea').value=item.idea||item.goal||''
+  if(item.type==='long'||item.setup){
+    await displayPending()
+    return long.open(item)
+  }
+  selected=item.selected||''
+  if(item.ref)setImage(item.ref,'历史参考图 · 仅在确认后上传',undefined,item.refTask)
+  highlight()
+  if(!item.form){
+    say(item.attachment?'已恢复文字，请重新添加视频。':'已恢复需求，可修改后再次选画布。')
+    return
+  }
+  chat=item.type==='chat'?item:null
+  activeProject=item.project||item.id
+  kind=item.kind
+  shots=structuredClone(item.shots||[])
+  fill(item.form)
+  if(shots.length||['story','imitate'].includes(kind)){
+    drawShots();page('board')
+    say('脚本已恢复，请核对已完成的镜头，按需逐镜制作。')
+  }else{
+    // Restore only an editable plan. Never carry auto-run or old tab handles.
+    const original=chat
+    chat=null
+    try{await present(item.form)}finally{chat=original}
+    say('已恢复计划，请核对画布和任务记录，再预览。')
+  }
+  await displayPending()
+}
+const resumeChat=conversations({run:act,restore:restoreChat,before:async()=>{
+  await Promise.all([long.flush(),writing])
+}})
 async function initialize(){
   const raw=sessionStorage.getItem('autoCanvas')
   sessionStorage.removeItem('autoCanvas')
@@ -978,5 +1062,8 @@ async function initialize(){
   }
   await refresh()
   await displayPending()
+  await act(resumeChat)()
 }
 initialize().catch(e=>say(e.message,true))
+
+workflowMenu()

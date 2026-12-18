@@ -1,0 +1,27 @@
+header #recent{margin:0;flex:none;color:var(--green);border:1px solid #cde1d7;background:#f0f7f3;padding:5px 8px;border-radius:8px;font-size:13px}
+header:has(#recent){flex-wrap:wrap}
+#conversations[open]{display:flex;flex-direction:column;width:min(94vw,460px);height:min(86dvh,710px);padding:14px;margin:auto;overflow:hidden;background:#f7faf8;color:#183832}
+#conversations .chatTop{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#conversations button{width:auto;font-size:13px;padding:6px 12px;margin:0}
+#conversations button.primary{background:#086957;color:white}
+#conversations input{width:100%;padding:10px;margin:12px 0 0;font-size:14px}
+#conversations .chatList{overflow:auto;overscroll-behavior:contain;min-height:0}
+#conversations article{background:white;border:1px solid #dbe5e0;border-radius:12px;padding:12px;margin:0 0 9px;overflow-wrap:anywhere}
+#conversations strong,#conversations small{display:block;letter-spacing:0}
+#conversations strong{font-size:13px;color:#086957}
+#conversations small,#conversations p{font-size:12px;color:#57736c}
+#conversations p{margin:7px 0;white-space:pre-wrap}
+#conversations details{margin:9px 0 12px}
+#conversations summary{cursor:pointer;white-space:pre-wrap;font-size:14px;line-height:1.55}
+#conversations strong{white-space:normal}
+#myFlows{color:var(--green);font-size:13px;padding:6px 8px;white-space:nowrap}
+.greeting h1{font-size:17px}
+.source .line:has(#myFlows){flex-wrap:wrap;gap:5px}
+#flowBrowser[open]{display:flex;flex-direction:column;gap:10px;width:min(94vw,460px);max-height:88dvh;padding:14px;margin:auto;overflow:hidden;background:#f7faf8}
+#flowBrowser>div:first-child{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#flowBrowser h2{flex:1;font-size:16px}
+#flowBrowser p{margin:0}
+#flowBrowser button{width:auto;font-size:13px;padding:6px 9px;margin:0}
+#flowBrowser .flowList{overflow:auto;overscroll-behavior:contain;min-height:0}
+#flowBrowser .flowList button{display:block;width:100%;text-align:left;margin-bottom:7px;overflow-wrap:anywhere;white-space:normal;padding:10px 12px;color:#086957}
+#flowBrowser small{display:block;font-size:11px;letter-spacing:0;color:#57736c;font-weight:400}

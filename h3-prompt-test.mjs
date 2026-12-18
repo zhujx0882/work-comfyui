@@ -35,6 +35,7 @@ try{
  const preview=async()=>{
   assert.equal(await p.isEnabled('#start'),true,await p.innerText('#steps'))
   await p.click('#start')
+ await p.waitForSelector('#review[open]')
   assert.match(await p.innerText('#details'),/镜头平移/)
   assert.match(await p.innerText('#details'),/16:9/)
  }
