@@ -791,6 +791,8 @@ async function displayPending(){
   const task=record.task||evidence?.status?.id
   el('h2',box,'待核对任务 · '+shotLabel(record)+titles[record.kind]+' · '+(task||'回执待核对'))
   el('p',box,fmt(record.time)+' · '+(evidence?.status?.complete?'平台已完成':record.phase)+'。先核对网页和费用，避免重复提交。')
+  if(record.cardId&&!task)el('p',box,'任务列表曾显示 '+record.cardId+'，尚未核实执行回执。请勿重复提交。')
+  if(record.replaces)el('p',box,'本段已自动补发一次，不再补发。')
   if(record.shot&&!task){
     const detail=record.eventCount?'原页有 '+record.eventCount+' 条执行事件，需按任务号核对。':
       '还没有可确认的任务号。请在账单中核对上方提交时间和工作流，旧任务不能用于本次续接。'

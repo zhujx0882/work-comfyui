@@ -87,7 +87,8 @@ try{
      const i=++window.calls,prompt_id='920000000000000000'+i
      const stamp=new Date(Date.now()+8*3600000).toISOString().slice(0,19).replace('T',' ')
      const card=(id,n)=>'<div class="history-item"><p class="history-name__title">Video</p><p class="history-create-time">'+stamp+'</p><div class="history-id">taskid: '+id+'</div>运行时长: 02:38 下载<div class="rh-video-cover"><img width="20" height="15" src="'+cdn+'/fixture/output/'+n+'.mp4'+thumb+'"></div></div>'
-     document.querySelector('.history-list').innerHTML=card('9300000000000000099',99)+card(prompt_id,i)+(i===3?card(prompt_id,88):'')
+     document.querySelector('.history-list').innerHTML=card('9300000000000000099',99)+(i===6?'生成中':card(prompt_id,i))+(i===3?card(prompt_id,88):'')
+     window.editor.app.graph._nodes.find(n=>n.id===6).pos=[10+i,10+i]
      api.dispatchEvent(new CustomEvent('executed',{detail:{node:'8',prompt_id,output:{videos:[{filename:i+'.mp4',type:'output'}]}}}))
      api.dispatchEvent(new CustomEvent('execution_success',{detail:{prompt_id}}))
      // An accepted queue request with no ID requires both the unique
@@ -100,8 +101,17 @@ try{
    await p.evaluate(()=>new MutationObserver(()=>console.log(document.querySelector('#message').innerText)).observe(document.querySelector('#message'),{subtree:true,childList:true}))
    console.log({size:bytes.length,type:bytes.slice(4,8).toString(),errors})
  }
+ // The active page still shows the timer for clip #6, while another
+ // editor of the same workflow already displays the correct history card.
+ const peer=await c.newPage()
+ await peer.goto(b.url())
+ await peer.evaluate(({cdn,thumb})=>{
+   document.body.innerHTML='<div class="history-item"><div class="history-id">taskid: 9200000000000000006</div>运行时长: 02:38 下载<div class="rh-video-cover"><img width="20" height="15" src="'+cdn+'/fixture/output/6.mp4'+thumb+'"></div></div>'
+ },{cdn,thumb})
+ await p.bringToFront()
  await p.click('#longStart');await p.click('#approve')
  await idle()
+ await peer.close()
  assert.match(await p.innerText('#longInfo'),/完成 6 \/ 6/,await p.innerText('#message')+' '+JSON.stringify({reads,views,errors}))
  assert.deepEqual(reads.map(x=>x.split('/').at(-1)),['1.mp4','2.mp4','2.mp4','4.mp4','5.mp4','6.mp4'])
  assert.deepEqual(views,['2.mp4','3.mp4','4.mp4'])
@@ -110,6 +120,7 @@ try{
  assert.equal(names[0],names[1])
  assert.equal(names[2],names[3])
  assert.ok(names[3]&&names[0]!==names[3])
+ console.log('PASS • stale original timer uses exact same-workflow sibling card and matching original event')
  console.log('PASS • thrown upload failure and fresh UI network notice retry only the same PNG before queueing')
  assert.equal(await a.evaluate(()=>window.calls),0)
  assert.deepEqual(errors,[])

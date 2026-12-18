@@ -553,7 +553,7 @@ export async function canvas(request = {}, offline = null) {
       let job=window[slot]
       // An editor can outlive an extension reload. Refresh obsolete listeners
       // only when starting a new, unlocked job. Never discard pending tickets.
-      const obsolete=request.task==='run'&&job&&job.version!==7&&!job.active&&!job.waiting&&!job.sending
+      const obsolete=request.task==='run'&&job&&job.version!==8&&!job.active&&!job.waiting&&!job.sending
       if(!job||obsolete||job.graph!==graph||job.api!==api||job.flow!==flow){
         if(request.task!=='status'&&request.task!=='run')throw Error('执行环境已变更。')
         job?.clear?.()
@@ -563,16 +563,16 @@ export async function canvas(request = {}, offline = null) {
         const validId=v=>typeof v==='string'&&/^[\w.:_-]{1,180}$/.test(v)?v:''
         const candidates=new Map()
         const empty=()=>({id:'',phase:'尚未提交任务',time:0,active:false,waiting:false,stopping:false,
-          sending:false,confirmed:false,ticket:'',terminal:false,failure:null,picture:undefined})
-        job={version:7,api,graph,flow,...empty(),
+          sending:false,confirmed:false,ambiguous:false,ticket:'',terminal:false,failure:null,picture:undefined})
+        job={version:8,api,graph,flow,...empty(),
           status(){
             const {phase,time,active,id,stopping,confirmed,ticket,sending,waiting,failure}=this
-            return {ok:true,phase,time,active,id,stopping,confirmed,ticket,sending,waiting:waiting||sending,failure,
+            return {ok:true,phase,time,active,id,stopping,confirmed,ticket,sending,waiting:waiting||sending,failure,ambiguous:this.ambiguous,
               candidates:waiting&&!sending&&!id?[...candidates.values()].map(({id,phase})=>({id,phase})):[]}
           },
           begin(){
             candidates.clear()
-            Object.assign(this,empty(),{ticket:crypto.randomUUID(),sending:true,waiting:true,time:Date.now(),phase:'已请求运行，等待页面回执'})
+            Object.assign(this,empty(),{ticket:crypto.randomUUID(),sending:true,waiting:true,time:Date.now(),phase:'已调用编辑器排队，等待页面回执，平台受理待确认'})
           },
           bind(id){
             if(!validId(id))throw Error('缺少有效任务编号。')
@@ -596,12 +596,17 @@ export async function canvas(request = {}, offline = null) {
             const ids=new Set([result,result?.data].flatMap(r=>[validId(r?.prompt_id),validId(r?.promptId),
               ...[r?.taskId,r?.task_id].map(v=>typeof v==='string'&&/^\d{15,24}$/.test(v)?v:'')]).filter(Boolean))
             const id=ids.size===1?[...ids][0]:''
+            // Conflicting or rounded IDs can still represent a paid job.
+            // Keep them out of the automatic retry path, even on an error.
+            this.ambiguous=[result,result?.data].some(r=>
+              typeof r==='number'||typeof r==='string'&&r.length>0||
+              [r?.prompt_id,r?.promptId,r?.task_id,r?.taskId].some(v=>v!=null&&v!==''))
             // Some frontends return false even after POST /prompt was accepted.
             // Preserve any early events and prevent an unconfirmed resubmission.
             if(ids.size>1)this.phase='排队返回的编号不一致，请对照平台账单。'
             else if(id&&!result?.error)this.bind(id)
-            else if(result===false||result?.error)this.phase='提交结果待核对，请先查网页任务列表，勿重复提交。'
-            else this.phase='页面未返回任务编号，请对照网页任务列表核对回执。'
+            else if(result===false||result?.error)this.phase='编辑器返回'+(result===false?' false':'错误')+'，提交结果待核对，请先查网页任务列表，勿重复提交。'
+            else this.phase=(result===true?'编辑器返回 true':result==null?'编辑器返回空值':'排队返回格式未识别')+'，页面未返回任务编号，请对照网页任务列表核对回执。'
           },
           match(id,ticket){
             if(!this.waiting||this.sending||this.id||ticket!==this.ticket||!candidates.has(id))throw Error('目标回执已变化，请刷新状态。')

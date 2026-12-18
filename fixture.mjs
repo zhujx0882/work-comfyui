@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {crc32} from 'node:zlib'
 const ext=resolve(process.env.EXTENSION_PATH||'Chrome扩展')
-export async function fixture({syncImage=false,writer=false}={}){
+export async function fixture({syncImage=false,writer=false,hosted=false}={}){
  const c=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:['--disable-extensions-except='+ext,'--load-extension='+ext,'--disable-background-networking']})
 try{
  const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker',{timeout:12000})
@@ -33,6 +33,7 @@ try{
  await c.route('**/*',async route=>{
   const url=new URL(route.request().url())
   if(url.protocol==='chrome-extension:')return route.continue()
+  if(hosted&&url.href==='https://www.runninghub.cn/workflow/1110000000000000001')return route.fulfill({contentType:'text/html',body:'<title>QA</title>'})
   if(url.origin==='https://fixture.runninghub.cn'){
    if(['/workflow/image','/workflow/video','/workflow/writer'].includes(url.pathname))return route.fulfill({contentType:'text/html',body:'<title>QA</title>'})
    if(url.pathname==='/view'&&url.searchParams.get('filename')==='test.png'&&url.searchParams.get('type')==='output'){
@@ -57,7 +58,7 @@ try{
  const a=await c.newPage(),b=await c.newPage(),p=await c.newPage()
  for(const tab of [a,b,p])tab.on('pageerror',e=>errors.push(e.message))
  await a.goto('https://fixture.runninghub.cn/workflow/image')
- await b.goto('https://fixture.runninghub.cn/workflow/video')
+ await b.goto(hosted?'https://www.runninghub.cn/workflow/1110000000000000001':'https://fixture.runninghub.cn/workflow/video')
  await a.evaluate(output=>{
   const api=new EventTarget()
   api.apiURL=v=>v

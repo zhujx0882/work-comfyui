@@ -1,9 +1,10 @@
+import {verifyBill} from './billing.js'
 import {pageInfo} from './picker.js'
 import {probe,dispatch,execute,reread,handoffKey,expectedGraph,withHandoff,readTaskList} from './bridge.js'
 import {videoFile} from './clip.js'
 import {validate} from './plan.js'
 import {checkOriginal,videoPlan,transferOriginal,waitForTask} from './chain.js'
-import {pending,watch,ledgerKey,archive,baseline,recentCard} from './recovery.js'
+import {pending,watch,ledgerKey,archive,baseline,recentCard,unchangedQueue,returnToPreview} from './recovery.js'
 import {pngDigest,parseMedia} from './media.js'
 export const fail=message=>{throw Error(message)}
 export const field=(n,name)=>n?.fields.find(f=>f.name===name)
@@ -26,10 +27,48 @@ export async function scan(){
   }
   return {live:live.sort((a,b)=>Number(b.active)-Number(a.active)||a.tabId-b.tabId),unread}
 }
+// Compare only after a confirmed previous shot. Never write the new
+// snapshot back to the editor. Non-batch edits still require an exact match.
+export function checkNextShot(ref,snap){
+  if(ref.token!==snap.token||ref.nodes.length!==snap.nodes.length)
+    fail('画布已变动，工作流或节点已更换，请重新匹配。')
+  const byId=new Map(snap.nodes.map(n=>[n.id,n]))
+  const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+  const changes=[]
+  for(const old of ref.nodes){
+    const now=byId.get(old.id)
+    if(!now||now.type!==old.type||!equal(now.inputs,old.inputs))
+      fail('画布已变动，#'+old.id+' 节点类型或连线变化，请重新核对。')
+    const mode=n=>n.meta.find(f=>f.name==='@模式')?.value
+    if(mode(old)!==mode(now))changes.push('#'+old.id+' 模式')
+    const names=new Set([...old.fields,...now.fields].map(f=>f.name))
+    for(const name of names){
+      const a=field(old,name)?.value,b=field(now,name)?.value
+      if(equal(a,b))continue
+      if(name==='seed'&&old.type==='SelfLiftAvatarH3Sampler'&&[a,b].every(v=>Number.isSafeInteger(v)&&v>=0)&&
+         ['randomize','increment','decrement'].includes(field(old,'control_after_generate')?.value))continue
+      if(name==='media_state'&&old.type==='MiniMaxH3EasyMediaLoader'&&typeof a==='string'&&typeof b==='string'){
+        try{if(equal(JSON.parse(a),JSON.parse(b)))continue}catch{}
+      }
+      changes.push('#'+old.id+' '+name)
+    }
+  }
+  if(changes.length)fail('画布已变动，请核对 '+changes.slice(0,4).join('、')+'。未提交下一段。')
+}
+export async function syncNextShot(t,check){
+  check()
+  const snap=await reread(t)
+  checkNextShot(t.snap,snap)
+  check()
+  t.snap=snap
+}
 export async function fresh(t,uploaded){
   const snap=await reread(t),ref=structuredClone(t.snap)
   if(uploaded)field(ref.nodes.find(n=>n.id===uploaded.id),'image').value=uploaded.name
-  if(snap.token!==ref.token||expectedGraph({snap})!==expectedGraph({snap:ref}))fail('画布已变动，请重新匹配，确认参数后再操作。')
+  if(snap.token!==ref.token||expectedGraph({snap})!==expectedGraph({snap:ref})){
+    checkNextShot(ref,snap)
+    fail('画布已变动，请重新匹配，确认参数后再操作。')
+  }
   return snap
 }
 export async function checkFree(t){
@@ -101,8 +140,8 @@ const review=(t,args)=>dispatch(t,{task:'review',expected:expectedGraph(t),...ar
 async function checkSubmissionPage(t){
   if(navigator.onLine===false)fail('当前设备已离线，未提交生成。')
   const page=await readTaskList(t)
-  if(['network','reload','watermark'].includes(page?.hint))
-    fail(page.hint==='watermark'?'请先在原页处理水印提示。尚未提交。':'原页显示网络响应失败。请先恢复连接，尚未提交。')
+  if(['network','reload','loading','watermark'].includes(page?.hint))
+    fail(page.hint==='loading'?'原页任务列表仍在加载，尚未提交。':page.hint==='watermark'?'请先在原页处理水印提示。尚未提交。':'原页显示网络响应失败。请先恢复连接，尚未提交。')
   return page
 }
 // A receipt can keep the canvas busy. Never enter its review/write lock to
@@ -178,6 +217,12 @@ export async function submit(item,meta,request,output,options){
   const record={id:crypto.randomUUID(),kind,tabId:t.tabId,from:meta.from,to:meta.to,project:meta.project,
     time:Date.now(),seen,proof:output,phase:'等待回执'}
   if(meta.shot)record.shot=meta.shot
+  if(options.replaces)record.replaces=options.replaces
+  const anchor=options.retryAnchor
+  const workflow=kind==='video'&&record.shot&&options.confirmReceipt&&!options.replaces&&
+    /^\d{15,24}$/.test(anchor)&&t.embedded&&page&&!page.hint&&
+    page.items.some(c=>c.id===anchor&&c.named&&!c.other&&c.stamp)&&!page.items.some(c=>c.live)&&
+    t.url.match(/^https:\/\/www\.runninghub\.cn\/workflow\/(\d{15,24})\/?(?:[?#]|$)/)?.[1]
   if(kind==='video')record.saveNode=request.videoSave
   if(kind==='video'&&meta.sourcePNG)record.sourcePNG=meta.sourcePNG
   const save=()=>chrome.storage.local.set({[ledgerKey]:record})
@@ -185,6 +230,8 @@ export async function submit(item,meta,request,output,options){
   let initial,entered=false
   try{
     if(options.beforeSubmit)await options.beforeSubmit(record)
+    check()
+    if(options.beforeRetry)await options.beforeRetry()
     check()
     entered=true
     initial=await dispatch(t,{task:'run',expected:expectedGraph(t),...request})
@@ -203,7 +250,17 @@ export async function submit(item,meta,request,output,options){
   else if(!initial.sending)record.phase=initial.phase
   await save()
   await watch(record,t,initial)
-  let lastRead=0,card=null
+  let lastRead=0,card=null,observed=false,grace=0
+  const retry=new Error()
+  const absence=async()=>{
+    check()
+    await unchangedQueue(t,record,anchor,page.doc)
+    await fresh(t)
+    const state=await dispatch(t,{task:'status'})
+    if((await pending())?.id!==record.id||state.ticket!==initial.ticket||state.sending||!state.waiting||
+      state.ambiguous||state.id||state.confirmed||state.active||state.candidates.length)fail('出现回执或跟踪变化，未自动补发。')
+    check()
+  }
   const poll=async()=>{
     let next=await dispatch(t,{task:'status'})
     if(options.confirmReceipt&&next.ticket===initial.ticket&&!next.confirmed&&!next.sending&&next.waiting&&
@@ -211,7 +268,14 @@ export async function submit(item,meta,request,output,options){
       lastRead=Date.now()
       const page=await readTaskList(t)
       const current=(page?.items||[]).filter(c=>recentCard(c,record))
+      if(page?.items.some(c=>!seen.includes(c.id)))observed=true
       card=current.length===1?current[0]:null
+      if(options.onVideo&&record.cardId&&current.some(c=>c.id!==record.cardId))
+        fail('同一工作流出现多个新任务编号，请核对对应片段。')
+      if(card&&record.cardId!==card.id){
+        record.cardId=card.id
+        await save()
+      }
     }
     if(card&&!next.confirmed&&!next.sending&&next.waiting&&next.ticket===initial.ticket){
       // An active card alone is never a receipt. Require an event on this
@@ -232,6 +296,29 @@ export async function submit(item,meta,request,output,options){
         next={...next,trackingCard:true,phase:card.phase+' · '+card.id+' · 等待原页回执，请勿重复提交'}
       }
     }
+    // RunningHub may briefly remove the live card before inserting history.
+    // Remember the first ID, but never promote a card to a confirmed receipt.
+    if(options.onVideo&&record.cardId&&next.ticket===initial.ticket&&next.waiting&&!next.confirmed&&!next.sending){
+      if(next.trackingCard)grace=0
+      else if(!next.candidates.length){
+        grace||=Date.now()
+        if(Date.now()-grace<180000)return {...next,trackingCard:true,
+          phase:'已见任务 '+record.cardId+' · '+(card?card.phase:'列表暂未返回')+' · 等待执行事件，不重复提交'}
+      }
+    }
+    if(workflow&&!observed&&!next.ambiguous&&next.ticket===initial.ticket&&!next.confirmed&&!next.sending&&next.waiting&&!next.candidates.length){
+      const left=Math.ceil((Math.max(record.time,initial.time||0)+180000-Date.now())/1000)
+      if(left>0)return {...next,trackingCard:true,phase:next.phase+' · 等待任务列表，'+left+' 秒后核对账单'}
+      status('正在核对同工作流任务列表和新打开的账单页，尚未补发。')
+      await absence()
+      if(!await verifyBill(workflow,anchor,record.time,check))fail('账单有新任务或无法确认最新记录，未自动补发。')
+      await absence()
+      await options.reserveRetry(record)
+      await absence()
+      await returnToPreview(record,[t])
+      if(options.beforeQueueStop)await options.beforeQueueStop(record)
+      throw retry
+    }
     if(next.ticket===initial.ticket&&next.confirmed&&next.id&&!record.task){
       record.task=next.id
       record.phase='已收到任务编号'
@@ -245,6 +332,12 @@ export async function submit(item,meta,request,output,options){
       status((kind==='image'?'① 图片':'视频')+' · '+s.phase+(s.confirmed?' · '+s.id:''))
     },check)
   }catch(e){
+    if(e===retry){
+      status('任务列表和账单均未见新记录，重新核对画布后补发一次。')
+      await preflight(item,false)
+      return submit(item,meta,request,output,{...options,replaces:record.id,retryAnchor:null,
+        beforeRetry:()=>unchangedQueue(t,record,anchor,page.doc)})
+    }
     if(!record.task&&(await pending())?.id===record.id){
       record.phase='受理待核对'
       const state=await dispatch(t,{task:'status'}).catch(()=>null)

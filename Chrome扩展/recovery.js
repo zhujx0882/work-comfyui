@@ -124,6 +124,8 @@ export async function archive(record,result){
   const {id,kind,time,task,from,to,cost,project}=record
   const entry={id,kind,time,task,from,to,cost,project,result}
   if(record.shot)entry.shot=record.shot
+  if(record.cardId)entry.cardId=record.cardId
+  if(record.replaces)entry.replaces=record.replaces
   if(record.tabId!=null)entry.tabId=record.tabId
   if(record.saveNode!=null)entry.saveNode=record.saveNode
   if(kind==='video'&&record.sourcePNG)entry.sourcePNG=record.sourcePNG
@@ -175,4 +177,16 @@ async function releaseUnnumbered(record,live,force){
     await dispatch(t,{task:'release',ticket:state.ticket,ifNoEvidence:true})
   }
   await archive(current,force?forcedResult:'已核对未受理')
+}
+
+// The queue may resolve without an ID. A blank or stale editor alone never
+// authorizes a second dispatch. Require a known prior clip on every read.
+export async function unchangedQueue(t,record,anchor,doc){
+  const peers=(await chrome.tabs.query({url:['https://*.runninghub.cn/workflow/*']}))
+    .filter(p=>p.url&&handoffKey(p)===record.to)
+  const pages=await Promise.all(peers.map(p=>p.discarded?null:readTaskList({tabId:p.id,url:p.url,embedded:true})))
+  const original=pages[peers.findIndex(p=>p.id===t.tabId)]
+  if(!doc||original?.doc!==doc||!original.items.some(c=>c.id===anchor&&c.named&&!c.other&&c.stamp)||
+    pages.some(p=>!p||p.hint||!p.items.length||p.items.some(c=>c.live||!record.seen.includes(c.id))))
+    throw Error('任务列表未读全、页面已变化或发现新任务，未自动补发。')
 }

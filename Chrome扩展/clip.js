@@ -1,6 +1,6 @@
 // Fetch only the one completed video belonging to this workflow and receipt.
 // Never click download, replay a queue request, or save media addresses.
-import {checkPage,dispatch} from './bridge.js'
+import {checkPage,dispatch,handoffKey} from './bridge.js'
 
 const origin='https://rh-images-tos.xiaoyaoyou.com'
 const limit=128*1024*1024
@@ -11,7 +11,8 @@ function taskVideo(page,id){
   const visible=e=>e.getClientRects().length>0
   const cards=[...document.querySelectorAll('.history-item')].filter(el=>visible(el)&&
     [...el.querySelectorAll('.history-id')].some(x=>visible(x)&&x.innerText.trim().match(/^task\s*id\s*[:：]\s*(\d{15,24})$/i)?.[1]===id))
-  if(cards.length!==1)return null
+  if(cards.length>1)return false
+  if(!cards.length)return null
   const card=cards[0],text=card.innerText
   if((text.match(/task\s*id\s*[:：]/ig)||[]).length!==1||!/运行时长/.test(text)||!text.includes('下载')||
      /任务失败|已取消|已中断|生成中|排队中/.test(text))return null
@@ -32,12 +33,34 @@ async function source(t,id){
   if(!/^\d{15,24}$/.test(id))return null
   await checkPage(t)
   const [result]=await chrome.scripting.executeScript({target:{tabId:t.tabId,frameIds:[0]},func:taskVideo,args:[t.url,id]})
+  if(result?.result===false)return {ambiguous:true}
   const url=mediaURL(result?.result)
   return url&&result.documentId?{url,doc:result.documentId}:null
 }
-async function fromCard(t,id,signal){
-  const card=await source(t,id)
-  if(!card)return null
+// An editor can display a stale live timer well after the platform
+// completes. Check the exact same hosted workflow, never a similar name.
+async function locate(t,id){
+  const own=await source(t,id)
+  if(own)return own.ambiguous?null:{t,card:own}
+  const key=handoffKey(t)
+  if(!key||!t.embedded)return null
+  const tabs=await chrome.tabs.query({url:['https://*.runninghub.cn/workflow/*','https://*.runninghub.ai/workflow/*']})
+  let found
+  for(const p of tabs){
+    if(!p.url||p.id===t.tabId||p.discarded||handoffKey(p)!==key)continue
+    const peer={tabId:p.id,url:p.url}
+    const card=await source(peer,id).catch(()=>null)
+    if(!card)continue
+    if(card.ambiguous||found&&found.card.url!==card.url)return null
+    found={t:peer,card}
+  }
+  return found
+}
+async function fromCard(original,id,signal,status){
+  const found=await locate(original,id)
+  if(!found)return null
+  const {t,card}=found
+  if(t.tabId!==original.tabId)status('原页结果滞后，正在从同工作流其他页取回任务 '+id)
   const controller=new AbortController()
   const abort=()=>controller.abort()
   signal?.throwIfAborted()
@@ -95,7 +118,7 @@ export async function videoFile(t,done,node,{signal,status=()=>{},check=()=>{},c
   for(let attempt=0;;attempt++){
     check()
     await sameJob(t,done)
-    const file=await fromCard(t,done.id,signal)
+    const file=await fromCard(t,done.id,signal,status)
     check()
     if(file){
       await sameJob(t,done)
