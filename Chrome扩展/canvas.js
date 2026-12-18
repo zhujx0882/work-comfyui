@@ -92,6 +92,33 @@ export async function canvas(request = {}, offline = null) {
     const h3Doc=n=>n.properties?.minimax_h3_prompt_reference_doc
     const plainDoc=(doc,value)=>doc?.version===1&&doc.text===value&&Array.isArray(doc.parts)&&
       doc.parts.length===1&&doc.parts[0]?.type==='text'&&doc.parts[0].text===value
+    // H3's visible contenteditable can own the draft used by serializeValue.
+    // Bind by widget element first. Legacy Comfy DOM widgets may live in a
+    // separate layer. Never choose between nodes by matching prompt text alone.
+    const overlaySelector='.h3-prompt-editor-wrap .h3-prompt-editor'
+    function overlayFor(n){
+      const owned=new Set()
+      for(const w of n.widgets||[]){
+        for(const root of [w?.element,w?.inputEl]){
+          if(root?.matches?.(overlaySelector))owned.add(root)
+          for(const child of root?.querySelectorAll?.(overlaySelector)||[])owned.add(child)
+        }
+      }
+      if(owned.size===1)return [...owned][0]
+      const all=document.querySelectorAll(overlaySelector)
+      if(!owned.size&&!all.length)return null
+      if(!owned.size&&all.length===1&&graph._nodes.filter(x=>x.type==='MiniMaxH3Easy').length===1&&h3Doc(n)!=null)
+        return all[0]
+      throw Error('存在多个 H3 提示词编辑器，无法确定对应节点。请单独打开目标工作流。')
+    }
+    function overlayText(el){
+      if(el.getAttribute('contenteditable')!=='true'||el.getAttribute('aria-readonly')==='true'||
+         el.getAttribute('aria-disabled')==='true'||el.getAttribute('aria-busy')==='true'||
+         el.closest('[inert]'))throw Error('H3 编辑框只读或正在更新，请稍后刷新画布。')
+      if([...el.childNodes].some(c=>c.nodeType!==3&&c.nodeName!=='BR'))
+        throw Error('H3 编辑框包含格式或素材引用，请先在页面核对。')
+      return [...el.childNodes].map(c=>c.nodeName==='BR'?'\n':c.data).join('')
+    }
     const nodes = graph._nodes.map(n => {
       const id=String(n.id), fields=[], inputs=[]
       const layout=offline?n.layout:n
@@ -129,7 +156,7 @@ export async function canvas(request = {}, offline = null) {
         inputs.push({name:text(i.name),from:String(l?.origin_id ?? '?'),slot:l?.origin_slot??l?.slot??null})
       }
       const h3=!offline&&n.type==='MiniMaxH3Easy'
-      let promptIssue=''
+      let promptIssue='',overlay=null
       if(h3){
         const prompts=(n.widgets||[]).filter(w=>w?.name==='prompt')
         const w=prompts[0]
@@ -139,6 +166,12 @@ export async function canvas(request = {}, offline = null) {
         else if(typeof w.value!=='string'||!valueOK(w.value))promptIssue='原始提示词不是可编辑的普通文本，或内容过长、含密钥。'
         else if(h3Doc(n)!=null&&!plainDoc(h3Doc(n),w.value))promptIssue='提示词包含素材引用或结构化内容与原文不一致，请在 H3 核对原始提示词。'
         else if(w.disabled||w.options?.readOnly||w.options?.serialize===false)promptIssue='原始提示词控件只读、已禁用或不参与提交。'
+        if(!promptIssue){
+          try{
+            overlay=overlayFor(n)
+            if(overlay&&overlayText(overlay)!==w.value)promptIssue='H3 编辑框和原始提示词不同，请先完成页面编辑并刷新画布。'
+          }catch(e){promptIssue=e.message}
+        }
       }
       for (const w of n.widgets || []) {
         const name=w?.name
@@ -165,7 +198,7 @@ export async function canvas(request = {}, offline = null) {
           field.drop=!offline&&typeof n.onDragDrop==='function'
         }
         fields.push(field)
-        refs.set(JSON.stringify([id,name]),{n,w,field,h3Text})
+        refs.set(JSON.stringify([id,name]),{n,w,field,h3Text,overlay:h3Text?overlay:null})
       }
       const ports=items=>(items||[]).map((slot,i)=>({i,name:text(slot.name),type:text(slot.type)}))
       return {id,...(promptIssue?{promptIssue}:{}),type:text(n.type || ''),title:text(layout?.title || n.title || n.type || id),fields,inputs,meta,
@@ -719,6 +752,8 @@ export async function canvas(request = {}, offline = null) {
             (f.min!=null && value<f.min) || (f.max!=null && value>f.max)))) throw Error(name+' 的值不符合节点要求。')
       return {...ref,old,value,hadDoc:ref.h3Text&&h3Doc(ref.n)!=null}
     })
+    if(request.testPrompt&&(!request.handoff||jobs.length!==1||!jobs[0].h3Text||!capabilities.prompt))
+      throw Error('试写只支持一个可核对的 H3 提示词。')
     const nativeInput=w=>{
       const el=w.inputEl||w.element
       if(/^(TEXTAREA|INPUT)$/.test(el?.tagName))return el
@@ -728,7 +763,11 @@ export async function canvas(request = {}, offline = null) {
     function promptMatches(j,value){
       if(!j.h3Text)return true
       const doc=h3Doc(j.n),el=nativeInput(j.w)
-      return (doc==null?!j.hadDoc:plainDoc(doc,value))&&(!el||el.value===value)
+      try{
+        const overlay=overlayFor(j.n)
+        return (doc==null?!j.hadDoc:plainDoc(doc,value))&&(!el||el.value===value)&&
+          (overlay?overlayText(overlay)===value:!j.overlay)
+      }catch{return false}
     }
     async function set(j,v) {
       const {n,w,h3Text}=j
@@ -737,20 +776,38 @@ export async function canvas(request = {}, offline = null) {
       if(doc!=null&&!plainDoc(doc,before)&&!plainDoc(doc,v))throw Error('H3 提示词已在页面中修改，请重新读取。')
       if(h3Text&&el&&(el.value!==before&&el.value!==v||el.disabled||el.readOnly||el.type==='password'))
         throw Error('H3 原始输入框不可写或内容已变化，请核对。')
+      if(h3Text){
+        const box=overlayFor(n)
+        if(j.overlay&&!box)throw Error('H3 编辑框已关闭，请重新读取。')
+        if(box){
+          const current=overlayText(box)
+          if(current!==j.old&&current!==j.value)throw Error('H3 编辑框内容已变化，请核对。')
+          if(current!==v){
+            const event={bubbles:true,composed:true,inputType:'insertReplacementText',data:v}
+            if(!box.dispatchEvent(new InputEvent('beforeinput',{...event,cancelable:true})))
+              throw Error('H3 编辑器拒绝修改，请在页面核对提示词。')
+            if(overlayFor(n)!==box||overlayText(box)!==current||fingerprint()!==token)
+              throw Error('H3 编辑框已更换，请重新读取。')
+            box.textContent=v
+            box.dispatchEvent(new InputEvent('input',event))
+          }
+          j.overlay=box
+        }
+      }
       // H3 can update the native value without firing input. Detect a real
       // notification during assignment, rather than inferring it from equality.
       let notified=false
       const notice=()=>{if(el.value===v)notified=true}
       if(h3Text)el?.addEventListener?.('input',notice,true)
       try{
-        w.value=v
+        if(!j.overlay||w.value!==v)w.value=v
         if (w._state && typeof w._state==='object' && 'value' in w._state) w._state.value=v
         if(typeof v==='string'&&/^(TEXTAREA|INPUT)$/.test(el?.tagName)&&(el.value!==v||h3Text&&!notified)){
           if(el.value!==v)el.value=v
           if(!notified)el.dispatchEvent(new Event('input',{bubbles:true}))
         }
       }finally{if(h3Text)el?.removeEventListener?.('input',notice,true)}
-      if(doc!=null){
+      if(doc!=null&&!j.overlay){
         const live=h3Doc(n)
         if(plainDoc(live,before)&&before!==v)live.text=live.parts[0].text=v
       }
@@ -762,6 +819,7 @@ export async function canvas(request = {}, offline = null) {
       }
     }
     const done=[]
+    const checked=Symbol('verified prompt test')
     graph.beforeChange?.()
     try {
       for (const j of jobs) {
@@ -786,7 +844,7 @@ export async function canvas(request = {}, offline = null) {
               stale.push('#'+j.n.id+' H3 结构化提示词')
           }
           if(request.handoff&&report?.compared!==jobs.length)
-            throw Error('提交图缺少媒体列表，无法确认原图交接。')
+            throw Error(jobs.some(j=>j.field.name==='media_state')?'提交图缺少媒体列表，无法确认原图交接。':'提交图缺少待核对的节点参数，已停止操作。')
           const bad=[...new Set([...stale,...(report?.mismatches||[])])]
           if(!bad.length)break
           if(pass===2)throw Error('节点显示值与提交值不一致，请检查 '+bad.join('、')+'。')
@@ -800,6 +858,9 @@ export async function canvas(request = {}, offline = null) {
         if (j.w.value!==j.value || (!j.field.meta && !j.n.widgets.includes(j.w)) || !graph._nodes.includes(j.n))
           throw Error(j.field.name+' 未能保持新值。')
       }
+      // A test uses the real write and verification path, then restores under
+      // the same page lock, even if the side panel closes during the check.
+      if(request.testPrompt)throw checked
     } catch(e) {
       let failed=false
       for (const j of done.reverse()) {
@@ -813,11 +874,20 @@ export async function canvas(request = {}, offline = null) {
       const prompts=done.filter(j=>j.h3Text)
       if(!failed&&prompts.length){
         try{
+          if(request.testPrompt)await new Promise(resolve=>setTimeout(resolve,150))
+          for(const {w,n,old} of prompts){
+            if(typeof w.serializeValue!=='function')continue
+            const restored=await w.serializeValue(n,n.widgets.indexOf(w))
+            if(restored!==undefined&&restored!==old)failed=true
+          }
           const report=await reviewPrompt(prompts)
           if(report?.compared!==prompts.length||report.mismatches.length)failed=true
         }catch{failed=true}
       }
-      throw Error(e.message+(failed || done.some(j=>j.w.value!==j.old||!promptMatches(j,j.old))?' 请检查画布，部分值可能未恢复。':' 已恢复原参数。'))
+      const incomplete=failed||done.some(j=>j.w.value!==j.old||!promptMatches(j,j.old))
+      if(e===checked&&!incomplete)return {ok:true,restored:true}
+      const reason=e===checked?'试写通过，但无法确认恢复。':e.message
+      throw Error(reason+(incomplete?' 请检查画布，部分值可能未恢复。':' 已恢复原参数。'))
     } finally {
       graph.afterChange?.()
       graph.setDirtyCanvas?.(true,true)

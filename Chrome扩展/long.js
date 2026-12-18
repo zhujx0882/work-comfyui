@@ -1,5 +1,5 @@
 import {prepare,secret,bestRoute,storySpec,routeIndex} from './director.js'
-import {changesFor,scan,preflight,noPending,imageStage,videoStage,writePlan,fail} from './engine.js'
+import {changesFor,checkVideoPrompt,scan,preflight,noPending,imageStage,videoStage,writePlan,fail} from './engine.js'
 import {locked,archive} from './recovery.js'
 import {download,saveLong,allItems,removeItem} from './library.js'
 import {sample,tailFrame,compose} from './film.js'
@@ -243,7 +243,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
       const choose=()=>{
         const item=select.value===''?null:stage.choices[+select.value]
         targets[key]=item
-        note.textContent=!item?(dest?'原定画布未连接，请核对后重新选择。':'请打开可用的'+label+'工作流并刷新。'):item.why.join(' ')||'已通过检查'
+        note.textContent=!item?(dest?'原定画布未连接，请核对后重新选择。':'请打开可用的'+label+'工作流并刷新。'):item.why.join(' ')||'画布读取检查通过'
         note.className=!item||item.why.length?'error':''
         if(item&&!item.why.length)project.destinations[key]={key:item.key,tabId:item.t.tabId}
         budget()
@@ -257,6 +257,17 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     say($('longStart').disabled?$('longGuide').textContent:'核对分段后，到末尾查看费用和预览。')
   }
   $('longScan').onclick=act(routes)
+  $('longProbe').onclick=act(async()=>{
+    const item=targets.video,s=project.shots.find(todo)
+    if(!item||item.why.length||!s?.motion.trim())fail('请核对视频画布和待制作分段的运镜。')
+    const change=step(item,s).changes.find(c=>c.name==='prompt')
+    if(!change)fail('提示词与画布一致，无需试写。')
+    const title='试写第 '+(project.shots.indexOf(s)+1)+' 段提示词？'
+    if(!await askUser(title,item.t.label+' · #'+change.id+'\n仅临时修改提示词，检查实际提交内容后还原。网页可能自动保存。不会上传图片、调用模型或提交生成。\n\n'+change.value,'试写并还原'))return
+    say('正在核对编辑框与提交值，完成后还原…')
+    await locked(()=>checkVideoPrompt(item,change))
+    say('试写通过，已核对并恢复原提示词。未上传或提交生成。')
+  })
 
   const unresolved=s=>!todo(s)&&s.state!=='done'
   const allDone=()=>project.shots.every(s=>s.state==='done'&&s.file)
@@ -291,6 +302,7 @@ export function longEditor({act,el,button,page,say,askUser,aiDraft,home,displayR
     const scope=finished?'剩余 '+(shots.length-finished)+' 段':'全部 '+shots.length+' 段'
     $('longReview').hidden=busy
     $('longReviewTitle').textContent=done?'全部短片已就绪':message?'需要处理':'整片确认 · '+project.seconds+' 秒'
+    $('longProbe').hidden=busy||done||waiting>=0||!targets.video||!!targets.video.why.length
     $('longBill').hidden=done||waiting>=0
     $('longBill').textContent=cost(shots)
     $('longAutoLabel').hidden=done

@@ -86,6 +86,16 @@ export function changesFor(item,form){
   }else fail('此类型仅提供引导，请切换专业模式。')
   return validate(t.snap.nodes,{changes})
 }
+export async function checkVideoPrompt(item,change){
+  if(item.kind!=='video'||!change||change.id!==item.focus||change.name!=='prompt')
+    fail('请选择要试写的视频提示词。')
+  await noPending()
+  const {t}=item
+  await checkFree(t)
+  const result=await dispatch(t,{changes:[change],testPrompt:true,handoff:true,expected:expectedGraph(t)})
+  if(!result.restored)fail('未确认原提示词已恢复，请核对画布。')
+  await fresh(t)
+}
 const review=(t,args)=>dispatch(t,{task:'review',expected:expectedGraph(t),...args})
 export async function preflight(item,transfer){
   const {t,kind,focus}=item
