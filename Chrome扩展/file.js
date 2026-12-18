@@ -58,13 +58,29 @@ export function fileGraph(data,name) {
           if(keys.length===vals.length&&keys.filter(k=>k==='prompt').length===1&&
              typeof n.widgets_values_named?.prompt==='string'&&n.properties?.minimax_h3_prompt_reference_doc)
             labels=keys.map(k=>k==='prompt'?k:null)
+          if(n.type==='MiniMaxH3Easy'&&keys.length===vals.length&&new Set(keys).size===keys.length){
+            const allowed=['seconds','resolution','aspect_ratio']
+            labels=keys.map((k,i)=>allowed.includes(k)&&Object.hasOwn(n.widgets_values_named||{},k)&&
+              vals[i]===n.widgets_values_named[k]&&(k==='seconds'?Number.isFinite(vals[i]):typeof vals[i]==='string')?k:labels[i])
+          }
         }
+        // SelfLift serializes an extra seed control. Never align the remaining
+        // positions against the shorter widget input list.
+        if(n.type==='SelfLiftAvatarH3Sampler'&&Array.isArray(vals)&&
+           n.inputs?.filter(i=>i.widget)[0]?.widget?.name==='seed'&&Number.isSafeInteger(vals[0])&&
+           vals[0]===n.widgets_values_named?.seed&&typeof vals[1]==='string'&&vals[1]===n.widgets_values_named.control_after_generate)
+          labels=['seed']
         const widgets=Object.keys(vals).filter(k=>Array.isArray(vals)?labels[k]:!['videopreview','choose video to upload'].includes(k)).map(k=>{
           const w=fileWidget(n,k,Array.isArray(vals)?labels[k]:k)
           if(!w)return null
           const bounds={steps:[1,10000],generation_width:[64,2048],generation_height:[64,29048],num_frames:[5,10000],denoise_strength:[0,1],seed:[0,Number.MAX_SAFE_INTEGER]}
           const range=Object.hasOwn(bounds,w.name)?bounds[w.name]:null
           if(range)w.options={min:range[0],max:range[1],precision:w.name==='denoise_strength'?2:0}
+          if(n.type==='MiniMaxH3Easy'){
+            if(w.name==='seconds')w.options={min:1,max:10,precision:0}
+            const choices={resolution:['480P','720P'],aspect_ratio:['1:1','16:9','9:16']}[w.name]
+            if(Array.isArray(choices)&&choices.includes(w.value))w.options={values:choices}
+          }
           return w
         }).filter(Boolean)
         const inputs=(n.inputs||[]).map(i=>{

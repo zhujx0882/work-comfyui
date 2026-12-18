@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作流智驾 · 创作</title>
+<link rel="stylesheet" href="studio.css">
+<header><img src="icon48.png" width="32" height="32" alt=""><strong>工作流智驾</strong><a href="manual.html?full=1" target="_blank" rel="noopener">手册</a><a href="panel.html">专业模式</a></header>
+<main>
+<div id="alert" hidden class="card attention" role="status"></div>
+<section id="home">
+<div class="row greeting"><h1>今天想做什么？</h1><button id="scan" class="link">刷新</button></div>
+<div id="connect" class="muted" role="status">正在查看打开的工作流…</div>
+<div id="shortcuts"></div>
+<div class="card" id="guide">
+<h2>从一句话开始</h2><p>描述你想看到的画面，或者试试下面的例子。</p>
+<button class="example">生成一张雪山湖畔的红舟照片，再做成 5 秒视频</button>
+<button class="example">沿用上一张图，只改镜头，缓慢向右平移</button>
+<button class="example">把产品广告拆成 15 秒分镜</button>
+</div>
+<section id="plan" hidden class="card">
+<div class="row"><h2>创作计划</h2><button class="link" id="reset">重新开始</button></div>
+<div id="steps"></div>
+<div id="parameters">
+<label id="imagePrompt">画面描述<textarea id="scene" rows="3" maxlength="3000"></textarea></label>
+<label id="videoPrompt">动作与运镜<textarea id="motion" rows="2" maxlength="2000"></textarea></label>
+<div class="grid">
+<label>画幅<select id="ratio"><option value="">保留画布</option><option>9:16</option><option>16:9</option><option>1:1</option></select></label>
+<label id="styleLabel">画面风格<select id="style"></select></label>
+<label id="qualityLabel">视频质量<select id="quality"><option value="">保留画布</option><option>480P</option><option>720P</option></select></label>
+<label id="duration">时长（秒）<input id="seconds" type="number" min="1" max="10" placeholder="保留画布"></label>
+</div>
+<details id="more"><summary>更多参数与批量设置</summary>
+<label>负面提示词<textarea id="negative" maxlength="1000" rows="2" placeholder="留空保留当前设置"></textarea></label>
+<label>共用的角色、场景与色调<textarea id="continuity" maxlength="600" rows="2"></textarea></label>
+<label>生成数量（1 至 6）<input type="number" id="count" value="1" min="1" max="6"></label>
+<label>每行一个变体，留空则使用不同种子<textarea id="variants" rows="2" maxlength="2400"></textarea></label>
+</details>
+<div id="modeBlock"><label>执行方式<select id="strategy"><option value="review">出图后让我选，再做视频</option><option value="auto">自动接力一次</option><option value="manual">只写入参数，不提交</option></select></label></div>
+<div id="budget" class="hint"></div>
+</div>
+</section>
+<section class="card" id="queue" hidden>
+<div class="row"><h2>当前任务</h2><button class="link" id="pause">暂停后续</button><button class="link" id="stop">停止后续</button></div>
+<p id="stage"></p><div id="results"></div></section>
+<details class="card" id="workflows"><summary>编辑器与连接诊断</summary><a href="panel.html#settings">DeepSeek 连接设置</a><div id="pages"></div></details>
+</section>
+<section id="projects" hidden>
+<div class="row"><h1>我的作品</h1><button class="link back">返回创作</button></div>
+<button id="editBoard">分镜与剪辑</button><div class="card"><h2>本机项目</h2><p>项目包含创作参数与分镜。原始素材保留在本机。</p>
+<div id="saved"></div><label class="button">导入项目<input id="import" type="file" accept=".json" hidden></label></div>
+<div class="card"><h2>已核实的图片</h2><div id="gallery"></div></div>
+<div class="card"><h2>任务与费用</h2><p id="spend"></p><div id="log"></div></div>
+</section>
+<section id="board" hidden>
+<div class="row"><h1>分镜与成片</h1><button class="link back">返回创作</button></div>
+<div class="card"><h2>镜头脚本</h2><p>每个镜头可单独送去生成。视频模仿先在本机提取参考帧，AI 分析需单独确认。</p>
+<div id="frames"></div><div class="row"><button id="addShot">添加镜头</button><button id="saveBoard">保存项目</button></div>
+<div id="shots"></div></div>
+<section class="card"><h2>本机剪辑</h2><p>按镜头顺序导入已生成的短片。可添加旁白和字幕，导出 720P。渲染时请保持此页在前台。</p>
+<label class="button">导入视频片段<input id="clips" type="file" multiple hidden accept="video/*"></label>
+<label class="button">添加旁白<input id="voice" type="file" hidden accept="audio/*"></label>
+<div id="timeline"></div>
+<label>输出画幅<select id="outputRatio"><option>9:16</option><option>16:9</option><option>1:1</option></select></label>
+<canvas id="monitor" width="360" height="202" hidden></canvas>
+<button id="render" class="primary">合成并导出</button><button id="cancelRender" hidden>停止合成</button>
+<div id="movie"></div></section>
+</section>
+</main>
+<footer>
+<div class="row" id="filePreview" hidden><div id="source"></div><button id="removeFile">移除</button></div>
+<div id="message" role="status" aria-live="polite"></div>
+<div id="composer"><textarea id="idea" aria-label="创作需求" placeholder="描述成品，或说「把上一张图做成视频」" rows="3" maxlength="5000"></textarea>
+<div class="row"><label class="button attach">＋ 素材<input type="file" id="file" hidden accept="image/png,image/jpeg,image/webp,video/*,.txt,.md"></label>
+<select id="brain" aria-label="规划方式"><option value="local">本地规划</option><option value="ai">DeepSeek</option></select>
+<button id="go" class="primary">生成计划</button></div></div>
+<div id="planActions" hidden><div class="row"><button id="edit">修改需求</button><button id="saveProject">保存</button><button class="primary" id="start">预览并确认</button></div></div>
+</footer>
+<dialog id="review"><h2 id="dialogTitle">确认创作</h2><div id="details"></div><form method="dialog" class="row"><button value="cancel">取消</button><button value="ok" id="approve" class="primary">确认</button></form></dialog>
+<script type="module" src="studio.js"></script>
+</html>

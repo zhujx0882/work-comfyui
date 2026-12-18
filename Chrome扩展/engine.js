@@ -1,0 +1,194 @@
+import {probe,dispatch,execute,reread,handoffKey,expectedGraph,withHandoff} from './bridge.js'
+import {validate} from './plan.js'
+import {checkOriginal,videoPlan,transferOriginal,waitForTask} from './chain.js'
+import {pending,watch,ledgerKey,archive,baseline} from './recovery.js'
+import {pngDigest,parseMedia} from './media.js'
+export const fail=message=>{throw Error(message)}
+export const field=(n,name)=>n?.fields.find(f=>f.name===name)
+const value=(n,name)=>field(n,name)?.value
+export const named=(t,type)=>t.snap.nodes.filter(n=>n.type===type)
+export async function scan(){
+  const tabs=(await chrome.tabs.query({currentWindow:true,url:['https://*.runninghub.cn/workflow/*','https://*.runninghub.ai/workflow/*']}))
+    .filter(t=>t.url&&handoffKey(t))
+  const live=[],unread=[]
+  for(let i=0;i<tabs.length;i+=4){
+    await Promise.all(tabs.slice(i,i+4).map(async t=>{
+      t.label=(t.title||'编辑器')+' · '+String(t.id).slice(-5)
+      try{
+        const page=await probe(t)
+        page.active=t.active
+        live.push(page)
+      }catch(e){unread.push({label:t.label,id:t.id,message:e.message})}
+    }))
+  }
+  return {live:live.sort((a,b)=>Number(b.active)-Number(a.active)||a.tabId-b.tabId),unread}
+}
+export async function fresh(t,uploaded){
+  const snap=await reread(t),ref=structuredClone(t.snap)
+  if(uploaded)field(ref.nodes.find(n=>n.id===uploaded.id),'image').value=uploaded.name
+  if(snap.token!==ref.token||expectedGraph({snap})!==expectedGraph({snap:ref}))fail('画布已变动，请重新匹配，确认参数后再操作。')
+  return snap
+}
+export async function checkFree(t){
+  const {run,prompt,events}=t.snap.capabilities
+  if(!run||!prompt||!events)fail('此页未开放完整的运行和反馈接口，请切换到可用的编辑器。')
+  await fresh(t)
+  const state=await dispatch(t,{task:'status'})
+  if(state.sending||state.waiting||state.active)fail('此页有未结束的请求，请在专业模式核对回执。')
+  if((await chrome.storage.session.get(handoffKey(t)))[handoffKey(t)])fail('此页有专业模式的交接记录，请先核对。')
+}
+export async function noPending(){
+  if(await pending())fail('上一笔请求尚未核对，请先处理首页任务。')
+  if((await chrome.storage.local.get('oneChain')).oneChain||(await chrome.storage.session.get('oneChain')).oneChain)
+    fail('专业模式有未清除的接力记录，请先核对任务与账单。')
+}
+export function changesFor(item,form){
+  const {t,kind,focus}=item
+  const node=t.snap.nodes.find(n=>n.id===focus)
+  const changes=[]
+  const put=(n,name,v)=>{
+    if(v===undefined||v===''||v===null)return
+    if(!field(n,name))fail('找不到可编辑的 '+name+' 参数。')
+    changes.push({id:n.id,name,value:v})
+  }
+  if(kind==='image'){
+    if(node?.type!=='CLIPTextEncode')fail('请选用标准单图工作流。写作节点请用专业模式。')
+    put(node,'text',form.scene)
+    const latent=[...named(t,'EmptyLatentImage'),...named(t,'EmptySD3LatentImage')]
+    if(form.ratio&&latent.length!==1)fail('无法唯一定位画幅，请在专业模式核对空潜空间节点。')
+    if(form.ratio&&latent.length===1){
+      const [width,height]=({'9:16':[576,1024],'16:9':[1024,576],'1:1':[768,768]})[form.ratio]
+      if(!width||!height)fail('请选择支持的画幅。')
+      put(latent[0],'width',width);put(latent[0],'height',height)
+    }
+    if(form.negative){
+      const other=named(t,'CLIPTextEncode').filter(n=>n.id!==focus)
+      if(other.length!==1)fail('负向提示词不唯一。')
+      put(other[0],'text',form.negative)
+    }
+    if(form.seed!=null){
+      const candidates=[...named(t,'RandomNoise'),...named(t,'KSampler')]
+      if(candidates.length!==1)fail('无法唯一定位种子，先生成一张。')
+      const sampler=candidates[0]
+      put(sampler,sampler?.type==='RandomNoise'?'noise_seed':'seed',form.seed)
+    }
+  }else if(kind==='video'){
+    put(node,'prompt',form.motion)
+    put(node,'seconds',form.seconds)
+    put(node,'resolution',form.quality)
+    put(node,'aspect_ratio',form.ratio)
+    if(form.seed!=null)put(named(t,'SelfLiftAvatarH3Sampler')[0],'seed',form.seed)
+  }else fail('此类型仅提供引导，请切换专业模式。')
+  return validate(t.snap.nodes,{changes})
+}
+const review=(t,args)=>dispatch(t,{task:'review',expected:expectedGraph(t),...args})
+export async function preflight(item,transfer){
+  const {t,kind,focus}=item
+  await checkFree(t)
+  if(kind==='image'){
+    const {image,positive}=await review(t,{identify:true,chain:true})
+    if(!image||positive!==focus)fail('正面提示词与计划不一致，未提交。')
+    return {image,positive}
+  }
+  const plan=videoPlan(t.snap.nodes)
+  const gen=named(t,'MiniMaxH3Easy')[0]
+  if(value(gen,'prompt_optimizer')===true)fail('请先关闭 H3 提示词优化，避免额外模型请求。')
+  if(!transfer){
+    const state=parseMedia(plan.raw)
+    if(state.images.length!==1)fail('请先选择一张参考图。')
+  }
+  const guard={boundMedia:plan.media,videoSave:plan.save}
+  const report=await review(t,guard)
+  const errors=report.blockers.filter(m=>!(transfer&&m.endsWith('缺少参考图或参考视频 #'+plan.media)))
+  if(errors.length||report.mismatches.length)fail([...errors,...report.mismatches].join(' · '))
+  return {plan,guard}
+}
+// Only the current plan's explicit, validated fields can change. Roll back
+// earlier pages on failed readback before asking the host to queue anything.
+export async function writePlan(steps,after){
+  const done=[]
+  try{
+    for(const {t} of steps)await fresh(t)
+    for(const {t,changes} of steps){
+      if(!changes.length)continue
+      await execute(t,changes,false,null,expectedGraph(t))
+      done.push({t,changes})
+      t.snap=await fresh(t)
+    }
+    if(after)await after()
+  }catch(e){
+    let conflict=false
+    for(const {t,changes} of done.reverse()){
+      try{await execute(t,changes.map(c=>({...c,old:c.value,value:c.old})),true)}catch{conflict=true}
+    }
+    if(conflict)fail(e.message+' 回退未完全成功，请检查画布。')
+    throw e
+  }
+}
+export const encode=file=>new Promise((resolve,reject)=>{
+  const reader=new FileReader()
+  reader.onload=()=>resolve(reader.result.split(',')[1])
+  reader.onerror=()=>reject(Error('文件读取失败。'))
+  reader.readAsDataURL(file)
+})
+export async function submit(item,meta,request,output,options){
+  const {t,kind}=item
+  const {check,status}=options
+  await noPending()
+  const seen=await baseline(t)
+  await fresh(t)
+  check()
+  const record={id:crypto.randomUUID(),kind,from:meta.from,to:meta.to,project:meta.project,
+    time:Date.now(),seen,proof:output,phase:'等待回执'}
+  const save=()=>chrome.storage.local.set({[ledgerKey]:record})
+  await save()
+  check()
+  const initial=await dispatch(t,{task:'run',expected:expectedGraph(t),...request})
+  if(!initial.ticket)fail('本次跟踪号缺失，请在平台核对任务。')
+  if(initial.confirmed)record.task=initial.id
+  await save()
+  await watch(record,t,initial)
+  const done=await waitForTask(initial,()=>dispatch(t,{task:'status'}),s=>{
+    if(s.confirmed)record.task=s.id
+    status((kind==='image'?'① 图片':'视频')+' · '+s.phase+(s.confirmed?' · '+s.id:''))
+  },check)
+  record.phase='平台执行完成'
+  await save()
+  return {done,record}
+}
+export async function imageStage(item,meta,options){
+  const {t}=item
+  const {image,positive}=await preflight(item)
+  const text=value(t.snap.nodes.find(n=>n.id===positive),'text')
+  const {record,done}=await submit(item,meta,{single:{id:positive,hash:image.hash,text},chain:{save:image.save,proof:image.proof}},
+    {width:image.width,height:image.height,save:image.save,proof:image.proof},options)
+  options.check()
+  return {record,file:await originalFor(t,done,image)}
+}
+export async function originalFor(t,done,image){
+  const {encoded}=await dispatch(t,{task:'original',ticket:done.ticket,id:done.id,node:image.save})
+  const file=new Blob([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],{type:'image/png'})
+  await checkOriginal(file,image)
+  return file
+}
+export async function videoStage(item,file,meta,options){
+  const {t}=item
+  await noPending()
+  const {plan}=await preflight(item,!!file)
+  if(file){
+    options.status('核对参考图并交给视频页')
+    if(file.size>18*1024*1024)fail('原图超过 18 MiB，未上传。')
+    const digest=await pngDigest(file),encoded=await encode(file)
+    await withHandoff(t,async prior=>{
+      if(prior)fail('已存在手动交接，请先核对。')
+      await transferOriginal({video:t,plan,digest,encoded,check:options.check,
+        read:name=>fresh(t,name?{id:plan.load,name}:null),
+        upload:upload=>dispatch(t,{upload}),
+        write:change=>execute(t,[change],false,null,expectedGraph(t))})
+    })
+  }
+  const {guard}=await preflight(item,false)
+  const {record}=await submit(item,meta,guard,null,options)
+  await archive(record,'视频完成')
+  return record
+}

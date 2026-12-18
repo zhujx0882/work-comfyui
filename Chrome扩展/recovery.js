@@ -1,0 +1,72 @@
+// Non-mutating evidence gathering. The background never calls run, upload or match.
+import {readTaskList,handoffKey} from './bridge.js'
+export const ledgerKey='studioPending'
+export const pending=async()=> (await chrome.storage.local.get(ledgerKey))[ledgerKey]
+export const locked=fn=>navigator.locks.request('rh-chain-run',{ifAvailable:true},lock=>{
+  if(!lock)throw Error('已有窗口在执行，请勿重复提交。')
+  return fn()
+})
+export async function protect(t){
+  const item=await pending()
+  if(item&&[item.from,item.to].includes(handoffKey(t)))throw Error('创作首页还有未核对的任务，请先查看记录。')
+}
+export async function findCards(record){
+  const key=record.kind==='video'?record.to:record.from
+  const tabs=await chrome.tabs.query({url:['https://*.runninghub.cn/workflow/*','https://*.runninghub.ai/workflow/*']})
+  const peers=tabs.filter(t=>!t.discarded&&t.url&&handoffKey(t)===key)
+  const results=await Promise.all(peers.map(t=>readTaskList({tabId:t.id,url:t.url,embedded:true})))
+  const exclude=new Set(record.seen||[]),found=new Map()
+  for(const [i,r] of results.entries())for(const card of r?.items||[]){
+    if(!card.named||card.other||!card.stamp||exclude.has(card.id))continue
+    // Card time can be completion time. A matching title is never ownership proof.
+    const stamp=Date.parse(card.stamp.replace(' ','T')+'+08:00')
+    if(!Number.isFinite(stamp)||stamp<record.time-60000||stamp>Date.now()+60000)continue
+    if(!found.has(card.id)||card.phase.includes('下载'))found.set(card.id,{...card,tabId:peers[i].id})
+  }
+  return [...found.values()].slice(0,8)
+}
+export async function watch(record,t,status){
+  const ref={id:record.id,tabId:t.tabId,doc:t.doc,ticket:status.ticket}
+  await chrome.storage.session.set({studioWatch:ref})
+  await chrome.alarms?.create('studioWatch',{periodInMinutes:1})
+}
+export async function unwatch(){
+  await chrome.alarms?.clear('studioWatch')
+  await chrome.storage.session.remove(['studioWatch','studioEvidence'])
+}
+export async function inspectPending(){
+  const record=await pending(),{studioWatch:w}=await chrome.storage.session.get('studioWatch')
+  if(!record||record.id!==w?.id||Date.now()-record.time>20*60*1000){
+    // Stop polling but keep the session ticket available for explicit recovery.
+    if((await chrome.storage.session.get('studioWatch')).studioWatch?.id===w?.id)
+      await chrome.alarms?.clear('studioWatch')
+    return
+  }
+  const cards=await findCards(record)
+  let status
+  try{
+    const tab=await chrome.tabs.get(w.tabId)
+    if(handoffKey(tab)===(record.kind==='video'?record.to:record.from)){
+      const [r]=await chrome.scripting.executeScript({target:{tabId:w.tabId,documentIds:[w.doc]},world:'MAIN',func:()=>{
+        const job=window[Symbol.for('rh.workflow.assist.execution.v3')]
+        if(job?.confirmed&&typeof job.id==='string'&&/^[\w.:-]{1,180}$/.test(job.id))
+          return {ticket:job.ticket,id:job.id,complete:job.terminal&&job.phase==='执行完成',failed:!!job.failure}
+      }})
+      if(w.ticket&&r?.result?.ticket===w.ticket)status={id:r.result.id,complete:!!r.result.complete,failed:!!r.result.failed}
+    }
+  }catch{}
+  if((await pending())?.id===record.id)await chrome.storage.session.set({studioEvidence:{id:record.id,cards,...(status?{status}:{})}})
+}
+export async function baseline(t){
+  const peers=await chrome.tabs.query({url:['https://*.runninghub.cn/workflow/*','https://*.runninghub.ai/workflow/*']})
+  const pages=await Promise.all(peers.filter(tab=>tab.url&&!tab.discarded&&handoffKey(tab)===handoffKey(t))
+    .map(tab=>readTaskList({tabId:tab.id,url:tab.url,embedded:true})))
+  return [...new Set(pages.flatMap(page=>page?.items.map(i=>i.id)||[]))]
+}
+export async function archive(record,result){
+  const {studioLog=[]}=await chrome.storage.local.get('studioLog')
+  const {id,kind,time,task,from,to,cost,project}=record
+  const entry={id,kind,time,task,from,to,cost,project,result}
+  await chrome.storage.local.set({studioLog:[entry,...studioLog.filter(x=>x.id!==id)].slice(0,120)})
+  if((await pending())?.id===id){await unwatch();await chrome.storage.local.remove(ledgerKey)}
+}

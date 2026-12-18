@@ -11,10 +11,11 @@ async function run(){
     c.on('page',p=>p.on('pageerror',e=>errors.push(e.message)))
     await c.route(/^https?:/,r=>{errors.push('unexpected network request');return r.abort()})
     const worker=c.serviceWorkers()[0]||await c.waitForEvent('serviceworker',{timeout:12000})
-    const popup=await worker.evaluate(()=>chrome.action.getPopup({}))
-    const base=popup.replace(/manual\.html$/,'')
-    assert.match(popup,/^chrome-extension:\/\/\w+\/manual\.html$/)
-    assert.equal((await worker.evaluate(()=>chrome.sidePanel.getPanelBehavior())).openPanelOnActionClick,false)
+    assert.equal(await worker.evaluate(()=>chrome.action.getPopup({})), '')
+    const base=new URL('./',worker.url()).href
+    assert.equal((await worker.evaluate(()=>chrome.sidePanel.getPanelBehavior())).openPanelOnActionClick,true)
+    assert.equal((await worker.evaluate(()=>chrome.sidePanel.getOptions({}))).path,'studio.html')
+    const popup=base+'manual.html'
     const page=await c.newPage()
     page.setDefaultTimeout(4500)
     await page.setViewportSize({width:740,height:580})
@@ -68,7 +69,7 @@ async function run(){
       await page.pdf({path:path.join(process.env.MANUAL_OUT,'manual.pdf'),format:'A4',printBackground:true,preferCSSPageSize:true,outline:true,tagged:true,displayHeaderFooter:true,headerTemplate:'<span></span>',footerTemplate:'<div style="width:100%;text-align:center;font:10px sans-serif;color:#52736b"><span class="pageNumber"></span>　/　<span class="totalPages"></span></div>'})
     }
     assert.deepEqual(errors,[])
-    console.log('PASS • action popup, 10 chapters, search and section links, full-page view, sidebar entry and offline mode')
+    console.log('PASS • studio action, 10 chapters, search and section links, full-page view, sidebar entry and offline mode')
   }finally{await c.close()}
 }
 run().catch(e=>{console.error(e);process.exitCode=1})

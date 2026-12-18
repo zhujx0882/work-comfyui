@@ -1,0 +1,67 @@
+import {intentOf,routePlan} from './route.js'
+import {handoffKey} from './bridge.js'
+import {videoPlan} from './chain.js'
+import {field,named} from './engine.js'
+
+export const titles={image:'文生图',video:'图生视频',both:'先出图再做视频',story:'分镜出图',imitate:'视频模仿'}
+export const presets={自然:'',写实:'自然光，真实材质，纪实摄影',电影:'电影镜头，细腻光影，浅景深',产品:'商业产品摄影，干净背景，轮廓光',国风:'东方美学，水墨晕染，留白',动漫:'手绘动画，清晰线稿，细腻色彩'}
+const sec=s=>Number(s.match(/(\d+)\s*(?:秒|s\b)/i)?.[1]||0)
+export function draft(text,mode,previous={},fileType=''){
+  const s=text.trim()
+  const res=s.match(/\b(480|720)p/i)?.[1]||s.match(/(480|720)p/i)?.[1]
+  const ratio=s.match(/9:16|16:9|1:1/)?.[0]||(/竖屏|竖版/.test(s)?'9:16':/横屏|横版/.test(s)?'16:9':'')
+  const duration=sec(s)
+  const kind=mode||intentOf(s)||(fileType==='video'?'imitate':fileType==='image'?'video':null)
+  const follow=previous.scene&&/^(改成|沿用|把刚才|换成|更|保持|再|只改|用刚才|镜头)/.test(s)
+  const scene=(follow?previous.scene+'，':'')+s.replace(/(?:[,，。 ]*(?:然后|再|并|接着)?(?:做成|制成|转为|转成|生成)?\s*\d+\s*秒(?:的)?(?:视频|短片|动画)).*$/,'').replace(/^(?:请|帮我)?(?:生成|制作|画)(?:一张|一幅|\d+张)?/,'').trim()
+  const motion=s.split(/[，。；,;\n]/).filter(x=>/运镜|镜头|推进|移动|起伏|转动|缓慢|漂浮|流动|驶过|平移/.test(x)).join('，')
+  const hint=Object.keys(presets).find(k=>s.includes(k))
+  const count=Number(s.match(/(\d+)\s*(?:张|条|组|个镜头)/)?.[1]||1)
+  return {kind,scene:scene||previous.scene||'',motion:motion||(kind==='video'?s:'镜头缓慢推进，主体保持一致，动作自然连贯。'),
+    negative:previous.negative||'',style:hint||previous.style||'自然',ratio:ratio||previous.ratio||'',
+    quality:res?res+'P':previous.quality||'',seconds:duration||previous.seconds||'',count}
+}
+export function prepare(live,kind,preferred={}){
+  const route=routePlan(live,titles[kind])
+  return route.stages.map(step=>{
+    const choices=step.options.map(o=>{
+      const t=live[o.index],key=handoffKey(t)
+      const why=[]
+      if(!t.snap.capabilities.run||!t.snap.capabilities.events||!t.snap.capabilities.prompt)why.push('缺少运行或反馈接口')
+      if(step.kind==='image'&&(!named(t,'SaveImage').length||!named(t,'CLIPTextEncode').some(n=>n.id===o.focus)))
+        why.push('需要标准单图输出。写作节点可在专业模式核对。')
+      if(step.kind==='video'){
+        try{videoPlan(t.snap.nodes)}catch(e){why.push(e.message)}
+      }
+      return {...o,t,key,kind:step.kind,why,rank:o.rank+(why.length?100:0)-(preferred[step.kind]===key?0.25:0)}
+    }).sort((a,b)=>a.rank-b.rank||Number(b.t.active)-Number(a.t.active))
+    const seen=new Set()
+    for(const option of choices){
+      option.duplicate=seen.has(option.key)
+      seen.add(option.key)
+    }
+    return {kind:step.kind,choices}
+  })
+}
+export function defaultsFor(item){
+  const n=item.t.snap.nodes.find(n=>n.id===item.focus)
+  const get=k=>field(n,k)?.value
+  return item.kind==='image'?{scene:get('text')}:{motion:get('prompt'),quality:get('resolution'),seconds:get('seconds'),ratio:get('aspect_ratio')}
+}
+export const secret=s=>/sk-[a-z0-9_-]{12,}|bearer\s+\S+|-----BEGIN .*PRIVATE KEY|(?:password|api[_ -]?key|access[_ -]?token)\s*[:=]/i.test(s)
+export function shotList(scene,seconds=15){
+  const count=Math.min(24,Math.max(1,Math.ceil(seconds/5)))
+  const lines=scene.split(/[\n。]+/).filter(Boolean)
+  return Array.from({length:count},(_,i)=>({
+    scene:(lines[i]||lines[0]||scene)+'，'+(i===0?'全景交代环境':i===count-1?'远景收束':'中近景突出细节'),
+    motion:['缓慢推进，保持主体位置','跟随主体平移','镜头缓慢拉远'][i%3],seconds:Math.min(5,seconds-i*5),caption:''}))
+}
+export function validateCreative(raw){
+  const clean=(s,max=1600)=>typeof s==='string'&&!secret(s)?s.slice(0,max).trim():''
+  const shots=Array.isArray(raw?.shots)?raw.shots.slice(0,24).map(s=>({
+    scene:clean(s?.scene),motion:clean(s?.motion),caption:clean(s?.caption,140),
+    seconds:Number.isInteger(s?.seconds)&&s.seconds>=1&&s.seconds<=10?s.seconds:5})).filter(s=>s.scene):[]
+  const scene=clean(raw?.scene),motion=clean(raw?.motion),negative=clean(raw?.negative)
+  if(!scene&&!motion&&!shots.length&&!clean(raw?.review))throw Error('没有取得有效的创作草稿。')
+  return {scene,motion,negative,shots,review:clean(raw.review,500)}
+}

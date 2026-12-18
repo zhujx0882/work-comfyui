@@ -1,0 +1,705 @@
+import {titles,presets,prepare,draft,defaultsFor,secret,shotList,validateCreative} from './director.js'
+import {field,originalFor,noPending,scan,fail,checkFree,changesFor,preflight,writePlan,imageStage,videoStage} from './engine.js'
+import {locked,archive,findCards,pending} from './recovery.js'
+import {handoffKey,dispatch} from './bridge.js'
+import {defaultModel,supportsImages,ask} from './plan.js'
+import {addFiles} from './attachments.js'
+import {checkOriginal} from './chain.js'
+import {allItems,saveItem,removeItem,download,projectData} from './library.js'
+import {sample,compose} from './film.js'
+
+const $=id=>document.getElementById(id)
+function el(tag,parent,text='',cls=''){
+  const element=document.createElement(tag)
+  element.textContent=text;element.className=cls
+  parent.append(element)
+  return element
+}
+function say(text,error=false){
+  $('message').textContent=text
+  $('message').className=error?'error':''
+}
+let busy=false
+function act(fn){
+  return async e=>{
+    if(busy)return
+    busy=true
+    for(const id of ['composer','planActions','plan','shortcuts','workflows','alert','projects','shots','filePreview'])$(id).inert=true
+    try{await fn(e)}
+    catch(error){say(error.name==='AbortError'?'已停止，未继续后面的操作。':error.message,true)}
+    finally{
+      busy=false
+      for(const id of ['composer','planActions','plan','shortcuts','workflows','alert','projects','shots','filePreview'])$(id).inert=false
+    }
+  }
+}
+function button(parent,text,fn,cls=''){
+  const btn=el('button',parent,text,cls)
+  btn.onclick=act(fn)
+  return btn
+}
+function askUser(title,details,accept){
+  const box=$('review')
+  $('dialogTitle').textContent=title
+  $('details').textContent=details
+  $('approve').textContent=accept
+  box.returnValue=''
+  return new Promise(done=>{box.onclose=()=>done(box.returnValue==='ok');box.showModal()})
+}
+function openTab(id){
+  return chrome.tabs.get(id).then(async t=>{
+    await chrome.windows.update(t.windowId,{focused:true});await chrome.tabs.update(id,{active:true})
+  })
+}
+const main=document.querySelector('main')
+const fmt=time=>new Date(time).toLocaleString()
+let live=[],kind='',selected='',reference=null,frames=[],shots=[],stages=[],last={},paused=false,stop=false
+let activeProject='',editorController,clips=[],voice
+const urls=new Map()
+function urlOf(file){
+  if(!urls.has(file))urls.set(file,URL.createObjectURL(file))
+  return urls.get(file)
+}
+const formIds=['scene','motion','negative','continuity','style','ratio','quality','seconds','count','variants']
+const form=()=>Object.fromEntries(formIds.map(k=>[k,$(k).value.trim()]))
+function fill(values){
+  for(const k of formIds)if(values[k]!==undefined)$(k).value=values[k]
+}
+function page(name){
+  for(const id of ['home','projects','board'])$(id).hidden=id!==name
+  $('composer').hidden=name!=='home'||!$('plan').hidden
+  $('planActions').hidden=name!=='home'||$('plan').hidden
+  main.scrollTop=0
+}
+function edit(){
+  $('plan').hidden=true;$('guide').hidden=false;$('shortcuts').hidden=false
+  page('home');$('idea').focus()
+}
+function reset(){
+  if(kind)last=form()
+  $('queue').hidden=true;shots=[];drawShots()
+  selected=kind='';$('idea').value='';activeProject=''
+  clearFile();edit();highlight()
+  say('可选择新任务，或输入「沿用上一张图」。')
+}
+for(const b of document.querySelectorAll('.back'))b.onclick=()=>page('home')
+$('reset').onclick=reset
+$('edit').onclick=()=>{last=form();selected=kind;edit();highlight()}
+for(const k of Object.keys(presets))$('style').add(new Option(k,k))
+const tools=[
+  ['image','文生图','M3 4h18v16H3z M3 16l6-6 6 6 3-3 3 3 M16 8h.1'],
+  ['video','图生视频','M3 5h12v14H3z M15 10l6-4v12l-6-4'],
+  ['both','一键成片','M12 2l2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z'],
+  ['imitate','视频模仿','M6 3H3v6 M18 3h3v6 M3 15v6h5 M21 15v6h-5 M10 8l6 4-6 4z'],
+  ['story','影视分镜','M3 4h18v16H3z M3 10h18 M10 10v10'],
+  ['projects','我的作品','M3 6h7l2 2h9v12H3z M4 12h16']
+]
+function highlight(){
+  for(const b of $('shortcuts').children){
+    b.classList.toggle('active',b.dataset.kind===selected)
+    b.setAttribute('aria-pressed',String(b.dataset.kind===selected))
+  }
+}
+for(const [id,name,path] of tools){
+  const b=button($('shortcuts'),name,async()=>{
+    if(id==='projects')return library()
+    selected=selected===id?'':id
+    highlight()
+    if(selected==='imitate'&&!frames.length){$('file').click();return}
+    if(selected)await createPlan()
+  },'tile')
+  b.dataset.kind=id
+  const ns='http://www.w3.org/2000/svg'
+  const icon=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path')
+  icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true')
+  p.setAttribute('d',path);p.setAttribute('stroke','currentColor');p.setAttribute('fill','none')
+  p.setAttribute('stroke-width','1.8');p.setAttribute('stroke-linejoin','round');p.setAttribute('stroke-linecap','round')
+  icon.append(p);b.prepend(icon)
+}
+for(const b of document.querySelectorAll('.example'))b.onclick=()=>{selected='';highlight();$('idea').value=b.textContent;$('idea').focus()}
+function clearFile(){
+  reference=null;frames=[]
+  $('filePreview').hidden=true;$('source').replaceChildren();$('frames').replaceChildren()
+}
+function setImage(file,label){
+  clearFile()
+  reference=file
+  const img=el('img',$('source'))
+  img.src=urlOf(file);img.alt='参考图'
+  el('span',$('source'),label)
+  $('filePreview').hidden=false
+}
+$('removeFile').onclick=clearFile
+async function chooseFile(file){
+  if(!file)return
+  clearFile()
+  if(file.type.startsWith('video/')){
+    say('正在本机取样…')
+    const sampleSet=await sample(file)
+    frames=sampleSet.frames
+    $('source').textContent=sampleSet.summary
+    selected='imitate'
+  }else if(file.type==='image/png'){
+    if(file.size>18*1024*1024)fail('请选择不超过 18 MiB 的 PNG。')
+    const decoded=await createImageBitmap(file);decoded.close()
+    setImage(file,'本机 PNG · 仅用于确认后的传图')
+    if(!selected)selected='video'
+  }else{
+    const [item]=await addFiles([],[file])
+    if(item.text)$('idea').value=item.text.slice(0,5000)
+    else{
+      const img=await createImageBitmap(file)
+      const canvas=document.createElement('canvas')
+      canvas.width=img.width;canvas.height=img.height
+      canvas.getContext('2d').drawImage(img,0,0);img.close()
+      const png=await new Promise(ok=>canvas.toBlob(ok,'image/png'))
+      if(!png)fail('转换图片失败。')
+      setImage(png,'已在本机转换为 PNG')
+      if(!selected)selected='video'
+    }
+  }
+  $('filePreview').hidden=!frames.length&&!reference
+  highlight()
+  say('素材已在本机就绪。')
+}
+$('file').onchange=act(async e=>{const f=e.target.files[0];e.target.value='';await chooseFile(f)})
+document.addEventListener('dragover',e=>e.preventDefault())
+document.addEventListener('drop',e=>{e.preventDefault();if(!$('composer').hidden)act(()=>chooseFile(e.dataTransfer.files[0]))()})
+$('idea').onpaste=e=>{const f=e.clipboardData.files[0];if(f){e.preventDefault();act(()=>chooseFile(f))()}}
+async function refresh(){
+  $('connect').textContent='正在检查已打开的编辑器…'
+  const result=await scan()
+  live=result.live
+  const unique=new Set(live.map(handoffKey)).size
+  $('connect').textContent=live.length?'已连接 '+unique+' 个工作流'+(live.length>unique?' · '+(live.length-unique)+' 个重复页':''):'打开 RunningHub 编辑器后点刷新'
+  $('pages').replaceChildren()
+  for(const t of [...live,...result.unread]){
+    const article=el('article',$('pages'))
+    el('p',article,t.label+(t.message?' · '+t.message:''))
+    button(article,'查看页面',()=>openTab(t.tabId??t.id),'link')
+  }
+  if(!live.length)button($('pages'),'打开 RunningHub 工作台',()=>chrome.tabs.create({url:'https://www.runninghub.cn/workspace'}))
+  if(!$('plan').hidden)await routes(false)
+}
+$('scan').onclick=act(refresh)
+async function aiDraft(text,images=[],task='plan'){
+  const {key,model=defaultModel,modelList}=await chrome.storage.session.get(['key','model','modelList'])
+  if(!key)fail('请在专业模式的连接设置中填写 DeepSeek 密钥，或使用本地规划。')
+  if(secret(text))fail('请先移除输入中的密钥。')
+  if(images.length&&!supportsImages(model,modelList))fail('当前模型未声明支持图片，请在专业模式更换模型。')
+  if(!await askUser('使用 '+model+'？','将把本次需求'+(images.length?'和 '+images.length+' 张取样图':'')+'发送给 DeepSeek，可能消耗 API 额度。不会提交 RunningHub 任务。','发送并规划'))return null
+  say('正在生成可编辑的草稿…')
+  return validateCreative(await ask(key,model,JSON.stringify({task,text}),images,true))
+}
+async function createPlan(){
+  const idea=$('idea').value.trim()
+  if(secret(idea))fail('请先移除密钥或令牌。')
+  const d=draft(idea,selected,last,reference?'image':frames.length?'video':'')
+  if(!d.kind)fail('请选择文生图、图生视频或一键成片，或说明想要图片还是视频。')
+  if(d.kind==='imitate'&&!frames.length)fail('请先添加要分析的本机视频。')
+  if(d.kind==='story'||d.kind==='imitate'||d.seconds>10){
+    kind=d.kind==='imitate'?'imitate':'story'
+    if(d.seconds>120)fail('请分段规划，每个项目最多 120 秒。')
+    return board(d)
+  }
+  if(d.count>6)fail('单批最多 6 项，请拆分任务。')
+  kind=d.kind
+  if(/沿用|上一张|刚才那张|上次的图/.test(idea)&&!reference&&kind==='video'){
+    const image=(await allItems()).find(item=>item.type==='image')
+    if(!image)fail('作品库尚无可核实的原图，请添加参考图片。')
+    setImage(image.file,'复用 '+fmt(image.time)+' 的原图')
+  }
+  if(reference&&kind==='image'&&$('brain').value!=='ai')fail('本地文生图不会读取参考图。请移除图片或选择图生视频。')
+  if(reference&&kind==='both')fail('已有参考图。请选择「图生视频」跳过出图，或移除参考图。')
+  if($('brain').value==='ai'){
+    const images=reference?[(await addFiles([],[new File([reference],'ref.png',{type:'image/png'})]))[0].url]:[]
+    const ai=await aiDraft(idea,images)
+    if(!ai)return
+    for(const k of ['scene','motion','negative'])if(ai[k])d[k]=ai[k]
+  }
+  await present(d)
+}
+$('go').onclick=act(createPlan)
+$('idea').onkeydown=e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter')$('go').click()}
+async function present(d){
+  if(!live.length)await refresh()
+  $('plan').hidden=false;$('guide').hidden=true;$('shortcuts').hidden=true
+  $('imagePrompt').hidden=$('styleLabel').hidden=kind==='video'
+  $('videoPrompt').hidden=$('qualityLabel').hidden=$('duration').hidden=kind==='image'
+  $('strategy').options[1].disabled=kind!=='both'
+  $('strategy').options[0].textContent=kind==='both'?'出图后让我选，再做视频':'确认后生成'
+  $('strategy').value='review'
+  $('queue').hidden=true
+  fill({scene:'',motion:'',quality:'',ratio:'',style:'自然',seconds:'',count:1,negative:'',variants:'',continuity:'',...d})
+  page('home')
+  await routes(true)
+  say('可修改计划。确认前不会写入画布或提交任务。')
+}
+async function routes(initial){
+  const prior=stages.map(s=>s.choices[s.index]?.t.tabId)
+  const {preferred={}}=await chrome.storage.local.get('preferred')
+  stages=prepare(live,kind,preferred)
+  $('steps').replaceChildren()
+  if(shots.length)button($('steps'),'返回分镜',()=>{drawShots();page('board')},'link')
+  for(const [i,s] of stages.entries()){
+    const card=el('article',$('steps'))
+    const head=el('h3',card)
+    el('b',head,String(i+1));el('span',head,titles[s.kind])
+    if(!s.choices.length){
+      el('p',card,s.kind==='image'?'请打开带正向提示词和 SaveImage 的单图页，然后刷新。':'请打开带媒体加载器、H3 和 SaveVideo 的图生视频页，然后刷新。')
+      if(kind==='both'&&!i)el('p',card,'已有图片时，改选「图生视频」即可跳过这一步。')
+      const url=(preferred[s.kind]||'').replace(/^handoff:/,'')
+      if(/^https:\/\/(?:[a-z0-9-]+\.)*runninghub\.(cn|ai)\/workflow\/[\w-]+$/i.test(url))
+        button(card,'打开上次成功的'+titles[s.kind]+'页',()=>chrome.tabs.create({url}))
+      button(card,'打开工作台',()=>chrome.tabs.create({url:'https://www.runninghub.cn/workspace'}))
+      continue
+    }
+    const select=el('select',card)
+    select.setAttribute('aria-label',titles[s.kind]+'页面')
+    s.choices.forEach((o,j)=>select.add(new Option((o.duplicate?'同一工作流 · ':'')+o.t.label,j)))
+    let j=initial?-1:s.choices.findIndex(o=>o.t.tabId===prior[i])
+    s.index=j<0?0:j
+    select.value=String(s.index)
+    const note=el('p',card)
+    const describe=()=>{
+      const o=s.choices[s.index]
+      note.textContent=o.why.join(' ')||(s.kind==='video'&&kind==='both'?'自动接收上一步原图，将替换当前参考图。':
+        s.kind==='video'&&reference?'已准备本机参考图，跳过文生图。':o.hints[0]||'已找到可用页面。')
+      if(!o.why.length&&o.key===preferred[s.kind])note.textContent+=' 上次成功使用此工作流。'
+      if(o.duplicate||s.choices.length>1)note.textContent+=' 请核对所选标签页。'
+      note.className=o.why.length?'error':''
+    }
+    describe()
+    select.onchange=()=>{s.index=Number(select.value);describe();budget()}
+    button(card,'查看此页',()=>openTab(s.choices[s.index].t.tabId),'link')
+    if(initial){
+      const defaults=defaultsFor(s.choices[s.index])
+      const values=form()
+      for(const [k,v] of Object.entries(defaults))if(!values[k]&&v&&k!=='ratio')$(k).value=v
+    }
+  }
+  if(reference&&kind==='video'){
+    const img=el('img',$('steps'))
+    img.src=urlOf(reference);img.alt='将使用这张图';img.style.cssText='width:100%;max-height:150px;object-fit:contain'
+  }
+  budget()
+}
+function budget(){
+  const n=Number($('count').value),strategy=$('strategy').value
+  const valid=stages.length&&stages.every(s=>s.choices[s.index]&&!s.choices[s.index].why.length)
+  $('start').disabled=!valid
+  $('budget').textContent=!valid?'工作流尚未就绪，先解决上面的提示。':strategy==='manual'?'仅写入参数，不提交生成。':
+    '本次最多 '+(kind==='both'&&strategy==='auto'?2:n)+' 次生成。'+(kind==='both'&&strategy==='review'?'选中成图后再单独确认视频。':'')+'积分以平台账单为准。'
+}
+$('count').oninput=$('strategy').onchange=budget
+
+const stopCheck=()=>{if(stop)fail('已停止后续步骤，平台上已提交的任务仍需核对。')}
+const status=text=>{$('stage').textContent=text;say(text)}
+const options={check:stopCheck,status}
+async function nextStep(){
+  stopCheck()
+  while(paused&&!stop)await new Promise(r=>setTimeout(r,300))
+  stopCheck()
+}
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'继续':'暂停后续';say(paused?'当前任务结束后暂停。':'继续接力。')}
+$('stop').onclick=()=>{stop=true;paused=false;say('正在停止后续任务，不会取消已发出的请求。')}
+function actions(item,base,i){
+  const values={...base}
+  const extra=base.variants.split('\n').map(x=>x.trim()).filter(Boolean)[i]
+  const style=presets[base.style]
+  if(item.kind==='image')values.scene=[values.scene,style,base.continuity,extra].filter(Boolean).join('，')
+  else values.motion=[values.motion,base.continuity,kind==='video'?extra:''].filter(Boolean).join('，')
+  if(+base.count>1)values.seed=crypto.getRandomValues(new Uint32Array(1))[0]
+  return {...item,changes:changesFor(item,values)}
+}
+function summarize(steps,n,manual){
+  const label={text:'提示词',width:'宽度',height:'高度',resolution:'质量',prompt:'运镜',seconds:'秒数',aspect_ratio:'画幅',seed:'种子',noise_seed:'种子'}
+  return steps.map(({kind,t,changes})=>titles[kind]+' · '+t.label+'\n'+(changes.map(c=>(label[c.name]||c.name)+'　'+String(c.old).slice(0,42)+' → '+c.value).join('\n')||'沿用当前画布参数')).join('\n\n')+
+   (n>1?'\n本批 '+n+' 项，每项使用独立随机种子。':'')+'\n网页可能自动保存。'+(manual?'仅写入，不提交。':'可能消耗 RunningHub 积分，不自动重试。')
+}
+async function rememberImage(file,record,values){
+  const image={type:'image',id:record.id,time:Date.now(),file,task:record.task,project:record.project,form:values}
+  await saveItem(image)
+  await archive(record,'已核实 PNG')
+  return image
+}
+function imageCard(container,item){
+  const card=el('div',container)
+  const img=el('img',card)
+  img.alt='已核实原图';img.src=urlOf(item.file)
+  el('small',card,fmt(item.time))
+  button(card,'用这张做视频',async()=>{
+    const current=form()
+    setImage(item.file,'已核实原图')
+    last=item.form||current
+    kind=selected='video'
+    const target=stages.find(s=>s.kind==='video')
+    const tabId=target?.choices[target.index]?.t.tabId
+    await present({...last,motion:current.motion||last.motion||'',quality:current.quality||last.quality,seconds:current.seconds||last.seconds,count:1,variants:''})
+    if(tabId){
+      const i=stages[0].choices.findIndex(o=>o.t.tabId===tabId)
+      if(i>=0){const select=$('steps').querySelector('select');select.value=i;select.onchange()}
+    }
+    $('queue').hidden=true
+  })
+  button(card,'下载 PNG',()=>download(item.file,'image-'+item.time+'.png'))
+  if(container===$('gallery'))button(card,'移除',async()=>{
+    if(await askUser('从本机作品库移除？','请先下载需要保留的原图。不会影响云端文件。','移除')){await removeItem(item.id);await library()}
+  })
+}
+async function runPlan(){
+  const base=form(),n=+base.count,manual=$('strategy').value==='manual'
+  const automatic=kind==='both'&&$('strategy').value==='auto'
+  if(!Number.isInteger(n)||n<1||n>6||((automatic||manual)&&n!==1))fail('自动接力和仅写入均限一项，其他模式支持 1 至 6 项。')
+  if(base.variants.split('\n').filter(x=>x.trim()).length>n)fail('变体数量超过本批数量，请检查。')
+  if(secret(JSON.stringify(base)))fail('请先移除密钥。')
+  if(kind!=='video'&&!base.scene||kind!=='image'&&!base.motion)fail('请填写画面描述和需要的运镜。')
+  if(base.seconds&&(!Number.isInteger(+base.seconds)||+base.seconds<1||+base.seconds>10))fail('H3 单镜时长需要 1 至 10 秒。')
+  const chosen=stages.map(s=>s.choices[s.index])
+  if(chosen.some(c=>!c||c.why.length))fail('请先选择可用工作流。')
+  if(!chosen.length)fail('工作流未就绪，请刷新。')
+  if(kind==='both'&&new URL(chosen[0].t.url).origin!==new URL(chosen[1].t.url).origin)fail('请使用同一站点的两个编辑器。')
+  if(kind==='both'&&chosen[0].key===chosen[1].key)fail('两步需要不同的工作流。')
+  const meta={from:handoffKey(chosen[0].t),to:handoffKey(chosen.at(-1).t),project:activeProject||crypto.randomUUID()}
+  const work=kind==='both'&&!automatic&&!manual?[chosen[0]]:chosen
+  // Each preview uses the previous variant's values, including a return to the original text.
+  const simulated=structuredClone(work)
+  const batches=Array.from({length:n},(_,i)=>simulated.map((c,j)=>{
+    const step=actions(c,base,i)
+    for(const change of step.changes)field(c.t.snap.nodes.find(x=>x.id===change.id),change.name).value=change.value
+    return {...step,t:work[j].t}
+  }))
+  const count=automatic?2:n
+  const preview=batches.map((list,i)=>(n>1?'第 '+(i+1)+' 项\n':'')+summarize(list,n,manual)).join('\n\n')
+  const transfer=!manual&&(automatic||kind==='video'&&reference)
+  const extra=transfer?'\n允许把 PNG 原图上传到指定视频页并替换参考图。':kind==='video'&&!manual?'\n沿用视频画布中的参考图，请先核对缩略图。':''
+  await noPending()
+  if(!await askUser(manual?'核对参数':'确认最多 '+count+' 次生成',preview+extra,manual?'写入参数':'确认生成'))return
+  stop=paused=false
+  $('queue').hidden=false;$('pause').hidden=$('stop').hidden=manual
+  $('pause').textContent='暂停后续'
+  $('results').replaceChildren()
+  $('queue').scrollIntoView({block:'nearest'})
+  const preferences={}
+  try{
+    await locked(async()=>{
+      await noPending()
+      for(const item of work)await checkFree(item.t)
+      for(let index=0;index<n;index++){
+        await nextStep()
+        status('核对第 '+(index+1)+' 项')
+        const batch=batches[index]
+        await writePlan(batch,async()=>{
+          if(!manual)for(const item of batch)await preflight(item,item.kind==='video'&&!!transfer)
+        })
+        if(manual){status('已写入并核对，未提交生成。');return}
+        let image=reference
+        for(const item of batch){
+          await nextStep()
+          if(item.kind==='image'){
+            const result=await imageStage(item,meta,options)
+            image=result.file
+            const entry=await rememberImage(image,result.record,base)
+            imageCard($('results'),entry)
+            status(automatic?'原图已核实。':'图片已保存到本机作品库。')
+          }else{
+            const record=await videoStage(item,image,meta,options)
+            status('视频执行完成 · '+record.task)
+            button($('results'),'查看视频页',()=>openTab(item.t.tabId))
+          }
+          preferences[item.kind]=item.key
+        }
+      }
+      const {preferred={}}=await chrome.storage.local.get('preferred')
+      await chrome.storage.local.set({preferred:{...preferred,...preferences}})
+    })
+    last=base
+    if(!manual&&kind==='both'&&!automatic)status('请选择一张原图继续。尚未提交视频。')
+  }catch(e){
+    status('已停止后续步骤。'+e.message)
+    await displayPending()
+    throw e
+  }finally{
+    $('pause').hidden=$('stop').hidden=true
+    $('queue').scrollIntoView({block:'nearest'})
+  }
+}
+$('start').onclick=act(runPlan)
+
+async function displayPending(){
+  const record=await pending(),box=$('alert')
+  if(record&&box.dataset.pending===record.id&&box.querySelector('input:not([type=file])')?.value&&
+     !box.querySelector('input:not([type=file])').readOnly)return
+  box.dataset.pending=record?.id||''
+  box.replaceChildren();box.hidden=!record
+  if(!record)return
+  const {studioEvidence}=await chrome.storage.session.get('studioEvidence')
+  const evidence=studioEvidence?.id===record.id?studioEvidence:null
+  const task=record.task||evidence?.status?.id
+  el('h2',box,titles[record.kind]+' · '+(task||'回执待核对'))
+  el('p',box,fmt(record.time)+' · '+(evidence?.status?.complete?'平台已完成':record.phase)+'。先核对网页和费用，避免重复提交。')
+  const target=record.kind==='video'?record.to:record.from
+  const {studioWatch:w}=await chrome.storage.session.get('studioWatch')
+  const t=w?.id===record.id?live.find(t=>t.tabId===w.tabId&&t.doc===w.doc&&handoffKey(t)===target):null
+  const origin=t||live.find(t=>handoffKey(t)===target)
+  if(origin)button(box,'查看工作流',()=>openTab(origin.tabId))
+  if(target.startsWith('handoff:https://www.runninghub.cn/'))button(box,'任务与账单',()=>chrome.tabs.create({url:'https://www.runninghub.cn/call-api/bill-task'}))
+  const cards=el('div',box)
+  function list(items){
+    cards.replaceChildren()
+    for(const item of items){
+      el('p',cards,'待核对 · '+item.id+' · '+item.stamp+' · '+item.phase)
+      button(cards,'查看此记录所在页',()=>openTab(item.tabId),'link')
+    }
+    if(!items.length)el('p',cards,'暂无可核对的新任务。没有记录不代表未受理。')
+  }
+  if(evidence)list(evidence.cards)
+  button(box,'核对同工作流其他页',async()=>{list(await findCards(record))},'link')
+  if(t)button(box,'读取原页回执与结果',async()=>{
+    let file
+    await locked(async()=>{
+      if((await pending())?.id!==record.id)fail('记录已更新。')
+      let state=await dispatch(t,{task:'status'})
+      if(!w.ticket||state.ticket!==w.ticket)fail('原页已变化，请从账单核对。')
+      if(!state.confirmed&&state.candidates.length){
+        const id=prompt('请从平台账单核对提交时间和任务号。仅输入本次的完整任务号，未核对请取消。')
+        if(!id)return
+        if(!/^\d{15,24}$/.test(id)||record.seen.includes(id)||!state.candidates.some(c=>c.id===id))fail('任务号不在本次可核对的回执中。')
+        state=await dispatch(t,{task:'match',ticket:w.ticket,id})
+      }
+      if(!state.confirmed||!state.id||task&&task!==state.id)fail('未取得一致的回执。请核对平台记录。')
+      if(state.waiting||state.active||state.phase!=='执行完成')fail(state.phase)
+      const done={...record,task:state.id}
+      if(record.kind==='image'){
+        if(!record.proof?.save)fail('原始记录缺少保存节点，请选择已下载的 PNG。')
+        file=await originalFor(t,state,record.proof)
+        await rememberImage(file,done,last)
+      }else await archive(done,'视频完成')
+      say('已从原页核实结果，未重复提交。')
+    })
+    await displayPending()
+    if(file){setImage(file,'已恢复的原图');kind=selected='video';await present({motion:last.motion||''})}
+  })
+  if(record.kind==='image'&&record.proof){
+    const number=el('input',box)
+    number.placeholder='输入在账单中核实的图片任务号'
+    if(task){number.value=task;number.readOnly=true}
+    const input=el('input',box)
+    input.type='file';input.accept='image/png';input.hidden=true
+    button(box,'用已下载原图续接',()=>input.click())
+    input.onchange=act(async()=>{
+      const file=input.files[0];input.value=''
+      if(!file)return
+      if(!task&&!/^\d{15,24}$/.test(number.value.trim()))fail('请先核实并填写完整的图片任务号。')
+      if(record.seen.includes(number.value.trim()))fail('这是提交前已有的任务。')
+      await checkOriginal(file,record.proof)
+      if(!await askUser('确认任务与原图对应？','已核对原图尺寸和执行参数。请确认任务 '+number.value.trim()+' 的提交时间和下载来源。只恢复原图，不会提交生成。','保存并继续'))return
+      await locked(async()=>{
+        if((await pending())?.id!==record.id)fail('记录有变化，请重新读取。')
+        if(t){
+          const state=await dispatch(t,{task:'status'})
+          if(state.ticket===w.ticket){
+            if(state.confirmed&&state.id!==number.value.trim())fail('原页任务号与填写的任务号不匹配。')
+            if(state.active||state.sending)fail('原页仍在运行，请先核对。')
+            if(state.waiting)await dispatch(t,{task:'release',ticket:state.ticket})
+          }
+        }
+        await rememberImage(file,{...record,task:number.value.trim()},last)
+      })
+      await displayPending()
+      setImage(file,'已恢复的原图')
+      kind=selected='video'
+      await present({motion:last.motion||''})
+    })
+  }
+  button(box,'核对后结束跟踪',async()=>{
+    if(!await askUser('结束跟踪？','确认平台任务已结束或未被受理。结束跟踪不会取消任务，重做可能重复扣费。','已核对，结束'))return
+    await locked(async()=>{
+      if((await pending())?.id!==record.id)fail('记录已变化。')
+      if(t){
+        const state=await dispatch(t,{task:'status'})
+        const {studioWatch:w}=await chrome.storage.session.get('studioWatch')
+        if(w?.id===record.id&&state.ticket===w.ticket&&(state.waiting||state.active))
+          await dispatch(t,{task:'release',ticket:state.ticket})
+      }
+      await archive({...record,task},'手动核对')
+    })
+    await displayPending()
+    say('已结束本次跟踪，没有重试。')
+  },'link')
+}
+
+async function saveProject(){
+  const title=prompt('本机项目名称',($('idea').value||$('scene').value||'未命名作品').slice(0,30))
+  if(!title?.trim())return
+  const data=projectData({version:1,title:title.trim(),form:form(),goal:$('idea').value,kind:kind||'story',shots})
+  await saveItem(data);activeProject=data.id
+  say('已保存到本机作品库。导出项目时不含原始媒体。')
+}
+$('saveProject').onclick=$('saveBoard').onclick=act(saveProject)
+$('import').onchange=act(async e=>{
+  const f=e.target.files[0];e.target.value=''
+  if(!f)return
+  if(f.size>1024*1024)fail('项目文件过大。')
+  await saveItem(projectData(JSON.parse(await f.text())))
+  await library()
+})
+async function library(){
+  page('projects')
+  const items=await allItems()
+  for(const id of ['saved','gallery','log'])$(id).replaceChildren()
+  for(const item of items){
+    if(item.type==='image'){imageCard($('gallery'),item);continue}
+    const card=el('article',$('saved'))
+    el('h3',card,item.title);el('p',card,fmt(item.time)+' · '+item.shots.length+' 镜')
+    button(card,'打开',async()=>{
+      clearFile();activeProject=item.id;shots=structuredClone(item.shots);kind=selected=item.kind
+      $('idea').value=item.goal;fill(item.form)
+      if(['story','imitate'].includes(kind)||shots.length){drawShots();page('board')}
+      else await present(item.form)
+    })
+    button(card,'导出',()=>download(new Blob([JSON.stringify(item,null,2)],{type:'application/json'}),'project-'+item.time+'.json'))
+    button(card,'删除',async()=>{
+      if(await askUser('删除本机项目？','请先导出需要保留的项目。不会影响云端或原图。','确认删除')){
+        await removeItem(item.id);await library()
+      }
+    },'link')
+  }
+  if(!$('saved').children.length)el('p',$('saved'),'暂无项目。生成计划后可以保存。')
+  if(!$('gallery').children.length)el('p',$('gallery'),'暂无原图。')
+  const {studioLog=[]}=await chrome.storage.local.get('studioLog')
+  const paid=studioLog.filter(i=>typeof i.cost==='number')
+  $('spend').textContent='最近 '+studioLog.length+' 项 · 已核对 '+paid.length+' 项，共 '+paid.reduce((n,i)=>n+i.cost,0).toFixed(2)+' 积分。未填费用不计入。'
+  for(const entry of studioLog){
+    const card=el('article',$('log'))
+    el('h3',card,titles[entry.kind]+' · '+entry.result)
+    el('p',card,fmt(entry.time)+' · '+(entry.task||'无编号'))
+    const cost=el('input',card)
+    cost.type='number';cost.min='0';cost.step='.01';cost.placeholder='按账单填实际积分';cost.value=entry.cost??''
+    button(card,'记录积分',async()=>{
+      if(!cost.value||!cost.checkValidity())fail('请填入正确的账单积分。')
+      await locked(async()=>{
+        const {studioLog:updated}=await chrome.storage.local.get('studioLog')
+        const current=updated.find(r=>r.id===entry.id)
+        if(!current)fail('账单记录已更新。')
+        current.cost=Number(cost.value)
+        await chrome.storage.local.set({studioLog:updated})
+      })
+      await library()
+    },'link')
+    if((entry.to||'').startsWith('handoff:https://www.runninghub.cn/'))button(card,'查账单',()=>chrome.tabs.create({url:'https://www.runninghub.cn/call-api/bill-task'}),'link')
+  }
+}
+function move(list,index,change){
+  const to=index+change
+  if(to>=0&&to<list.length)list.splice(to,0,list.splice(index,1)[0])
+}
+$('editBoard').onclick=()=>{drawShots();page('board')}
+function drawShots(){
+  const root=$('shots');root.replaceChildren()
+  shots.forEach((s,i)=>{
+    const row=el('article',root)
+    el('h3',row,'镜头 '+(i+1))
+    for(const [key,label] of [['scene','画面'],['motion','运镜'],['seconds','时长（秒）'],['caption','字幕']]){
+      const field=el('label',row,label),input=el(['scene','motion'].includes(key)?'textarea':'input',field)
+      if(key==='seconds'){input.type='number';input.min=1;input.max=10}
+      if(key==='caption')input.maxLength=51
+      input.value=s[key]||''
+      input.oninput=()=>{s[key]=key==='seconds'?Number(input.value):input.value}
+    }
+    button(row,'制作这个镜头',async()=>{
+      if(!s.scene||!s.motion||!Number.isInteger(s.seconds)||s.seconds<1||s.seconds>10)fail('请填写画面、运镜和 1 至 10 秒的时长。')
+      kind=selected='both'
+      reference=null
+      await present({...s,continuity:$('continuity').value,style:$('style').value})
+    })
+    button(row,'上移',()=>{move(shots,i,-1);drawShots()})
+    button(row,'下移',()=>{move(shots,i,1);drawShots()})
+    button(row,'移除',()=>{shots.splice(i,1);drawShots()},'link')
+  })
+}
+async function board(d={}){
+  const text=$('idea').value
+  kind=frames.length?'imitate':'story'
+  if($('brain').value==='ai'&&(frames.length||text)){
+    const result=await aiDraft(text,frames.map(f=>f.url),'story')
+    if(!result)return
+    shots=result.shots.length?result.shots:shotList(result.scene,d.seconds||15)
+  }else if(frames.length){
+    shots=frames.map(f=>({scene:'参考 '+f.time+' 秒画面，填写场景和主体',motion:'保持构图，平稳运镜',seconds:5,caption:''}))
+  }else shots=shotList(d.scene||text||'填写画面描述',Number(d.seconds)||15)
+  $('frames').replaceChildren()
+  for(const f of frames){
+    const unit=el('div',$('frames'))
+    const img=el('img',unit);img.src=f.url;img.alt='取样帧'
+    el('small',unit,f.time+' 秒')
+    button(unit,'用此帧做视频',async()=>{
+      const image=new Image()
+      image.src=f.url;await image.decode()
+      const c=document.createElement('canvas');c.width=image.width;c.height=image.height
+      c.getContext('2d').drawImage(image,0,0)
+      const png=await new Promise(ok=>c.toBlob(ok))
+      setImage(png,'本机取样帧')
+      kind=selected='video'
+      await present({motion:'保持主体一致，镜头平稳推进'})
+    },'link')
+  }
+  drawShots();page('board')
+  say(frames.length?'取样帧仅用于参考。核对运镜和脚本后逐镜制作。':'分镜可逐镜修改，保存项目后可再次打开。')
+}
+$('addShot').onclick=()=>{if(shots.length>=24)return say('最多 24 镜。',true);shots.push({scene:'',motion:'',seconds:5,caption:''});drawShots()}
+function timeline(){
+  const root=$('timeline');root.replaceChildren()
+  if(voice){
+    el('p',root,'旁白 · '+voice.name)
+    button(root,'移除旁白',()=>{voice=null;timeline()},'link')
+  }
+  clips.forEach((c,i)=>{
+    const row=el('article',root)
+    el('h3',row,(i+1)+' · '+c.file.name);el('p',row,c.summary)
+    for(const [key,title] of [['start','入点（秒）'],['end','出点（秒）'],['caption','字幕']]){
+      const label=el('label',row,title),input=el('input',label)
+      input.value=c[key]
+      if(key==='caption')input.maxLength=51
+      else{input.type='number';input.step='.01'}
+      input.oninput=()=>{c[key]=key==='caption'?input.value:Number(input.value)}
+    }
+    button(row,'上移',()=>{move(clips,i,-1);timeline()})
+    button(row,'下移',()=>{move(clips,i,1);timeline()})
+    button(row,'移除',()=>{clips.splice(i,1);timeline()})
+    button(row,'AI 复核',async()=>{
+      const result=await aiDraft(shots[i]?.scene||'核对画面稳定性和连贯程度',c.frames.map(f=>f.url),'review')
+      if(result)el('p',row,result.review||result.scene)
+    })
+  })
+}
+$('clips').onchange=act(async e=>{
+  const files=[...e.target.files];e.target.value=''
+  if(clips.length+files.length>24)fail('最多 24 段。')
+  for(const file of files){
+    const shot=shots[clips.length]
+    const report=await sample(file,6,{...form(),seconds:shot?.seconds||form().seconds})
+    clips.push({file,...report,start:0,end:report.duration,caption:shot?.caption||''})
+    timeline()
+  }
+})
+$('voice').onchange=e=>{voice=e.target.files[0];e.target.value='';timeline()}
+$('render').onclick=act(async()=>{
+  editorController=new AbortController()
+  $('cancelRender').hidden=false
+  try{
+    const movie=await compose({clips:clips.map(c=>({...c})),voice,ratio:$('outputRatio').value,canvas:$('monitor'),progress:say,signal:editorController.signal})
+    $('movie').replaceChildren()
+    const preview=el('video',$('movie'))
+    preview.src=urlOf(movie);preview.controls=true;preview.muted=true
+    const name='studio-'+Date.now()+(movie.type.includes('mp4')?'.mp4':'.webm')
+    button($('movie'),'下载成片',()=>download(movie,name))
+    say('已合成，请预览后下载。')
+  }finally{$('cancelRender').hidden=true}
+})
+$('cancelRender').onclick=()=>editorController?.abort()
+$('start').onclick=act(runPlan)
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if(!busy&&((area==='local'&&changes.studioPending)||(area==='session'&&changes.studioEvidence)))displayPending().catch(e=>say(e.message,true))
+})
+refresh().then(displayPending).catch(e=>say(e.message,true))

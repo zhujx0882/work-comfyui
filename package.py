@@ -13,9 +13,13 @@ out = Path(sys.argv[1]) if len(sys.argv)>1 else Path.home()/'Downloads'
 out.mkdir(exist_ok=True, parents=True)
 archive = out/f'RunningHub-Copilot-{version}.zip'
 files = [ext/name for name in (
+    'studio.html','studio.css','studio.js','director.js','engine.js','recovery.js','library.js','film.js',
     'manifest.json','canvas.js','file.js','media.js','panel.css','panel.html',
-    'manual.html','manual.css','manual.js','chain.js','panel.js','route.js','attachments.js','plan.js','structure.js','worker.js','icon16.png','icon32.png',
+    'manual.html','manual.css','manual.js','chain.js','bridge.js','panel.js','route.js','attachments.js','plan.js','structure.js','worker.js','icon16.png','icon32.png',
     'icon48.png','icon128.png')] + [root/'使用说明.md']
+missing = {p.name for p in ext.iterdir() if p.is_file() and not p.name.startswith('.')} - {p.name for p in files}
+if missing:
+    raise ValueError(f'Unlisted extension files: {sorted(missing)}')
 content = {p.name:p.read_bytes() for p in files}
 for name,data in content.items():
     if not name.endswith('.png') and re.search(rb'sk-[a-zA-Z0-9_-]{14,}|/Users/|Bearer [a-zA-Z0-9_-]{14,}',data):

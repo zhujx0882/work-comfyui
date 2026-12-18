@@ -49,3 +49,32 @@ assert.match(mediaPlan[0].hints.join(''),/媒体列表有 1 张图片/)
 assert.match(mediaPlan[1].hints.join(''),/断开 #8.images/)
 assert.doesNotMatch(JSON.stringify(mediaPlan),/private/)
 console.log('PASS • prioritize internal H3 media and flag the incompatible direct input without leaking filenames')
+
+const {draft,shotList,validateCreative}=await import('./Chrome扩展/director.js')
+const task=draft('生成一张雪山湖畔的红舟照片，再做成 5 秒视频')
+assert.equal(task.kind,'both')
+assert.equal(task.scene,'雪山湖畔的红舟照片')
+assert.equal(task.seconds,5)
+assert.equal(draft('沿用上一张图，只改镜头，缓慢向右平移').kind,'video')
+assert.equal(draft('制作10秒竖屏视频').ratio,'9:16')
+assert.deepEqual(shotList('远山。湖面。小船',12).map(x=>x.seconds),[5,5,2])
+assert.equal(validateCreative({review:'可用'}).review,'可用')
+assert.throws(()=>validateCreative({op:{action:'delete'}}))
+console.log('PASS • creative prompts, reuse, shot durations and structured response filtering')
+const named={resolution:'480P',aspect_ratio:'16:9',seconds:5}
+const n={id:13,type:'MiniMaxH3Easy',inputs:Object.keys(named).map(name=>({name,widget:{name}})),
+ widgets_values:Object.values(named),widgets_values_named:named}
+const sampler={id:14,type:'SelfLiftAvatarH3Sampler',inputs:[{name:'seed',widget:{name:'seed'}}],
+ widgets_values:[1,'fixed'],widgets_values_named:{seed:1,control_after_generate:'fixed'}}
+const graph=fileGraph({nodes:[n,sampler],links:[]},'test')
+const {nodes,token}=await canvas({},graph)
+assert.deepEqual(nodes[0].fields.map(f=>f.name),Object.keys(named))
+assert.deepEqual(nodes[1].fields.map(f=>f.name),['seed'])
+const change=await canvas({token,changes:[{id:'13',name:'seconds',old:5,value:10}]},graph)
+assert.ok(change.ok,change.error)
+assert.equal(named.seconds,10)
+assert.equal(n.widgets_values[2],10)
+named.seconds=6
+const conflict=await tab({nodes:[n],links:[]})
+assert.equal(conflict.snap.nodes[0].fields.some(f=>f.name==='seconds'),false)
+console.log('PASS • H3 offline mirrored duration and sampler seed with conflict exclusion')

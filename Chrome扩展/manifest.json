@@ -2,12 +2,12 @@
   "manifest_version": 3,
   "name": "工作流智驾 · RunningHub",
   "description": "在侧栏管理多个 RunningHub 画布，支持中文指令、参数自驾、素材替换、结构编辑、撤销与任务反馈。",
-  "version": "0.12.0",
+  "version": "0.18.0",
   "minimum_chrome_version": "116",
-  "permissions": ["scripting", "sidePanel", "storage"],
+  "permissions": ["scripting", "sidePanel", "storage", "alarms"],
   "host_permissions": ["https://*.runninghub.cn/*","https://*.runninghub.ai/*","https://api.deepseek.com/*"],
-  "background": {"service_worker": "worker.js"},
-  "side_panel": {"default_path": "panel.html"},
+  "background": {"service_worker": "worker.js","type":"module"},
+  "side_panel": {"default_path": "studio.html"},
   "icons": {"16":"icon16.png","32":"icon32.png","48":"icon48.png","128":"icon128.png"},
-  "action": {"default_title":"工作流智驾 · 操作手册与侧栏","default_popup":"manual.html"}
+  "action": {"default_title":"工作流智驾 · 打开创作侧栏"}
 }

@@ -6,12 +6,15 @@ export function intentOf(text){
   if(!s||/(?:不要|别|不用|不需要|无需|不想)(?:再|做|生成|画|制作|创建|出|转|图|文生|视频)|而非|不是|或者|还是|仅解释/.test(s))return ''
   if(/视频模仿|模仿.*视频|复刻.*视频|视频.*(?:复刻|拆解|拆成|提取分镜|转分镜)|(?:拆解|分析).*视频/.test(s))return 'imitate'
   if(/分镜|故事板/.test(s))return 'story'
+  const reuse=/(刚才|刚刚|上次|上一|这|那).{0,5}(张|图|照片)|沿用.*(图|照片)/.test(s)
+  if(reuse&&/视频|动起来|短片|镜头|运镜/.test(s)&&!/重新出图|再画一/.test(s))return 'video'
   const video=/视频|短片|动画|动起来|图生视频|图转视频/.test(s)
-  const image=/文生图|生图|出图|画一|生成一?(?:张|幅)|生成(?:图片|照片|海报)|做一张|绘制/.test(s)
+  const image=/文生图|生图|出图|画一|生成(?:一|\d+)?(?:张|幅)|生成(?:图片|照片|海报)|做一张|绘制/.test(s)
   if(image&&/视频封面|视频海报/.test(s))return 'image'
   if(video&&image)return 'both'
   if(video&&/文生视频|文字直接/.test(s))return ''
   if(video&&/图|照片|首帧|参考|画面|相片/.test(s))return 'video'
+  if(video&&/\d+(?:秒|s)|广告片|宣传片/i.test(s)&&/制作|做|生成|创作/.test(s))return 'both'
   return image?'image':''
 }
 const field=(n,key)=>n?.fields.find(f=>f.name===key)

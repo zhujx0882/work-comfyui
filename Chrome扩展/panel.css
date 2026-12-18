@@ -100,3 +100,4 @@ article p,#status{white-space:pre-wrap}article b{font-size:13px}#history button{
 #routeList article{padding:10px;background:#f3f8f5;border-radius:10px;margin-top:6px;overflow-wrap:anywhere}
 #composer .switch #route{flex:0 0 auto;color:var(--green);background:#fff;border:1px solid #b7d5c4}
 @media(max-width:360px){#composer .switch button{font-size:12px;padding:5px 2px}}
+header>a[href="studio.html"]{color:var(--green);font-size:13px;white-space:nowrap} @media(max-width:370px){header{padding:9px 6px;gap:5px;flex-wrap:wrap} header h1{font-size:15px} header small{letter-spacing:0} header button{padding:6px}}
