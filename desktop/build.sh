@@ -10,7 +10,8 @@ for size in 16 32 128 256 512; do
   sips -z "$((size*2))" "$((size*2))" Assets/Studio.png --out "dist/Studio.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 cp dist/Studio.iconset/icon_128x128.png "$out/Contents/Resources/StudioMark.png"
-iconutil -c icns dist/Studio.iconset -o "$out/Contents/Resources/Studio.icns"
+if [[ -f "$out/Contents/Resources/Studio.icns" ]]; then mv "$out/Contents/Resources/Studio.icns" "dist/old-icon-$$.icns"; fi
+iconutil -c icns dist/Studio.iconset -o "$out/Contents/Resources/StudioPlay.icns"
 cat > "$out/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -22,8 +23,8 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Zhijia</string>
 <key>CFBundleIconFile</key><string>Studio</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.4.0</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>0.4.1</string>
+<key>CFBundleVersion</key><string>7</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -39,8 +40,15 @@ if [[ "${1:-}" = "--install" ]]; then
   link="$HOME/Desktop/智驾AI.app"
   if [[ -e "$dest" ]] && [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$dest/Contents/Info.plist")" != studio.zhijia.yun ]]; then echo '同名应用已存在'; exit 1; fi
   mkdir -p "$HOME/Applications"
+  if [[ -f "$dest/Contents/Resources/Studio.icns" ]]; then mv "$dest/Contents/Resources/Studio.icns" "dist/previous-icon-$$.icns"; fi
   ditto "$out" "$dest"
   codesign --verify --strict "$dest"
   if [[ ! -e "$link" && ! -L "$link" ]]; then ln -s "$dest" "$link"; fi
+  touch "$dest"
+  if [[ -L "$link" && "$(readlink "$link")" = "$dest" ]]; then
+    ln -s "$dest" "$link.new.$$"
+    mv -fh "$link.new.$$" "$link"
+    touch -h "$link"
+  fi
   echo "已安装 $dest"
 fi

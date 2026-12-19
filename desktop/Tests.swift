@@ -46,6 +46,20 @@ import AVFoundation
         try await s.execute(restored)
         let stats=try await c.get("counts")
         precondition(stats["posts"] as? Int==2 && stats["downloads"] as? Int==3 && stats["leaks"] as? Int==0)
+        for (image,ref) in [(nil as String?,false),("test.png",false),("test.png",true)] {
+            let g=m.graph("portrait",720,image:image,seed:5,ref:ref)
+            let params=(g["8"] as! Obj)["inputs"] as! Obj
+            precondition(params["width"] as? Int==736 && params["height"] as? Int==1280)
+        }
+        let vertical=Project(address:addr,shots:["portrait"],width:720,mode:"文生视频")
+        try await s.execute(vertical)
+        let saved=Project.read().first{$0.id==vertical.id}!
+        let asset=AVURLAsset(url:saved.finalURL)
+        let track=try await asset.loadTracks(withMediaType:.video).first!
+        let frame=try await track.load(.naturalSize)
+        let sound=try await asset.loadTracks(withMediaType:.audio)
+        precondition(saved.completed && saved.width==720 && frame==CGSize(width:720,height:1280) && sound.count==1)
+        print("PASS portrait",frame,saved.formatLabel)
         try await cloudTests(c,host)
         print("PASS: endpoint checks, missing nodes, graph validation, missing receipt, no resubmit on restore, two shots, \(duration.seconds)s, \(size), audio=\(audio.count)")
     }

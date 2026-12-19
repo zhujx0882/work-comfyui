@@ -117,6 +117,7 @@ struct Root:View {
     }
     func confirmation(_ p:Project)->String {
         var message="目标 "+(p.cloudID ?? s.client?.root.host ?? "烟火AI")+" · "+p.mode+" · "+String(p.shots.count)+" 项。"
+        message += p.formatLabel+"。"
         message += p.api != nil ? "将上传所选 API 工作流。" : (p.picture==nil ? "将发送分镜文字。":"将发送分镜和所选图片。")
         if p.cloudID != nil && !s.ready {
             message += "若需要开机，将按优云当前费率计费，不设置固定关机时间。"
@@ -215,7 +216,7 @@ struct Root:View {
                         TextEditor(text:$s.draft).font(.system(size:15)).scrollContentBackground(.hidden).padding(6).onChange(of:s.draft){_,_ in s.editing=false}
                     }.frame(height:148).background(soft,in:RoundedRectangle(cornerRadius:13)).overlay(RoundedRectangle(cornerRadius:13).stroke(iris.opacity(0.13)).allowsHitTesting(false))
                     HStack{
-                        Picker("画质",selection:$s.width){Text("480p 试片").tag(864);Text("720p 横屏").tag(1280)}.frame(width:159)
+                        Picker("画质",selection:$s.width){Text("480p 试片").tag(864);Text("720p 横屏 · 16:9").tag(1280);Text("720p 竖屏 · 9:16").tag(720)}.frame(width:222)
                         Spacer()
                         Stepper("智能分镜  \(s.count*5) 秒 · \(s.count) 镜",value:$s.count,in:1...48).fixedSize().onChange(of:s.count){_,n in if s.shots.count != n {s.editing=false}}
                     }
@@ -236,7 +237,9 @@ struct Root:View {
                 }.panel()
             }
             if !s.ready && !s.managed {HStack{note("可先准备分镜，绑定优云后可按需开机。");Spacer();Button("去连接"){s.tab=2}}.panel()}
-            note("每镜 5 秒，串行生成并在 Mac 合成。720p 使用 1280 × 736 采样，合成时居中裁为 1280 × 720。")
+            if s.mode != "API 工作流" {
+                note("每镜 5 秒，串行生成并在 Mac 合成。"+(s.width==720 ? "竖屏 720 × 1280，建议使用 9:16 素材。":(s.width==1280 ? "横屏 1280 × 720。":"试片 864 × 480。")))
+            }
         }
     }
     func submit(){s.perform{try await s.prepare();confirm=true}}
@@ -245,7 +248,7 @@ struct Root:View {
             if s.jobs.isEmpty {VStack(alignment:.leading,spacing:12){heading("还没有生成记录");note("点击创作工作台准备第一个镜头。提交后，每一镜的进度与作品都会保存在这台 Mac。");Button("开始创作"){s.tab=0}.solid()}.panel()}
             ForEach(s.jobs){p in
                 VStack(alignment:.leading,spacing:10){
-                    HStack{heading(p.mode+"  ·  "+p.prefix);Spacer();Text(p.created.formatted()).font(.caption)}
+                    HStack{heading(p.mode+"  ·  "+p.formatLabel+"  ·  "+p.prefix);Spacer();Text(p.created.formatted()).font(.caption)}
                     Text(p.shots.first ?? "").lineLimit(2)
                     ProgressView(value:Double(p.cursor),total:Double(p.shots.count))
                     Text("已下载 \(p.cursor) / \(p.shots.count)  ·  "+(s.active?.id==p.id ? s.status:p.status)).foregroundStyle(iris)

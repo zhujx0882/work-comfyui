@@ -199,7 +199,7 @@ struct Models {
         node("4","VAELoader",["vae_name":audio])
         if let turbo {node("5","LoraLoaderModelOnly",["model":link("1"),"lora_name":turbo,"strength_model":1.0])}
         node("6","MiniMaxH3SigmaShift",["model":link(turbo==nil ? "1":"5"),"shift_video":12.0,"shift_audio":3.0])
-        var inputs:Obj=["clip":link("2"),"vae":link("3"),"prompt":"integrated_multimodal_description: "+text+"\nsound_effects: natural location sound, no speech, no music","width":width,"height":width==1280 ? 736:480,"length":124]
+        var inputs:Obj=["clip":link("2"),"vae":link("3"),"prompt":"integrated_multimodal_description: "+text+"\nsound_effects: natural location sound, no speech, no music","width":width==720 ? 736:width,"height":width==720 ? 1280:(width==1280 ? 736:480),"length":124]
         if let image {
             node("7","LoadImage",["image":image])
             inputs[ref ? "ref_images.ref_image_1":"first_frame"]=link("7")
@@ -225,6 +225,7 @@ struct Project:Codable,Identifiable {
     var address:String
     var shots:[String]
     var width:Int
+    var formatLabel:String {api != nil ? "原工作流尺寸":(width==720 ? "720 × 1280 竖屏":(width==1280 ? "1280 × 720 横屏":"864 × 480 试片"))}
     var mode:String
     var picture:String?
     var remoteImage:String?
@@ -253,7 +254,7 @@ struct Project:Codable,Identifiable {
         let files=(try? FileManager.default.contentsOfDirectory(at:library,includingPropertiesForKeys:nil)) ?? []
         return files.compactMap{folder -> Project? in
             guard let d=try? Data(contentsOf:folder.appendingPathComponent("project.json")),let p=try? JSONDecoder().decode(Project.self,from:d),p.id.uuidString==folder.lastPathComponent,
-                  !p.shots.isEmpty,p.cursor>=0,p.cursor<=p.shots.count,[864,1280].contains(p.width) else{return nil}
+                  !p.shots.isEmpty,p.cursor>=0,p.cursor<=p.shots.count,[864,1280,720].contains(p.width) else{return nil}
             return p
         }.sorted{$0.created>$1.created}
     }
@@ -263,7 +264,7 @@ enum Film {
         let composition=AVMutableComposition()
         guard !clips.isEmpty,let video=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw Issue("无法建立视频轨。")}
         let audio=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid)
-        let size=CGSize(width:width,height:width==1280 ? 720 : 480)
+        let size=CGSize(width:width,height:width==720 ? 1280:(width==1280 ? 720 : 480))
         var cursor=CMTime.zero, instructions=[AVMutableVideoCompositionInstruction]()
         for url in clips {
             let asset=AVURLAsset(url:url)
