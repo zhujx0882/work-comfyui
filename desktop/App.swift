@@ -1,0 +1,192 @@
+import SwiftUI
+
+let teal=Color(red:0.02,green:0.48,blue:0.45)
+let ink=Color(red:0.09,green:0.16,blue:0.22)
+let soft=Color(red:0.94,green:0.956,blue:0.966)
+let imagePage=URL(string:"https://www.compshare.cn/images/Sl6kifuvS3Bz")!
+let console=URL(string:"https://console.compshare.cn/")!
+extension View{
+    func panel()->some View{self.padding(20).frame(maxWidth:.infinity,alignment:.leading).background(.white,in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).stroke(Color.black.opacity(0.06)))}
+    func solid()->some View{self.buttonStyle(.borderedProminent).tint(teal).controlSize(.large)}
+}
+struct Root:View {
+    @StateObject var s=Studio()
+    @State var confirm=false
+    @State var forget=false
+    @State var showError=false
+    @State var started=false
+    @State var sshOpen=true
+    @State var retry:Project?
+    let pages=["创作工作台","生成记录","云端连接"]
+    let icons=["square.and.pencil","film.stack","cloud"]
+    func note(_ str:String)->some View{Text(str).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+    func heading(_ str:String)->some View{Text(str).font(.system(size:16,weight:.semibold))}
+    var body:some View {
+        HStack(spacing:0){
+            VStack(alignment:.leading,spacing:10){
+                HStack(spacing:10){
+                    Image(systemName:"waveform.path.ecg.rectangle.fill").font(.system(size:27)).foregroundStyle(.mint)
+                    Text("智驾 AI").font(.system(size:21,weight:.bold))
+                }.padding(.bottom,24)
+                ForEach(0..<3,id:\.self){i in
+                    Button{ s.tab=i } label:{
+                        HStack(spacing:12){Image(systemName:icons[i]).frame(width:20);Text(pages[i]).font(.system(size:14,weight:.medium));Spacer()}
+                            .padding(11).background(s.tab==i ? .white.opacity(0.14):.clear,in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                }
+                Spacer()
+                VStack(alignment:.leading,spacing:10){
+                    HStack{Circle().fill(s.ready ? Color.mint:Color.orange).frame(width:7,height:7);Text(s.ready ? "已连接":"未连接").font(.headline)}
+                    Text("优云智算  /  烟火AI").font(.subheadline)
+                    Text(s.status).font(.callout).foregroundStyle(.white.opacity(0.76)).fixedSize(horizontal:false,vertical:true)
+                    if s.busy {ProgressView().controlSize(.small)}
+                }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:12))
+                Link("优云控制台  ↗",destination:console).foregroundStyle(.mint).padding(.leading,8).padding(.top,8)
+            }.foregroundStyle(.white).padding(18).padding(.vertical,12).frame(width:214).background(ink)
+            VStack(alignment:.leading,spacing:18){
+                HStack{
+                    Text(pages[s.tab]).font(.system(size:25,weight:.bold)).foregroundStyle(ink)
+                    Spacer()
+                    if s.tab==1 {
+                        Button("打开作品目录"){try? FileManager.default.createDirectory(at:Project.library,withIntermediateDirectories:true);NSWorkspace.shared.open(Project.library)}
+                    }else{Text("MiniMax H3").font(.headline).foregroundStyle(teal)}
+                }
+                ScrollView {
+                    VStack(alignment:.leading,spacing:16){
+                        if s.tab==0 {creator.disabled(s.busy)}
+                        else if s.tab==1 {history}
+                        else {settings.disabled(s.busy)}
+                    }.padding(.bottom,15).padding(.trailing,8)
+                }
+            }.padding(28).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).background(soft)
+        }.onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in s.tunnel?.stop()}
+        .frame(minWidth:925,minHeight:690).tint(teal).preferredColorScheme(.light)
+        .onAppear{if !started{started=true;s.load()}}
+        .onChange(of:s.error){_,v in if !v.isEmpty {showError=true}}
+        .alert("清除当前网关密码和 DeepSeek 密钥？",isPresented:$forget){
+            Button("取消",role:.cancel){}
+            Button("清除",role:.destructive){do{try s.forget()}catch{s.error=error.localizedDescription}}
+        }message:{Text("仅清除这台 Mac 上智驾桌面版当前使用的凭据，不影响插件、云端和生成记录。")}
+        .alert("智驾提示",isPresented:$showError){Button("知道了"){s.error=""}}message:{Text(s.error)}
+        .alert("提交到烟火AI？",isPresented:$confirm){
+            Button("取消",role:.cancel){s.pending=nil}
+            Button("确认提交"){if let p=s.pending{s.perform{try await s.execute(p)}};s.pending=nil}
+        }message:{if let p=s.pending{Text("目标为 \(s.client?.root.host ?? "")。\(p.mode)，\(p.shots.count) 项。\(p.api != nil ? "会原样发送所选 API 工作流，请仅使用可信文件。":"将发送分镜文字"+(p.picture==nil ? "。":"和所选图片。"))优云按开机时间计费，完成后请在控制台关机。")}}
+        .alert("重新提交未完成的镜头？",isPresented:Binding(get:{retry != nil},set:{if !$0{retry=nil}})){
+            Button("取消",role:.cancel){}
+            Button("确认云端已失败，重做"){if var p=retry{p.receipt=nil;s.perform{try await s.execute(p)}}}
+        }message:{Text("仅在已确认原任务失败或未被受理时使用。旧任务若仍在运行，会造成重复计算和费用。")}
+    }
+    var settings:some View{
+        Group{
+            VStack(alignment:.leading,spacing:12){
+                HStack{heading("连接烟火AI");Spacer();Link("镜像部署页  ↗",destination:imagePage)}
+                note("优云智算  ·  RTX 4090 24GB  /  94–96GB 内存  /  按量计费")
+                DisclosureGroup("优云 SSH 安全连接（公网 HTTP 入口使用）", isExpanded:$sshOpen){
+                    VStack(alignment:.leading,spacing:8){
+                        TextField("ssh -p 端口 root@地址",text:$s.sshCommand)
+                        TextField("ssh-ed25519 主机公钥",text:$s.hostKey)
+                        note("在优云网页终端用 cat /etc/ssh/ssh_host_ed25519_key.pub 查看主机公钥。只填写公钥。")
+                        SecureField("实例 SSH 密码 · 只用于本次连接，不保存",text:$s.loginSecret)
+                        HStack{
+                            Button("打开隧道并检查环境"){s.perform{try await s.openTunnel()}}.solid().disabled(s.loginSecret.isEmpty)
+                            if s.tunnel != nil {Button("断开隧道"){s.disconnect()}}
+                        }
+                    }.padding(.vertical,8)
+                }
+                TextField("优云 HTTPS 应用地址或 http://127.0.0.1:18189",text:$s.address).disabled(s.tunnel != nil).onChange(of:s.address){_,_ in s.reset()}
+                SecureField("烟火AI 网关密码 · 用户名 yanhuo",text:$s.gateway).onChange(of:s.gateway){_,_ in s.ready=false;s.report="";s.device="";s.status="等待连接烟火AI"}
+                note("使用优云提供的 HTTPS 网关或本机安全隧道。不要填 SSH 密码、账号密码或 JupyterLab 地址。")
+                HStack{
+                    Button("连接并检查环境"){s.perform{try await s.connect()}}.solid().disabled(s.address.clean.isEmpty)
+                    Text("仅检查节点、模型和队列").foregroundStyle(.secondary)
+                }
+                if !s.device.isEmpty {Text(s.device).font(.headline).foregroundStyle(teal)}
+                if !s.report.isEmpty {Text(s.report).font(.system(.callout,design:.monospaced)).textSelection(.enabled)}
+            }.panel()
+            VStack(alignment:.leading,spacing:12){
+                heading("DeepSeek 写作助手")
+                HStack{SecureField("独立应用的 API 密钥（可选）",text:$s.key);TextField("模型名称",text:$s.model).frame(width:180)}
+                note("密钥保存在此 Mac 的钥匙串。仅点「智能分镜」时发送创作要求，图片不会发给 DeepSeek。手写分镜可离线编辑。")
+                HStack{Button("保存设置"){do{try s.save()}catch{s.error=error.localizedDescription}};Text(s.stateText).foregroundStyle(teal);Spacer();Button("清除本机凭据…"){forget=true}}
+            }.panel()
+            note("关闭智驾不会关闭优云实例。临时不用时请在优云控制台关机，另购存储可能继续计费。")
+        }.textFieldStyle(.roundedBorder).controlSize(.large)
+    }
+    var creator:some View {
+        Group{
+            VStack(alignment:.leading,spacing:14){
+                Picker("生成方式",selection:$s.mode){ForEach(["文生视频","首帧视频","参考图视频","API 工作流"],id:\.self){Text($0)}}.pickerStyle(.segmented).labelsHidden().onChange(of:s.mode){_,_ in s.editing=false}
+                if s.mode=="API 工作流" {
+                    heading("使用自己的 ComfyUI 工作流")
+                    Button(s.custom?.lastPathComponent ?? "选择 API JSON…"){s.choose(true)}
+                    note("仅限已配置好的 API 格式 JSON，需包含视频保存节点。将按文件中的参数运行一次，保留原始 MP4。")
+                    Button("检查并预览提交"){submit()}.solid().disabled(!s.ready || s.custom==nil)
+                }else{
+                    if s.mode != "文生视频" {
+                        HStack{
+                            if let file=s.image,let img=NSImage(contentsOf:file){Image(nsImage:img).resizable().scaledToFit().frame(width:92,height:60)}
+                            Button(s.image?.lastPathComponent ?? "选择图片…"){s.choose(false)}
+                            note(s.mode=="首帧视频" ? "所有镜头都从这张图起始。":"各镜共用此图，需云端 ref2va。")
+                        }
+                    }
+                    heading("想拍什么？")
+                    ZStack(alignment:.topLeading){
+                        if s.draft.isEmpty {Text("例如，拍两位朋友在海边散步、追浪和拾贝，最后坐在礁石上看日落。").foregroundStyle(.secondary).padding(10)}
+                        TextEditor(text:$s.draft).font(.system(size:15)).scrollContentBackground(.hidden).padding(6).onChange(of:s.draft){_,_ in s.editing=false}
+                    }.frame(height:112).background(soft,in:RoundedRectangle(cornerRadius:9))
+                    HStack{
+                        Picker("画质",selection:$s.width){Text("480p 试片").tag(864);Text("720p 横屏").tag(1280)}.frame(width:159)
+                        Spacer()
+                        Stepper("智能分镜  \(s.count*5) 秒 · \(s.count) 镜",value:$s.count,in:1...48).fixedSize().onChange(of:s.count){_,n in if s.shots.count != n {s.editing=false}}
+                    }
+                    HStack{
+                        Button("手动分镜 · 每行一镜"){s.perform{try await s.plan(false)}}.disabled(s.draft.clean.isEmpty)
+                        Spacer()
+                        Button("DeepSeek 智能分镜"){s.perform{try await s.plan(true)}}.solid().disabled(s.draft.clean.isEmpty)
+                    }
+                }
+            }.panel()
+            if s.editing && s.mode != "API 工作流" {
+                VStack(alignment:.leading,spacing:12){
+                    heading("分镜预览  ·  \(s.shots.count) 镜  /  \(s.shots.count*5) 秒")
+                    ForEach(s.shots.indices,id:\.self){i in
+                        HStack(alignment:.top){Text(String(format:"%02d",i+1)).monospacedDigit().foregroundStyle(teal);TextField("分镜描述",text:$s.shots[i],axis:.vertical).textFieldStyle(.roundedBorder).lineLimit(2...10)}
+                    }
+                    Button("预览并确认生成"){submit()}.solid().disabled(!s.ready)
+                }.panel()
+            }
+            if !s.ready {HStack{note("可先准备分镜，提交前需连接云端。");Spacer();Button("去连接"){s.tab=2}}.panel()}
+            note("每镜 5 秒，串行生成并在 Mac 合成。720p 使用 1280 × 736 采样，合成时居中裁为 1280 × 720。")
+        }
+    }
+    func submit(){s.perform{try await s.prepare();confirm=true}}
+    var history:some View {
+        Group{
+            if s.jobs.isEmpty {VStack(alignment:.leading,spacing:12){heading("还没有生成记录");note("点击创作工作台准备第一个镜头。提交后，每一镜的进度与作品都会保存在这台 Mac。");Button("开始创作"){s.tab=0}.solid()}.panel()}
+            ForEach(s.jobs){p in
+                VStack(alignment:.leading,spacing:10){
+                    HStack{heading(p.mode+"  ·  "+p.prefix);Spacer();Text(p.created.formatted()).font(.caption)}
+                    Text(p.shots.first ?? "").lineLimit(2)
+                    ProgressView(value:Double(p.cursor),total:Double(p.shots.count))
+                    Text("已下载 \(p.cursor) / \(p.shots.count)  ·  "+(s.active?.id==p.id ? s.status:p.status)).foregroundStyle(teal)
+                    if let id=p.receipt{Text("任务号  "+id).textSelection(.enabled).font(.caption)}
+                    HStack{
+                        Button("作品目录"){NSWorkspace.shared.open(p.folder)}
+                        if p.completed {Button("定位成片"){NSWorkspace.shared.activateFileViewerSelecting([p.finalURL])}}
+                        if p.api==nil {Button("用这组分镜再创作"){s.mode=p.mode;s.draft=p.shots.joined(separator:"\n");s.width=p.width;s.count=p.shots.count;s.image=p.picture.map{URL(fileURLWithPath:$0)};s.tab=0}.disabled(s.busy)}
+                        Spacer()
+                        if s.active?.id==p.id {Button(s.pause ? "暂停中":"暂停后续提交"){s.pause=true}.disabled(s.pause)}
+                        else if !p.completed {
+                            if p.receipt != nil{Button("失败重做…"){retry=p}.disabled(s.busy || !s.ready)}
+                            Button("核对并继续"){s.perform{try await s.execute(p)}}.disabled(s.busy || !s.ready)
+                        }
+                    }
+                }.panel()
+            }
+        }
+    }
+}
+struct ZJApp:App {
+    var body:some Scene {Window("智驾 AI · 创作工作台",id:"studio"){Root()}.defaultSize(width:1050,height:760).windowResizability(.contentMinSize)}
+}

@@ -1,0 +1,45 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+out="$PWD/dist/智驾AI.app"
+mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources" dist/Studio.iconset
+export MACOSX_DEPLOYMENT_TARGET=15.0
+swiftc -parse-as-library Engine.swift Tunnel.swift Studio.swift App.swift -o "$out/Contents/MacOS/Zhijia" -framework SwiftUI -framework AVFoundation -framework Security
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" ../Chrome扩展/icon128.png --out "dist/Studio.iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$((size*2))" "$((size*2))" ../Chrome扩展/icon128.png --out "dist/Studio.iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns dist/Studio.iconset -o "$out/Contents/Resources/Studio.icns"
+cat > "$out/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>CFBundleIdentifier</key><string>studio.zhijia.yun</string>
+<key>CFBundleName</key><string>智驾AI</string>
+<key>CFBundleDisplayName</key><string>智驾AI</string>
+<key>CFBundleExecutable</key><string>Zhijia</string>
+<key>CFBundleIconFile</key><string>Studio</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1.2</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>
+PLIST
+codesign --force --sign - "$out"
+codesign --verify --strict "$out"
+plutil -lint "$out/Contents/Info.plist"
+if [[ "${1:-}" = "--install" ]]; then
+  dest="$HOME/Applications/智驾AI.app"
+  link="$HOME/Desktop/智驾AI.app"
+  if [[ -e "$dest" ]] && [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$dest/Contents/Info.plist")" != studio.zhijia.yun ]]; then echo '同名应用已存在'; exit 1; fi
+  mkdir -p "$HOME/Applications"
+  ditto "$out" "$dest"
+  codesign --verify --strict "$dest"
+  if [[ ! -e "$link" && ! -L "$link" ]]; then ln -s "$dest" "$link"; fi
+  echo "已安装 $dest"
+fi
