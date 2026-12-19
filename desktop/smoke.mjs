@@ -6,7 +6,7 @@ let recent=1,queued=false,pending=false,late=0
 let clip=readFileSync(process.argv[2]),posts=0,downloads=0,leaks=0
 const choices=(k,choices)=>({input:{required:{[k]:[choices,{}]}}})
 const defs={
-    FixtureOnly:{},
+    FixtureOnly:{},SaveImage:{},
     UNETLoader:choices('unet_name',['CobijadaH3_Hybrid_int8.safetensors','minimax_h3_ref2va.safetensors']),
     CLIPLoader:choices('clip_name',['qwen3vl_32b_minimax_h3_int8_convrot.safetensors']),
     VAELoader:choices('vae_name',['minimax_h3_video_vae_int8.safetensors','minimax_h3_audio_vae_fp32.safetensors']),
@@ -36,13 +36,15 @@ const server=createServer(async(req,res)=>{
     if(path=='/prompt'){
         let raw='';for await(let part of req)raw+=part
         let {prompt,prompt_id}=JSON.parse(raw)
+        if(prompt['1'].class_type=='SaveImage')return send({prompt_id})
         assert.equal(prompt['8'].inputs.length,124)
         assert.equal(prompt['16'].inputs.fps,24)
         assert.equal(prompt['17'].class_type,'SaveVideo')
         if(++posts==1)return send({})
         return send({prompt_id})
     }
-    if(path.startsWith('/history/'))return send({[path.slice(9)]:{outputs:{17:{images:[{filename:'clip.mp4',type:'output'}]}},status:{completed:true}}})
+    if(path.startsWith('/history/'))return send({[path.slice(9)]:{outputs:{17:{images:[{filename:'still.png',type:'output'},{filename:'clip.mp4',type:'output'}]}},status:{completed:true}}})
+    if(path=='/view' && url.searchParams.get('filename')=='still.png')return res.end(readFileSync('Assets/Studio.png'))
     if(path=='/view'){downloads++;return res.end(clip)}
     res.writeHead(404);res.end()
 })

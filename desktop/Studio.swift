@@ -15,11 +15,24 @@ import AVFoundation
     @Published var report=""
     @Published var device=""
     @Published var draft=UserDefaults.standard.string(forKey:"draft") ?? "" {didSet{UserDefaults.standard.set(draft,forKey:"draft")}}
-    @Published var count=1
+    @Published var secondsText="5" {didSet{if secondsText != oldValue {editing=false}}}
+    var seconds:Int? {
+        guard let n=Int(secondsText.clean),(1...240).contains(n) else{return nil}
+        return n
+    }
+    var count:Int {((seconds ?? 0)+4)/5}
     @Published var width=864
     @Published var mode="文生视频"
     @Published var image:URL?
+    static var templates:URL {FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/智驾工作流",isDirectory:true)}
     @Published var custom:URL?
+    @Published var apiPrompt=""
+    var templateName:String {custom?.deletingPathExtension().deletingPathExtension().lastPathComponent ?? ""}
+    var pictureTemplate:Bool {["图像全能工作流","AI影视分镜出图"].contains(templateName)}
+    func templatesList()->[URL] {
+        ((try? FileManager.default.contentsOfDirectory(at:Self.templates,includingPropertiesForKeys:nil)) ?? [])
+            .filter{$0.lastPathComponent.hasSuffix(".api.json")}.sorted{$0.lastPathComponent<$1.lastPathComponent}
+    }
     @Published var shots=[String]()
     @Published var jobs=Project.read()
     @Published var active:Project?
@@ -190,12 +203,13 @@ import AVFoundation
         let input=draft.clean
         guard !input.isEmpty else{throw Issue("请先填写创作要求。")}
         if ai {
+            guard let seconds else{throw Issue("请输入 1 到 240 的整数秒数。")}
             status="DeepSeek 正在整理 \(count) 个镜头…"
-            shots=try await Client(deepSeek:key).plan(input,count,model)
+            shots=try await Client(deepSeek:key).plan(input,count,model,seconds:seconds)
         }else{
             let rows=input.components(separatedBy:.newlines).map{$0.clean}.filter{!$0.isEmpty}
             guard rows.count<=48 else{throw Issue("一次最多 48 镜，每行一个镜头。")}
-            shots=rows;count=rows.count
+            shots=rows;if rows.count != count {secondsText=String(rows.count*5)}
         }
         status=ready ? "云端已连接":"分镜已就绪 · 等待连接"
         editing=true
@@ -218,7 +232,15 @@ import AVFoundation
             guard let custom else {throw Issue("请选择 API 格式 JSON。")}
             let raw=try Data(contentsOf:custom)
             guard raw.count<5_000_000,let str=String(data:raw,encoding:.utf8),!["sk-","api_key","access_token","password","auth_token","bearer "].contains(where:str.lowercased().contains) else{throw Issue("自定义文件过大或含敏感字段，请移除再导入。")}
-            let graph=try obj(raw)
+            var graph=try obj(raw)
+            if pictureTemplate {
+                guard !apiPrompt.clean.isEmpty,var node=graph["986"] as? Obj,node["class_type"] as? String=="CLIPTextEncode",var fields=node["inputs"] as? Obj else{throw Issue("请填写图像提示词，并检查模板中的正向提示词节点。")}
+                fields["text"]=apiPrompt.clean;node["inputs"]=fields;graph["986"]=node
+                if templateName=="AI影视分镜出图" {
+                    guard let image,(graph["989"] as? Obj)?["class_type"] as? String=="LoadImage" else{throw Issue("请选择分镜参考图。")}
+                    p.picture=image.path
+                }
+            }
             guard !graph.isEmpty,graph.count<=600,graph.values.allSatisfy({entry in
                 guard let n=entry as? Obj else{return false}
                 return n["class_type"] is String && n["inputs"] is Obj
@@ -226,9 +248,14 @@ import AVFoundation
             if let cat=catalog,let client,ready {
                 let extra=try await customCatalog(graph,cat,client);try extra.validate(graph);catalog=extra
             }
-            guard graph.values.contains(where:{["SaveVideo","VHS_VideoCombine"].contains(($0 as? Obj)?["class_type"] as? String ?? "")}) else{throw Issue("自定义图需要一个 MP4 视频保存节点。")}
-            p.api=raw
+            let classes=Set(graph.values.compactMap{($0 as? Obj)?["class_type"] as? String})
+            let video = !classes.isDisjoint(with:["SaveVideo","VHS_VideoCombine"])
+            guard video || classes.contains("SaveImage") else{throw Issue("需要 SaveImage 或 MP4 保存节点。")}
+            p.png = !video
+            p.api=try json(graph)
         }else{
+            guard let seconds,count==text.count else{throw Issue("秒数已改变，请重新分镜。")}
+            p.seconds=seconds
             if mode != "文生视频" {
                 guard let image else{throw Issue("请先选择本机图片。")}
                 let bytes=try Data(contentsOf:image,options:.mappedIfSafe)
@@ -243,7 +270,13 @@ import AVFoundation
         pending=p
     }
     func graph(_ p:Project,cat:Catalog,image:String?) throws ->Obj {
-        if let d=p.api {return try obj(d)}
+        if let d=p.api {
+            var graph=try obj(d)
+            if p.picture != nil,let image,var node=graph["989"] as? Obj,node["class_type"] as? String=="LoadImage",var fields=node["inputs"] as? Obj {
+                fields["image"]=image;node["inputs"]=fields;graph["989"]=node
+            }
+            return graph
+        }
         var m=try cat.selected()
         if p.mode=="参考图视频" {
             guard let base=cat.unets.sorted().first(where:{$0.normalized.contains("ref2va")}) else{throw Issue("参考模式需要 ref2va 模型，请检查共享模型盘。")}
@@ -306,7 +339,7 @@ import AVFoundation
                     if !ready && p.cloudID != nil {
                         c=try await reconnect(p,previous:c)
                     }
-                    if let file=try await c.result(id) {
+                    if let file=try await c.result(id,png:p.png==true) {
                         if downloadStart==nil {
                             times.end("第 \(index) 镜排队与生成",from:began)
                             downloadStart=Date();phaseStart=downloadStart
@@ -315,9 +348,11 @@ import AVFoundation
                         let download=downloadStart ?? Date()
                         p.status="正在下载第 \(index) 镜";try checkpoint(p)
                         try await c.fetch(file,to:p.clip(p.cursor))
-                        guard try await AVURLAsset(url:p.clip(p.cursor)).loadTracks(withMediaType:.video).first != nil else{throw Issue("成片视频轨不可读，请检查源片。")}
-                        let span=try await AVURLAsset(url:p.clip(p.cursor)).load(.duration).seconds
-                        guard span.isFinite,span>0,p.api != nil || span>=5 else {throw Issue("下载片段时长不足，已保留云端回执。")}
+                        if p.png != true {
+                            guard try await AVURLAsset(url:p.clip(p.cursor)).loadTracks(withMediaType:.video).first != nil else{throw Issue("成片视频轨不可读，请检查源片。")}
+                            let span=try await AVURLAsset(url:p.clip(p.cursor)).load(.duration).seconds
+                            guard span.isFinite,span>0,p.api != nil || span>=5 else {throw Issue("下载片段时长不足，已保留云端回执。")}
+                        }
                         times.end("第 \(index) 镜下载校验",from:download)
                         p.stages=times.summary
                         p.cursor+=1;p.receipt=nil;p.status="已保存 \(p.cursor) / \(p.shots.count) 镜";try checkpoint(p)
@@ -344,10 +379,10 @@ import AVFoundation
             p.status="正在本机合成";try checkpoint(p)
             if !FileManager.default.fileExists(atPath:p.finalURL.path) {
                 if p.api != nil {try FileManager.default.copyItem(at:p.clip(0),to:p.finalURL)}
-                else{try await Film.assemble((0..<p.cursor).map(p.clip),width:p.width,destination:p.finalURL)}
+                else{try await Film.assemble((0..<p.cursor).map(p.clip),width:p.width,seconds:p.seconds,destination:p.finalURL)}
             }
             times.end("本机合成",from:started);p.stages=times.summary
-            p.completed=true;p.status="成片已保存 · "+stopMessage
+            p.completed=true;p.status=(p.png==true ? "图片已保存 · ":"成片已保存 · ")+stopMessage
         }
         try checkpoint(p);active=nil
     }

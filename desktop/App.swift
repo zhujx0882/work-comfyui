@@ -118,7 +118,8 @@ struct Root:View {
     func confirmation(_ p:Project)->String {
         var message="目标 "+(p.cloudID ?? s.client?.root.host ?? "烟火AI")+" · "+p.mode+" · "+String(p.shots.count)+" 项。"
         message += p.formatLabel+"。"
-        message += p.api != nil ? "将上传所选 API 工作流。" : (p.picture==nil ? "将发送分镜文字。":"将发送分镜和所选图片。")
+        if p.api==nil {message += "成片 \(p.totalSeconds) 秒，按 \(p.shots.count) 镜生成。"}
+        message += p.api != nil ? ("将发送 "+(p.shots.first ?? "")+(p.picture==nil ? "。":"及参考图。")) : (p.picture==nil ? "将发送分镜文字。":"将发送分镜和所选图片。")
         if p.cloudID != nil && !s.ready {
             message += "若需要开机，将按优云当前费率计费，不设置固定关机时间。"
         }
@@ -198,10 +199,7 @@ struct Root:View {
                     }
                 }.padding(4).background(soft,in:RoundedRectangle(cornerRadius:15))
                 if s.mode=="API 工作流" {
-                    heading("使用自己的 ComfyUI 工作流")
-                    Button(s.custom?.lastPathComponent ?? "选择 API JSON…"){s.choose(true)}
-                    note("仅限已配置好的 API 格式 JSON，需包含视频保存节点。将按文件中的参数运行一次，保留原始 MP4。")
-                    Button("检查并预览提交"){submit()}.solid().disabled(!s.previewable || s.custom==nil)
+                    apiLibrary
                 }else{
                     if s.mode != "文生视频" {
                         HStack{
@@ -218,18 +216,21 @@ struct Root:View {
                     HStack{
                         Picker("画质",selection:$s.width){Text("480p 试片").tag(864);Text("720p 横屏 · 16:9").tag(1280);Text("720p 竖屏 · 9:16").tag(720)}.frame(width:222)
                         Spacer()
-                        Stepper("智能分镜  \(s.count*5) 秒 · \(s.count) 镜",value:$s.count,in:1...48).fixedSize().onChange(of:s.count){_,n in if s.shots.count != n {s.editing=false}}
+                        Text("智能分镜")
+                        TextField("1–240",text:$s.secondsText).textFieldStyle(.roundedBorder).frame(width:65).multilineTextAlignment(.center)
+                        Text(s.seconds==nil ? "请输入 1–240 秒":"秒 · \(s.count) 镜").monospacedDigit().foregroundStyle(s.seconds==nil ? Color.red:ink)
+
                     }
                     HStack{
                         Button("手动分镜 · 每行一镜"){s.perform{try await s.plan(false)}}.disabled(s.draft.clean.isEmpty)
                         Spacer()
-                        Button{s.perform{try await s.plan(true)}} label:{Label("DeepSeek 智能分镜",systemImage:"sparkles")}.solid().disabled(s.draft.clean.isEmpty)
+                        Button{s.perform{try await s.plan(true)}} label:{Label("DeepSeek 智能分镜",systemImage:"sparkles")}.solid().disabled(s.draft.clean.isEmpty || s.seconds==nil)
                     }
                 }
             }.panel()
             if s.editing && s.mode != "API 工作流" {
                 VStack(alignment:.leading,spacing:12){
-                    heading("分镜预览  ·  \(s.shots.count) 镜  /  \(s.shots.count*5) 秒")
+                    heading("分镜预览  ·  \(s.shots.count) 镜  /  \(s.seconds ?? 0) 秒")
                     ForEach(s.shots.indices,id:\.self){i in
                         HStack(alignment:.top){Text(String(format:"%02d",i+1)).monospacedDigit().foregroundStyle(iris);TextField("分镜描述",text:$s.shots[i],axis:.vertical).textFieldStyle(.roundedBorder).lineLimit(2...10)}
                     }
@@ -238,7 +239,53 @@ struct Root:View {
             }
             if !s.ready && !s.managed {HStack{note("可先准备分镜，绑定优云后可按需开机。");Spacer();Button("去连接"){s.tab=2}}.panel()}
             if s.mode != "API 工作流" {
-                note("每镜 5 秒，串行生成并在 Mac 合成。"+(s.width==720 ? "竖屏 720 × 1280，建议使用 9:16 素材。":(s.width==1280 ? "横屏 1280 × 720。":"试片 864 × 480。")))
+                note("每镜生成 5 秒，末镜按目标秒数裁剪。"+(s.width==720 ? "竖屏 720 × 1280，建议使用 9:16 素材。":(s.width==1280 ? "横屏 1280 × 720。":"试片 864 × 480。")))
+            }
+        }
+    }
+    @ViewBuilder var apiLibrary:some View {
+        HStack {
+            heading("本机工作流")
+            Spacer()
+            Button("打开目录"){NSWorkspace.shared.open(Studio.templates)}
+            Button("导入其他 JSON…"){s.choose(true)}
+        }
+        ForEach(s.templatesList(),id:\.self){ file in
+            Button {s.custom=file} label:{
+                HStack {
+                    Image(systemName:s.custom==file ? "checkmark.circle.fill":"circle")
+                    Text(file.deletingPathExtension().deletingPathExtension().lastPathComponent)
+                    Spacer()
+                    Text("API JSON").font(.caption)
+                }.foregroundStyle(s.custom==file ? iris:ink).padding(9)
+                .background(s.custom==file ? soft:Color.clear,in:RoundedRectangle(cornerRadius:9))
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+        if let file=s.custom {
+            Divider()
+            Text(file.lastPathComponent).font(.headline)
+            switch s.templateName {
+            case "写作助手":
+                note("原图没有文本输出。切换到内置 DeepSeek 智能分镜，输入文案和秒数后生成提示词。")
+                Button("转到智能分镜"){s.mode="文生视频";s.editing=false}.solid()
+            case "自媒体视频一键模仿":
+                note("原图调用 Gemini 分析视频并输出分镜图片。需先配置远端视频、Gemini 和专用节点，当前仅供导出。")
+                Button("定位模板"){NSWorkspace.shared.activateFileViewerSelecting([file])}
+            default:
+                if s.pictureTemplate {
+                    TextField("输入本次图像提示词",text:$s.apiPrompt,axis:.vertical).lineLimit(2...8).textFieldStyle(.roundedBorder)
+                    if s.templateName=="AI影视分镜出图" {
+                        Button(s.image?.lastPathComponent ?? "选择分镜参考图…"){s.choose(false)}
+                    }
+                    note("使用迁移版单图模板，需云端安装对应 checkpoint。结果保存为 PNG。")
+                }else if s.templateName=="AI视频生成工作流" {
+                    note("迁移版依赖 H3 Easy 节点及远端参考素材。使用烟火AI 内置模式可选本机图片和时长。")
+                    Button("使用内置参考图视频"){s.mode="参考图视频";s.editing=false}
+                }else{
+                    note("按 JSON 参数运行一次，保存第一份 MP4 或 PNG 输出。")
+                }
+                Button("检查并预览提交"){submit()}.solid().disabled(!s.previewable)
             }
         }
     }
@@ -257,7 +304,7 @@ struct Root:View {
                     HStack{
                         Button("作品目录"){NSWorkspace.shared.open(p.folder)}
                         if p.completed {Button("定位成片"){NSWorkspace.shared.activateFileViewerSelecting([p.finalURL])}}
-                        if p.api==nil {Button("用这组分镜再创作"){s.mode=p.mode;s.draft=p.shots.joined(separator:"\n");s.width=p.width;s.count=p.shots.count;s.image=p.picture.map{URL(fileURLWithPath:$0)};s.tab=0}.disabled(s.busy)}
+                        if p.api==nil {Button("用这组分镜再创作"){s.mode=p.mode;s.draft=p.shots.joined(separator:"\n");s.width=p.width;s.secondsText=String(p.totalSeconds);s.image=p.picture.map{URL(fileURLWithPath:$0)};s.tab=0}.disabled(s.busy)}
                         Spacer()
                         if s.active?.id==p.id {Button(s.pause ? "暂停中":"暂停后续提交"){s.pause=true}.disabled(s.pause)}
                         else if !p.completed {

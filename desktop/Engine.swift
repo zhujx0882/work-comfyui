@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import AVFoundation
 import Security
@@ -101,8 +102,8 @@ struct Client {
         guard let s=response["name"] as? String,s==name else{throw Issue("图像上传结果不匹配，请检查网关。")}
         return s
     }
-    func plan(_ prompt:String,_ count:Int,_ model:String) async throws ->[String] {
-        let rules="你是短片导演。把需求分成恰好 \(count) 镜，每镜 5 秒。保持人物、服装、方向和光线连续，讲清景别、动作与运镜。仅输出 JSON 对象，shots 是 \(count) 个非空字符串的数组，每项是简洁英文视频提示词。不要链接、代码或其他字段。"
+    func plan(_ prompt:String,_ count:Int,_ model:String,seconds:Int) async throws ->[String] {
+        let rules="你是短片导演。把需求分成恰好 \(count) 镜，总长 \(seconds) 秒，末镜 \(seconds-(count-1)*5) 秒，其他镜各 5 秒。保持人物、服装、方向和光线连续，讲清景别、动作与运镜。仅输出 JSON 对象，shots 是 \(count) 个非空字符串的数组，每项是简洁英文视频提示词。不要链接、代码或其他字段。"
         let body:Obj=["model":model,"messages":[["role":"system","content":rules],["role":"user","content":prompt]],"response_format":["type":"json_object"],"stream":false]
         let out=try obj(await data("chat/completions",body:json(body)))
         guard let choices=out["choices"] as? [Obj],let m=choices.first?["message"] as? Obj,let content=m["content"] as? String,
@@ -225,6 +226,9 @@ struct Project:Codable,Identifiable {
     var address:String
     var shots:[String]
     var width:Int
+    var seconds:Int?
+    var totalSeconds:Int {seconds ?? shots.count*5}
+    var png:Bool?
     var formatLabel:String {api != nil ? "原工作流尺寸":(width==720 ? "720 × 1280 竖屏":(width==1280 ? "1280 × 720 横屏":"864 × 480 试片"))}
     var mode:String
     var picture:String?
@@ -244,8 +248,8 @@ struct Project:Codable,Identifiable {
     static var library:URL { FileManager.default.urls(for:.moviesDirectory,in:.userDomainMask)[0].appendingPathComponent("智驾作品",isDirectory:true) }
     #endif
     var file:URL {folder.appendingPathComponent("project.json")}
-    var finalURL:URL {folder.appendingPathComponent("成片.mp4")}
-    func clip(_ index:Int)->URL {folder.appendingPathComponent(String(format:"%03d.mp4",index+1))}
+    var finalURL:URL {folder.appendingPathComponent(png==true ? "成图.png":"成片.mp4")}
+    func clip(_ index:Int)->URL {folder.appendingPathComponent(String(format:png==true ? "%03d.png":"%03d.mp4",index+1))}
     func save()throws {
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         try JSONEncoder().encode(self).write(to:file,options:.atomic)
@@ -260,16 +264,18 @@ struct Project:Codable,Identifiable {
     }
 }
 enum Film {
-    static func assemble(_ clips:[URL],width:Int,destination:URL) async throws {
+    static func assemble(_ clips:[URL],width:Int,seconds:Int?=nil,destination:URL) async throws {
         let composition=AVMutableComposition()
         guard !clips.isEmpty,let video=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw Issue("无法建立视频轨。")}
         let audio=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid)
         let size=CGSize(width:width,height:width==720 ? 1280:(width==1280 ? 720 : 480))
         var cursor=CMTime.zero, instructions=[AVMutableVideoCompositionInstruction]()
-        for url in clips {
+        let total=seconds ?? clips.count*5
+        guard total>5*(clips.count-1),total<=5*clips.count else{throw Issue("目标秒数与镜头数量不符。")}
+        for (index,url) in clips.enumerated() {
             let asset=AVURLAsset(url:url)
             guard let v=try await asset.loadTracks(withMediaType:.video).first else{throw Issue("视频无法解码。")}
-            let length=CMTime(value:5,timescale:1)
+            let length=CMTime(value:Int64(min(5,total-index*5)),timescale:1)
             let range=try await v.load(.timeRange)
             guard CMTimeCompare(range.duration,length)>=0 else{throw Issue("镜头不足 5 秒，已保留原片。")}
             try video.insertTimeRange(CMTimeRange(start:range.start,duration:length),of:v,at:cursor)
@@ -304,7 +310,7 @@ extension Client {
         guard let s=response["prompt_id"] as? String,UUID(uuidString:s) != nil else{throw Issue("未收到明确回执，请用记录查询，勿重复提交。")}
         return s
     }
-    func result(_ id:String) async throws ->Obj? {
+    func result(_ id:String,png:Bool=false) async throws ->Obj? {
         guard UUID(uuidString:id) != nil else{throw Issue("任务编号不正确。")}
         let history=try await get("history/"+id)
         guard let job=history[id] as? Obj else{return nil}
@@ -315,11 +321,11 @@ extension Client {
             for key in ["images","gifs","videos"] {
                 if let files=row[key] as? [Obj],let file=files.first(where:{ f in
                     guard let name=f["filename"] as? String else{return false}
-                    return name.lowercased().hasSuffix(".mp4") && !name.contains("/") && !name.contains("\\") && (f["type"] as? String ?? "output")=="output"
+                    return name.lowercased().hasSuffix(png ? ".png":".mp4") && !name.contains("/") && !name.contains("\\") && (f["type"] as? String ?? "output")=="output"
                 }) {return file}
             }
         }
-        if status?["completed"] as? Bool==true {throw Issue("任务已完成但没有 MP4 输出，请检查保存节点。")}
+        if status?["completed"] as? Bool==true {throw Issue("任务已完成但没有预期格式的输出，请检查保存节点。")}
         return nil
     }
     func queued(_ id:String) async throws -> Bool {
@@ -331,7 +337,9 @@ extension Client {
     func fetch(_ out:Obj,to url:URL) async throws {
         guard let name=out["filename"] as? String else{throw Issue("结果中缺少文件名。")}
         let d=try await data("view",params:["filename":name,"subfolder":out["subfolder"] as? String ?? "","type":"output"])
-        guard d.count>12,d[4..<8]==Data("ftyp".utf8) else{throw Issue("下载结果不是 MP4，请检查网关。")}
+        if url.pathExtension=="png" {
+            guard d.starts(with:[137,80,78,71,13,10,26,10]),let image=NSBitmapImageRep(data:d),image.pixelsWide>0 else{throw Issue("无法读取 PNG 输出。")}
+        }else if d.count<=12 || d[4..<8] != Data("ftyp".utf8) {throw Issue("下载结果不是 MP4，请检查网关。")}
         try d.write(to:url,options:.atomic)
     }
 }

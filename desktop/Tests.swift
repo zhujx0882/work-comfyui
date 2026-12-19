@@ -60,6 +60,23 @@ import AVFoundation
         let sound=try await asset.loadTracks(withMediaType:.audio)
         precondition(saved.completed && saved.width==720 && frame==CGSize(width:720,height:1280) && sound.count==1)
         print("PASS portrait",frame,saved.formatLabel)
+        for (value,n) in [("0",0),("1",1),("5",1),("37",8),("120",24),("240",48),("241",0),("bad",0)] {
+            s.secondsText=value;precondition(s.count==n)
+        }
+        let trimmed=p.folder.appendingPathComponent("trimmed.mp4")
+        try await Film.assemble([p.clip(0),p.clip(1)],width:864,seconds:7,destination:trimmed)
+        let span=try await AVURLAsset(url:trimmed).load(.duration).seconds
+        precondition(abs(span-7)<0.05)
+        let still=p.folder.appendingPathComponent("test.json")
+        try json(["1":["class_type":"SaveImage","inputs":Obj()]] as Obj).write(to:still)
+        s.mode="API 工作流";s.custom=still
+        try await s.prepare()
+        let photo=s.pending!
+        precondition(photo.png==true)
+        try await s.execute(photo)
+        let bytes=try Data(contentsOf:photo.finalURL)
+        precondition(bytes.starts(with:[137,80,78,71]))
+        print("PASS duration input, trimmed",span,"seconds, PNG workflow",bytes.count)
         try await cloudTests(c,host)
         print("PASS: endpoint checks, missing nodes, graph validation, missing receipt, no resubmit on restore, two shots, \(duration.seconds)s, \(size), audio=\(audio.count)")
     }
