@@ -113,3 +113,11 @@ header>a[href="studio.html"]{color:var(--green);font-size:13px;white-space:nowra
   #composer .sendBar{gap:4px}
   #composer #attach,#composer #autoCanvas,#composer #generate{font-size:12px;padding:7px 3px}
 }
+
+.platformLink{display:flex;justify-content:space-between;gap:6px;align-items:center;color:#10684f;background:#e2f1ea;border:1px solid #cde4d8;border-radius:10px;padding:7px 10px;margin:0 0 8px;text-decoration:none;font-weight:600;font-size:13px;flex-wrap:wrap}
+.platformLink span{font-weight:400;font-size:12px}
+.platformLink:hover{background:#d6ebe1}
+#rc .line{flex-wrap:wrap;justify-content:space-between}
+#rc a{color:var(--green);font-size:13px}
+#rc p{overflow-wrap:anywhere}
+#rcActions button{flex:1 0 auto}

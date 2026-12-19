@@ -1,3 +1,4 @@
+import {machinePage,machineInfo,migrationHint,runComfyAccess} from './runcomfy.js'
 import {conversation,conversations,remember,reply,sensitive} from './conversations.js'
 import {workflowMenu} from './workspace.js'
 import {displayName,pageInfo,matches,fullPicker,pageGroups,pageToggle} from './picker.js'
@@ -15,6 +16,29 @@ import {editGraph,parseOperation} from './structure.js'
 import {mediaTypes,collectMedia,mediaValue,parseMedia,validName,pngDigest,h3Reference} from './media.js'
 
 const $=id=>document.getElementById(id)
+const rc=new URLSearchParams(location.search).get('platform')==='runcomfy'
+const platform=rc?'RunComfy':'RunningHub'
+const tabInfo=rc?machineInfo:pageInfo
+if(rc){
+  $('brand').textContent=platform
+  $('rc').hidden=false
+  $('rcActions').append($('import'))
+  $('myFlows').hidden=true
+  $('switchSite').href='panel.html'
+  $('switchSite').textContent='← 返回 RunningHub 专业模式'
+  $('executionHelp').textContent='仅跟踪本面板提交的单次任务。RunComfy 机器按时计费，第三方节点可能额外收费。无编号时请检查网页队列。'
+  $('grantRC').onclick=job(async()=>{
+    if(!await chrome.permissions.request(runComfyAccess)){
+      notice('未授予站点权限，仍可导入本地 JSON。')
+      return
+    }
+    await refresh()
+  })
+}
+function rcCheck(c){
+  return '异常或未注册节点 '+c.missing+' 个 · 模型或素材选项未匹配 '+c.unmatched+' 个'+
+    (c.missing||c.unmatched?'。请在机器中修复后重新读取，已暂停提交。':'。仍需核对模型文件和外部服务。')
+}
 $('version').textContent='v'+chrome.runtime.getManifest().version
 function el(tag,str,parent,cls=''){
   const a=document.createElement(tag)
@@ -115,7 +139,7 @@ function syncCanvasList(){
   }
   for(const group of canvasGroups)showGroup(group,query)
   const hiddenPicked=picked.filter(t=>t.row.hidden).length
-  $('canvasEmpty').hidden=tabs.some(t=>!t.row.hidden)
+  $('canvasEmpty').hidden=!tabs.length||tabs.some(t=>!t.row.hidden)
   $('canvasEmpty').textContent=canvasFilter==='picked'&&!picked.length?'还没选画布，点「画布」返回列表。':'没有匹配的页面，试试其他关键词或点「全部」。'
   $('canvasPicked').textContent=picked.length?'已选 '+picked.length:''
   syncComposer()
@@ -148,27 +172,31 @@ function updateTitle(t){
   const path=new URL(t.url).pathname
   t.label=t.type+' '+String(t.id).slice(-5)+' · '+t.name
   t.heading.textContent=t.name
-  t.heading.title=t.name+' · '+path
+  t.heading.title=rc?t.name:t.name+' · '+path
 }
 chrome.tabs.onUpdated?.addListener((id,changes,tab)=>{
   if(!changes.title)return
   const t=tabs.find(item=>item.id===id&&item.url===tab.url)
   if(!t?.heading)return
   t.title=changes.title
-  Object.assign(t,pageInfo(t))
+  Object.assign(t,tabInfo(t))
   updateTitle(t)
   syncCanvasList()
 })
 async function refresh(){
   reset()
-  const opened=await chrome.tabs.query({url:['https://*.runninghub.cn/*','https://*.runninghub.ai/*']})
+  const granted=!rc||await chrome.permissions.contains(runComfyAccess)
+  $('grantRC').hidden=granted
+  $('rcTips').open=!granted
+  const opened=rc?(granted?await chrome.tabs.query({url:runComfyAccess.origins,currentWindow:true}):[])
+    :await chrome.tabs.query({url:['https://*.runninghub.cn/*','https://*.runninghub.ai/*']})
   const [current]=await chrome.tabs.query({active:true,currentWindow:true})
-  tabs=opened.filter(t=>t.url)
+  tabs=opened.filter(t=>t.url&&(!rc||machinePage(t.url)))
   $('tabs').replaceChildren()
   for(const t of tabs){
-    const info=pageInfo(t)
+    const info=tabInfo(t)
     Object.assign(t,info)
-    t.isCanvas=new URL(t.url).pathname.startsWith('/workflow/')
+    t.isCanvas=rc||new URL(t.url).pathname.startsWith('/workflow/')
   }
   canvasFilter=tabs.some(t=>t.isCanvas)?'canvas':'all'
   $('canvasSearch').value=''
@@ -218,8 +246,9 @@ async function refresh(){
   $('canvasTools').hidden=!tabs.length
   $('read').hidden=!tabs.length
   $('check').hidden=!tabs.length
-  if(!tabs.length)$('status').textContent='未找到 RunningHub 标签页。打开工作流后刷新列表，或试用下方示例。'
-  notice('可先写指令再选画布，发送前会先读取。')
+  if(rc)$('status').textContent=tabs.length?'找到 '+tabs.length+' 个机器页面。请勾选后先做只读检查。':granted?'未发现已启动的机器编辑器。云端文件列表无法执行工作流。':'可授权连接机器，或直接导入本地 JSON。'
+  else if(!tabs.length)$('status').textContent='未找到 RunningHub 标签页。打开工作流后刷新列表，或试用下方示例。'
+  notice(rc&&!tabs.length?'可导入工作流，再选「本地指令」离线试改。':'可先写指令再选画布，发送前会先读取。')
 }
 function download(name,body,type){
   const a=document.createElement('a')
@@ -234,7 +263,7 @@ $('check').onclick=job(async()=>{
   reset()
   notice('只读检查中…')
   const results=await Promise.allSettled(checked.map(t=>probe(t,true)))
-  const lines=['RunningHub 智驾 '+chrome.runtime.getManifest().version+' · 只读检查']
+  const lines=[platform+' 智驾 '+chrome.runtime.getManifest().version+' · 只读检查']
   let ready=0
   results.forEach((r,i)=>{
     const prefix='第 '+(i+1)+' 页 · '
@@ -249,6 +278,7 @@ $('check').onclick=job(async()=>{
     const steps=fields.filter(f=>f.name==='steps').length
     lines.push(prefix+(embedded?'内嵌画布':'主画布')+(snap.rhEditor?' · graph-canvas':'')+' · '+snap.nodes.length+' 个节点 · '+fields.length+' 个参数 · '+prompts+' 个提示词候选 · '+steps+' 个步数字段')
     const c=snap.capabilities
+    if(rc&&c)lines.push(rcCheck(c))
     if(c)lines.push('可用接口 '+[c.export&&'导出',c.structure&&'重载',c.workflows&&'工作流列表',c.prompt&&'提交图核对',c.run&&'排队',c.events&&'执行反馈',c.stop&&'中断'].filter(Boolean).join('、'))
     if(c)lines.push('素材字段 '+c.media+' 项 · 支持拖入的加载节点字段 '+c.drop+' 项')
     ready++
@@ -258,7 +288,7 @@ $('check').onclick=job(async()=>{
   $('diagnostics').hidden=false
   notice('检查完成，没有修改画布或调用模型。')
 })
-$('download').onclick=()=>download('RunningHub-check.txt',$('report').textContent,'text/plain;charset=utf-8')
+$('download').onclick=()=>download(platform+'-check.txt',$('report').textContent,'text/plain;charset=utf-8')
 function scoped(t){
   const range=$('scope').value
   return t.snap.nodes.filter(n=>range==='all' || (range==='selected'?t.snap.selected.includes(n.id):range==='id:'+n.id))
@@ -626,7 +656,7 @@ function params(){
   updateData()
 }
 function render(preserve=false){
-  $('chainBox').hidden=targets.some(writerOnly)||!pairFor(targets)
+  $('chainBox').hidden=rc||targets.some(writerOnly)||!pairFor(targets)
   const previous=$('scope').value
   if(!preserve)cancel()
   $('editor').hidden=!targets.length
@@ -649,13 +679,14 @@ function hideRoutes(){
   $('routeList').replaceChildren()
 }
 $('closeRoutes').onclick=hideRoutes
-function isFilm(){return !targets.some(t=>t.file)&&filmIntent($('instruction').value.trim())}
+function isFilm(){return !rc&&!targets.some(t=>t.file)&&filmIntent($('instruction').value.trim())}
 function writerOnly(t){
-  return !t.file&&displayName(t.title?.trim()).replace(/\.json$/i,'')==='写作助手'&&
+  return (rc||!t.file&&displayName(t.title?.trim()).replace(/\.json$/i,'')==='写作助手')&&
     t.snap.nodes.length===1&&t.snap.nodes[0].type==='MiniMaxH3Easy'
 }
 const editableTargets=()=>targets.filter(t=>!writerOnly(t))
 async function openCreator(){
+  if(rc)throw Error('请在 RunComfy 选择有输出的目标画布，写作助手仅供参考。')
   const idea=$('instruction').value.trim()
   if(!idea)throw Error('输入创作需求，例如「做 2 个分镜，逐镜出图再生成视频。文案：…」。无需勾选画布。')
   if(secret(idea))throw Error('请先移除密钥或令牌。')
@@ -821,7 +852,7 @@ function showChain(record){
   $('chainInfo').textContent=[record.stage,record.image&&'图片 '+record.image,record.video&&'视频 '+record.video,
     new Date(record.time).toLocaleString()].filter(Boolean).join(' · ')
 }
-getChain().then(showChain).catch(()=>{})
+if(!rc)getChain().then(showChain).catch(()=>{})
 $('clearChain').onclick=job(()=>lockChain(async()=>{
   const record=await getChain()
   if(record&&!confirm('请先核对两页任务与账单，确认任务已结束或未被受理。清除后可重新生成，可能再次扣费。仅清除接力记录？'))return
@@ -830,6 +861,10 @@ $('clearChain').onclick=job(()=>lockChain(async()=>{
   showChain(null)
 }))
 async function checkChain(t){
+  if(rc){
+    if(!machinePage(t.url))throw Error('请重新选择 RunComfy 机器画布。')
+    return
+  }
   await protect(t)
   const record=await getChain()
   if(record&&[record.from,record.to].includes(handoffKey(t))){
@@ -962,6 +997,10 @@ function taskRows(){
     }
     handoffSummary(t,row)
     if(c.workflows)workflowPicker(t,row)
+    if(rc){
+      el('p',rcCheck(c),row)
+      if(!c.prompt)el('p','此页没有提交图核对接口，请在机器中检查。',row)
+    }
     const feedback=el('p',c.events?'等待页面事件':'页面未开放执行反馈，运行请使用网页按钮。',row)
     const expected=()=>expectedGraph(t)
     if(c.prompt){
@@ -978,7 +1017,7 @@ function taskRows(){
     }
     if(c.export)button(row,'下载画布',async()=>{
       const {data}=await dispatch(t,{structure:'read'})
-      download('RunningHub-'+t.tabId+'.json',JSON.stringify(data,null,2),'application/json')
+      download(platform+'-'+t.tabId+'.json',JSON.stringify(data,null,2),'application/json')
     })
     if(!c.events)continue
     let active,stop,run,seq=0
@@ -1169,7 +1208,7 @@ function taskRows(){
       if(!row.isConnected)throw Error('运行面板已变化，请重新读取。')
       if(plans.some(p=>p.t===t&&p.changes.length))throw Error('当前预览尚未应用，先应用或关闭预览。')
       await checkChain(t)
-      if(!single&&!confirm('在「'+t.label+'」提交一次生成任务？将使用 RunningHub 算力，可能产生费用。'))return
+      if(!single&&!confirm('在「'+t.label+'」提交一次生成任务？将使用 '+platform+' 算力，可能产生费用。'))return
       notice('正在请求运行，请勿重复提交。')
       const before=await readTaskList(t)
       const boundMedia=await reserveHandoff(t)
@@ -1229,7 +1268,8 @@ async function readSelected(requireAll=false){
     if(r.status==='fulfilled'){
       targets.push(r.value)
       lines.push(r.value.label+' · '+r.value.snap.nodes.length+' 个节点')
-      if(r.value.snap.nodes.some(n=>n.type==='XuanXuanLoopStart'))
+      if(rc)lines.push(rcCheck(r.value.snap.capabilities),migrationHint(r.value.snap))
+      else if(r.value.snap.nodes.some(n=>n.type==='XuanXuanLoopStart'))
         lines.push('检测到旧版轩轩循环。参考分镜请打开「AI影视分镜出图-智驾参考版」，点自动选画布。')
     }else lines.push(checked[i].label+' · '+r.reason.message)
   })
@@ -1256,7 +1296,7 @@ async function loadFile(data,name){
   lastFile={file,snap,label:name}
   $('resume').hidden=false
   targets=[lastFile]
-  $('status').textContent='文件模式 · '+name+' · '+snap.nodes.length+' 个节点'
+  $('status').textContent='文件模式 · '+name+' · '+snap.nodes.length+' 个节点'+(rc?'\n'+migrationHint(snap):'')
   render()
   notice('仅修改内存中的副本。完成后请下载保存。')
   return true
@@ -1294,8 +1334,8 @@ function syncComposer(){
   const count=editableTargets().length
   $('composer').classList.toggle('beforeRead',!count)
   const film=isFilm()
-  $('autoCanvas').hidden=film&&!attachments.length
-  $('generate').hidden=film&&!!attachments.length
+  $('autoCanvas').hidden=rc||film&&!attachments.length
+  $('generate').hidden=rc&&targets.length>0&&!count||film&&!!attachments.length
   $('generate').textContent=film?'规划整片 · 自动选画布':!count&&targets.length?'写作助手只读 · 选画布':count
     ?ai?'发送给 DeepSeek · '+count+' 个请求':'预览修改'
     :ai?'读取并发送给 DeepSeek':'读取并预览'
@@ -1394,6 +1434,7 @@ function preview(list){
 async function generate(drive=false,runImage=false){
   if(isFilm()||targets.length&&!editableTargets().length&&!drive)return openCreator()
   const goal=$('instruction').value.trim()
+  if(rc&&!targets.some(t=>t.file)&&filmIntent(goal))throw Error('此入口支持单次画布操作。整片接力暂未接入 RunComfy，请先描述单镜需求。')
   if(!goal||sensitive(goal))return generatePlan(drive,runImage)
   const item=conversation(goal,ai?'ai':'local',{pro:true,attachment:!!attachments.length})
   await remember(item)
@@ -1415,7 +1456,7 @@ async function generatePlan(drive,runImage,item){
     await readSelected(true)
   }
   const pagesToEdit=editableTargets()
-  if(!pagesToEdit.length)throw Error('写作助手只读。创作需求请点「自动选画布」，只改参数请选择生成画布。')
+  if(!pagesToEdit.length)throw Error(rc?'请选择有输出的 RunComfy 画布。':'写作助手只读。创作需求请点「自动选画布」，只改参数请选择生成画布。')
   const {key,model=defaultModel,modelList}=ai?await connection(true):{}
   if(ai && !key){settings();throw Error('先设置密钥，再点击发送。')}
   if(ai&&model!==shownModel)throw Error('智驾模型已在其他窗口更改，请核对后重新发送。')
@@ -1440,7 +1481,7 @@ async function generatePlan(drive,runImage,item){
       const {image}=await dispatch(t,{task:'review',expected:expectedGraph(t),single:{id}})
       if(!image?.hash)throw Error('页面不支持单图核对。')
       single={id,hash:image.hash}
-      action='将提交一次 RunningHub 生成，消耗算力。单张 '+image.width+'×'+image.height+'，'+image.steps+' 步。不会自动重试。'
+      action='将提交一次 '+platform+' 生成，消耗算力。单张 '+image.width+'×'+image.height+'，'+image.steps+' 步。不会自动重试。'
     }
     if(!confirm('仅本次自动修改勾选的参数？'+(ai?'将向 DeepSeek 的 '+model+' 发送 '+pagesToEdit.length+' 个请求并产生 API 用量。':'')+attachmentNote+(pagesToEdit[0].file?'仅写入文件副本。':'网页可能自动保存。')+action+'\n'+scope))return
     for(const b of boxes)b.checked=false
@@ -1731,7 +1772,7 @@ const resumeChat=conversations({pro:true,run:job,before:()=>{
   notice(item.attachment?'已恢复指令，请重新添加附件并核对画布。':'已恢复指令，请核对当前画布后再发送。')
 }})
 mode(true)
-job(async()=>{await refresh();await resumeChat()})()
+job(async()=>{await refresh();if(!rc)await resumeChat()})()
 if(location.hash==='#settings')settings()
 
-workflowMenu()
+if(!rc)workflowMenu()

@@ -84,3 +84,7 @@ dialog::backdrop{background:#102d2755}dialog #details{overflow-wrap:anywhere;whi
 .castPair .large img{max-height:500px}
 
 #writerRepair{width:auto;vertical-align:middle;margin:0 4px 0 0;accent-color:var(--green)}
+
+.platformLink{display:flex;justify-content:space-between;gap:6px;align-items:center;color:#10684f;background:#e2f1ea;border:1px solid #cde4d8;border-radius:10px;padding:7px 10px;margin:0 0 8px;text-decoration:none;font-weight:600;font-size:13px;flex-wrap:wrap}
+.platformLink span{font-weight:400;font-size:12px}
+.platformLink:hover{background:#d6ebe1}

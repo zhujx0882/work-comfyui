@@ -1,6 +1,6 @@
 {
   "name": "runninghub-workflow-copilot",
-  "version": "0.28.3",
+  "version": "0.29.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -24,7 +24,8 @@
     "test:writer": "node writer-test.mjs",
     "test:resume": "node resume-test.mjs",
     "test:studio": "node studio-test.mjs && node live-receipt-test.mjs && node bill-test.mjs && node generation-recovery-test.mjs && node pending-preview-test.mjs && node film-test.mjs",
-    "test:all": "node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node handoff-test.mjs && node chain-test.mjs && node picker-test.mjs && node composer-test.mjs && node auto-reference-test.mjs && node automatic-test.mjs && node h3-editor-test.mjs && node h3-prompt-test.mjs && node long-test.mjs && node clip-test.mjs && node character-test.mjs && node continuity-test.mjs && node board-test.mjs && node fallback-test.mjs && node image-retry-test.mjs && node chrome-test.cjs && node connection-test.mjs && node studio-test.mjs && node live-receipt-test.mjs && node bill-test.mjs && node generation-recovery-test.mjs && node pending-preview-test.mjs && node film-test.mjs && node resume-test.mjs && node writer-test.mjs && node manual-test.cjs"
+    "test:runcomfy": "node runcomfy-test.mjs",
+    "test:all": "node runcomfy-test.mjs && node verify.mjs && node route-test.mjs && node structure-test.mjs && node litegraph-test.cjs && node handoff-test.mjs && node chain-test.mjs && node picker-test.mjs && node composer-test.mjs && node auto-reference-test.mjs && node automatic-test.mjs && node h3-editor-test.mjs && node h3-prompt-test.mjs && node long-test.mjs && node clip-test.mjs && node character-test.mjs && node continuity-test.mjs && node board-test.mjs && node fallback-test.mjs && node image-retry-test.mjs && node chrome-test.cjs && node connection-test.mjs && node studio-test.mjs && node live-receipt-test.mjs && node bill-test.mjs && node generation-recovery-test.mjs && node pending-preview-test.mjs && node film-test.mjs && node resume-test.mjs && node writer-test.mjs && node manual-test.cjs"
   },
   "devDependencies": {
     "@comfyorg/litegraph": "0.17.2",

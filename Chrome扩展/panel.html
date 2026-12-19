@@ -6,10 +6,16 @@
 <link rel="stylesheet" href="panel.css">
 <link rel="stylesheet" href="picker.css">
 <link rel="stylesheet" href="conversations.css">
-<header><a id="guide" href="manual.html?full=1" target="_blank" rel="noopener" title="打开操作手册" aria-label="打开操作手册"><img src="icon48.png" alt="" width="36" height="36"><span>手册</span></a><div><h1>工作流智驾</h1><small>RUNNINGHUB  ·  <span id="version"></span></small></div><button id="recent" aria-haspopup="dialog" aria-label="历史对话">历史</button><a href="studio.html">创作首页</a><button id="setup">连接设置</button></header>
+<header><a id="guide" href="manual.html?full=1" target="_blank" rel="noopener" title="打开操作手册" aria-label="打开操作手册"><img src="icon48.png" alt="" width="36" height="36"><span>手册</span></a><div><h1>工作流智驾</h1><small><span id="brand">RUNNINGHUB</span>  ·  <span id="version"></span></small></div><button id="recent" aria-haspopup="dialog" aria-label="历史对话">历史</button><a href="studio.html">创作首页</a><button id="setup">连接设置</button></header>
 <button id="stopChain" hidden>停止后续接力（不取消已提交任务）</button>
 <main>
 <div id="workspace">
+<section id="rc" hidden>
+<div class="line"><h2>RunComfy</h2><a href="https://www.runcomfy.com/comfyui-workflows/my-assets" target="_blank" rel="noopener">云端文件 ↗</a><a href="https://www.runcomfy.com/comfyui-workflows/my-workflows" target="_blank" rel="noopener">工作流 ↗</a></div>
+<details id="rcTips" open><summary>如何连接机器和导入文件</summary><p>本地试改可直接导入 JSON。在线操作请先打开已启动机器中的 ComfyUI，加载工作流后刷新列表。若未识别，请使用机器的直连地址。</p></details>
+<div class="line" id="rcActions"><button class="primary" id="grantRC">授权并查找画布</button></div>
+<p>只读取当前窗口的机器。按平台规则计费，用完请停机。这里不执行跨平台接力或自动补发。</p>
+</section>
 <section class="source">
 <div class="line"><button id="canvasFold" aria-expanded="true" aria-controls="canvasBody">选择画布 <span id="canvasPicked"></span></button><button id="myFlows" aria-haspopup="dialog">我的工作流</button><button id="refresh">刷新列表</button></div>
 <p id="canvasSummary" hidden></p>
@@ -32,6 +38,7 @@
 <button id="resume" hidden>返回文件副本</button>
 <div class="line"><button id="import">导入 JSON</button><button id="export" hidden>下载副本</button><button id="demo">试用示例</button><input type="file" accept=".json" id="file" hidden></div>
 </section>
+<a class="platformLink" id="switchSite" href="panel.html?platform=runcomfy">切换至 RunComfy →</a>
 <section id="routing" hidden>
 <div class="line"><h2>创作计划</h2><button id="closeRoutes">收起</button></div>
 <p>按已读取的画布连线匹配。选用后只保留该页，并切到指定节点。模型权限和云端素材仍需核对。</p>
@@ -89,7 +96,7 @@
 </section>
 <section id="history" hidden><h2>本次修改</h2><div id="records"></div></section>
 <section id="execution" hidden><h2>运行与反馈</h2>
-<p>只跟踪本面板提交的任务。无编号时需对照网页匹配回执。提交将使用 RunningHub 算力，每次只发送一个任务。</p>
+<p id="executionHelp">只跟踪本面板提交的任务。无编号时需对照网页匹配回执。提交将使用 RunningHub 算力，每次只发送一个任务。</p>
 <div id="tasks"></div></section>
 </div>
 <div id="composer" class="beforeRead">

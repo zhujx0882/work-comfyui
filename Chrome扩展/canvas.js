@@ -3,7 +3,12 @@
 export async function canvas(request = {}, offline = null) {
   let unlock,queueEntered=false
   try {
-    if (!offline && (location.protocol !== 'https:' || !/(^|\.)runninghub\.(cn|ai)$/i.test(location.hostname))) return null
+    // Executed in every accessible frame. Require the selected platform even
+    // when an unrelated editor is embedded inside a supported page.
+    const rc=!offline&&request.runComfy===true
+    if(!offline&&(location.protocol!=='https:'||(rc
+      ? location.port||!/^[a-z0-9][a-z0-9-]*-comfyui\.runcomfy\.com$/i.test(location.hostname)
+      : !/(^|\.)runninghub\.(cn|ai)$/i.test(location.hostname))))return null
     const jsonWire=typeof request.structureJSON==='string'
     if(jsonWire)request=JSON.parse(request.structureJSON)
     const surfaces=offline?[]:Array.from(document.querySelectorAll('canvas'))
@@ -228,6 +233,19 @@ export async function canvas(request = {}, offline = null) {
         !!(store.persistedWorkflows||store.workflows||store.syncWorkflows),
       media:nodes.flatMap(n=>n.fields).filter(f=>f.media).length,drop:nodes.flatMap(n=>n.fields).filter(f=>f.drop).length,
       stop:typeof api?.interrupt==='function'&&api.interrupt.length>=1,export:typeof graph.serialize==='function',structure:typeof graph.configure==='function'}
+    if(rc){
+      const registry=window.LiteGraph?.registered_node_types??window.comfyAPI?.litegraph?.LiteGraph?.registered_node_types
+      const registered=registry&&Object.keys(registry).length>0
+      const missing=graph._nodes.filter(n=>n.has_errors||n.is_missing||n.type==='Unknown'||registered&&!Object.hasOwn(registry,n.type))
+      const unmatched=graph._nodes.filter(n=>n.widgets?.some(w=>/^(ckpt_name|unet_name|lora_name|vae_name|clip_name|image|video)$/.test(w.name)&&Array.isArray(w.options?.values)&&!w.options.values.includes(w.value)))
+      capabilities.missing=missing.length
+      capabilities.unmatched=unmatched.length
+      if(!capabilities.prompt)capabilities.run=false
+      if(missing.length||unmatched.length){
+        capabilities.run=false
+        if(request.task==='run')throw Error('机器上有异常节点或未匹配的模型、素材，请在画布修复后重新读取。')
+      }
+    }
     if(request.inspect)return {rhEditor,capabilities,nodes:nodes.map(n=>({fields:n.fields.map(f=>({name:f.name}))}))}
     const snapshot={token,nodes,selected,rhEditor,capabilities,name:text(offline?.name || flow?.key || flow?.name || document.title || 'ComfyUI')}
     if (!request.changes && !request.select && !request.structure && !request.task && !request.upload && !request.workflow && !request.diagnosis) return snapshot

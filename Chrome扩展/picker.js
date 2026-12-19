@@ -76,6 +76,7 @@ export function fullPicker(select,{title,describe,search}){
     summary.setAttribute('aria-label',[title,item.name,item.detail].filter(Boolean).join('，'))
   }
   function close(){
+    if(ownsSearch)search.value=''
     root.open=false
     summary.focus({preventScroll:true})
   }
@@ -112,9 +113,14 @@ export function fullPicker(select,{title,describe,search}){
     if(!list.children.length)make(list,'p','pickerNone','没有匹配项，试试更短的关键词。')
     list.scrollTop=0
   }
+  // A native toggle event is asynchronous. Reset before opening so a fast
+  // first keystroke (or paste) survives the delayed event.
+  if(ownsSearch)summary.addEventListener('click',()=>{if(!root.open)search.value=''})
   root.ontoggle=()=>{
-    if(!root.open)return
-    if(ownsSearch)search.value=''
+    if(!root.open){
+      if(ownsSearch)search.value=''
+      return
+    }
     render()
     if(ownsSearch)search.focus({preventScroll:true})
     root.scrollIntoView({block:'nearest'})

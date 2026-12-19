@@ -155,8 +155,15 @@ try{
  await pick.locator('summary').getByText(long).waitFor()
  assert.equal(await filter.isVisible(),false)
  await check()
- await pick.locator('summary').click()
- await filter.fill('没有这一条')
+ // Fill in the same turn, before Chromium delivers the native toggle event.
+ await pick.evaluate(root=>new Promise(resolve=>{
+  root.addEventListener('toggle',resolve.bind(null,true),{once:true})
+  root.querySelector('summary').click()
+  const input=root.querySelector('.pickerSearch')
+  input.value='没有这一条'
+  input.dispatchEvent(new Event('input',{bubbles:true}))
+ }))
+ assert.equal(await filter.inputValue(),'没有这一条')
  await pick.locator('.pickerNone').waitFor()
  await filter.press('Escape')
  assert.ok((await pick.locator('summary').innerText()).includes(long))

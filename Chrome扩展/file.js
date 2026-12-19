@@ -53,10 +53,14 @@ export function fileGraph(data,name) {
       for (const n of g.nodes) {
         const vals=n.widgets_values ?? []
         let labels=Object.hasOwn(names,n.type) && names[n.type].length===vals.length ? names[n.type] : []
+        if(n.type==='LoadImage'&&Array.isArray(vals)&&vals.length===1&&typeof vals[0]==='string')labels=['image']
         if(Array.isArray(vals)&&['MiniMaxH3Easy','MiniMaxH3EasyImagePromptWriterV3'].includes(n.type)){
           const keys=(n.inputs||[]).filter(i=>i.widget).map(i=>i.widget.name)
           if(keys.length===vals.length&&keys.filter(k=>k==='prompt').length===1&&
-             typeof n.widgets_values_named?.prompt==='string'&&n.properties?.minimax_h3_prompt_reference_doc)
+             typeof n.widgets_values_named?.prompt==='string'&&
+             (n.properties?.minimax_h3_prompt_reference_doc||
+               n.type==='MiniMaxH3Easy'&&new Set(keys).size===keys.length&&
+               keys.every((k,i)=>k&&Object.hasOwn(n.widgets_values_named,k)&&vals[i]===n.widgets_values_named[k])))
             labels=keys.map(k=>k==='prompt'?k:null)
           if(n.type==='MiniMaxH3Easy'&&keys.length===vals.length&&new Set(keys).size===keys.length){
             const allowed=['seconds','resolution','aspect_ratio']

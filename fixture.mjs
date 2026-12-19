@@ -183,6 +183,6 @@ try{
    await page.evaluate(setupImage,simple)
    return page
  }
- return {a,b,c,p,id,worker,writerTab,standard,output,png,errors,copyImage,requests:()=>requests}
+ return {a,b,c,p,id,worker,setupImage,writerTab,standard,output,png,errors,copyImage,requests:()=>requests}
  }catch(e){await c.close();throw e}
 }

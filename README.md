@@ -2,7 +2,9 @@
 
 接手开发请先看 [开发任务](开发任务.md)。文档包含 Windows 环境准备、17 条原版命令对照、待办优先级与验收步骤。
 
-在 Chrome 侧栏控制 RunningHub 的 ComfyUI 工作流。当前为 v0.28.3 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+在 Chrome 侧栏控制 RunningHub 和 RunComfy 的 ComfyUI 工作流。当前为 v0.29.0 创作预览版。源码在 `Chrome扩展/`，使用 Manifest V3，JavaScript、HTML、CSS 可直接编辑，无构建步骤。无需本地部署 ComfyUI。
+
+v0.29.0 新增 RunComfy 专业模式。先用「导入 JSON」离线编辑副本，或在启动机器后授予可选站点权限。两站的画布和任务互相隔离。直连与内嵌编辑器已做隔离模拟，付费实例尚待验收。运行 `node runcomfy-test.mjs` 可复测，设置环境变量 `RC_MIGRATION` 可额外检查五份迁移文件。详见[使用说明](使用说明.md)。
 
 v0.28.3 支持已核实人物标准图后的首镜补发。图片与视频分开记录次数，账单暂不可读时等待复查。
 

@@ -1,4 +1,5 @@
 import {displayName} from './picker.js'
+import {machinePage} from './runcomfy.js'
 import {canvas} from './canvas.js'
 import {fieldsFor} from './plan.js'
 // Only retry transient reads. Never reload a tab, submit a job or move a receipt.
@@ -26,7 +27,7 @@ async function probeOnce(t,inspect=false){
   const live=await chrome.tabs.get(t.id)
   if(live.url!==t.url)throw Error('页面已跳转，请刷新列表并重新勾选。')
   if(live.discarded)throw Error('标签页处于休眠状态，请先点「查看」激活。')
-  const reading=chrome.scripting.executeScript({target:{tabId:t.id,allFrames:true},world:'MAIN',func:canvas,args:[{inspect}]})
+  const reading=chrome.scripting.executeScript({target:{tabId:t.id,allFrames:true},world:'MAIN',func:canvas,args:[{inspect,runComfy:machinePage(t.url)}]})
   // Limit the wait for a read only. A late response must never enter another
   // tab's plan. A write or queue request must not be abandoned this way.
   let timer,results
@@ -60,7 +61,7 @@ async function dispatch(t,request){
     await checkPage(t)
     // Passing nested objects via chrome.scripting can strip nulls such as input.link.
     const wire=args.structure?{token:args.token,structureJSON:JSON.stringify(args)}:args
-    const [r]=await chrome.scripting.executeScript({target:{tabId:t.tabId,documentIds:[t.doc]},world:'MAIN',func:canvas,args:[wire]})
+    const [r]=await chrome.scripting.executeScript({target:{tabId:t.tabId,documentIds:[t.doc]},world:'MAIN',func:canvas,args:[{...wire,runComfy:machinePage(t.url)}]})
     result=r?.result
     if(result?.ok&&args.structure&&typeof result.json==='string')result.data=decode(result.json)
   }
@@ -86,13 +87,14 @@ async function checkPage(t){
 }
 async function reread(t){
   await checkPage(t)
-  const [r]=await chrome.scripting.executeScript({target:{tabId:t.tabId,documentIds:[t.doc]},world:'MAIN',func:canvas})
+  const [r]=await chrome.scripting.executeScript({target:{tabId:t.tabId,documentIds:[t.doc]},world:'MAIN',func:canvas,args:[{runComfy:machinePage(t.url)}]})
   if(!r?.result?.nodes)throw Error('已操作，但刷新失败，请重新读取。')
   return r.result
 }
 // One opt-in handoff per hosted workflow for the browser session. Keep IDs
 // as strings. Never store the PNG, a local path, query string or prompt.
 function handoffKey(t){
+  if(machinePage(t.url))return ''
   const {origin,pathname}=new URL(t.url)
   const path=pathname.replace(/\/$/,'')
   return /^\/workflow\/[\w-]+$/.test(path)?'handoff:'+origin+path:''
