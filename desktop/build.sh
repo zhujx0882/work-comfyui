@@ -21,7 +21,7 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>智驾AI</string>
 <key>CFBundleDisplayName</key><string>智驾AI</string>
 <key>CFBundleExecutable</key><string>Zhijia</string>
-<key>CFBundleIconFile</key><string>Studio</string>
+<key>CFBundleIconFile</key><string>StudioPlay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.4.1</string>
 <key>CFBundleVersion</key><string>7</string>
@@ -45,6 +45,7 @@ if [[ "${1:-}" = "--install" ]]; then
   codesign --verify --strict "$dest"
   if [[ ! -e "$link" && ! -L "$link" ]]; then ln -s "$dest" "$link"; fi
   touch "$dest"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest"
   if [[ -L "$link" && "$(readlink "$link")" = "$dest" ]]; then
     ln -s "$dest" "$link.new.$$"
     mv -fh "$link.new.$$" "$link"
