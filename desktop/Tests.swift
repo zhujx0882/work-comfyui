@@ -46,6 +46,7 @@ import AVFoundation
         try await s.execute(restored)
         let stats=try await c.get("counts")
         precondition(stats["posts"] as? Int==2 && stats["downloads"] as? Int==3 && stats["leaks"] as? Int==0)
+        try await cloudTests(c,host)
         print("PASS: endpoint checks, missing nodes, graph validation, missing receipt, no resubmit on restore, two shots, \(duration.seconds)s, \(size), audio=\(audio.count)")
     }
 }

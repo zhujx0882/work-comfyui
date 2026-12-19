@@ -233,6 +233,8 @@ struct Project:Codable,Identifiable {
     var completed=false
     var status="准备就绪"
     var api:Data?
+    var cloudID:String?
+    var stages:String?
     var prefix:String {String(id.uuidString.prefix(8))}
     var folder:URL { Self.library.appendingPathComponent(id.uuidString,isDirectory:true) }
     #if TESTING

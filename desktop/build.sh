@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 out="$PWD/dist/智驾AI.app"
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources" dist/Studio.iconset
 export MACOSX_DEPLOYMENT_TARGET=15.0
-swiftc -parse-as-library Engine.swift Tunnel.swift Studio.swift App.swift -o "$out/Contents/MacOS/Zhijia" -framework SwiftUI -framework AVFoundation -framework Security
+swiftc -parse-as-library Engine.swift Tunnel.swift Cloud.swift Automation.swift Studio.swift PowerPanel.swift App.swift -o "$out/Contents/MacOS/Zhijia" -framework SwiftUI -framework AVFoundation -framework Security
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" ../Chrome扩展/icon128.png --out "dist/Studio.iconset/icon_${size}x${size}.png" >/dev/null
   sips -z "$((size*2))" "$((size*2))" ../Chrome扩展/icon128.png --out "dist/Studio.iconset/icon_${size}x${size}@2x.png" >/dev/null
@@ -21,8 +21,8 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Zhijia</string>
 <key>CFBundleIconFile</key><string>Studio</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.2</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>

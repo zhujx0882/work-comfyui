@@ -51,6 +51,11 @@ final class Tunnel {
         ssh.environment=["SSH_ASKPASS":Bundle.main.executableURL!.path,"SSH_ASKPASS_REQUIRE":"force","DISPLAY":":0","ZJ_AUTH_PIPE":fifo,"PATH":"/usr/bin:/bin"]
         ssh.standardInput=input;ssh.standardOutput=output;let diag=Pipe();ssh.standardError=diag
         try ssh.run()
+        let setupTimeout=Task { [weak self] in
+            do{try await Task.sleep(nanoseconds:90_000_000_000)}catch{return}
+            if let ssh=self?.ssh,ssh.isRunning {ssh.terminate()}
+        }
+        defer {setupTimeout.cancel()}
         let reader=output.fileHandleForReading
         return try await Task.detached {
             var buf=Data()

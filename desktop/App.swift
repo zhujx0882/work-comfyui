@@ -4,7 +4,7 @@ let teal=Color(red:0.02,green:0.48,blue:0.45)
 let ink=Color(red:0.09,green:0.16,blue:0.22)
 let soft=Color(red:0.94,green:0.956,blue:0.966)
 let imagePage=URL(string:"https://www.compshare.cn/images/Sl6kifuvS3Bz")!
-let console=URL(string:"https://console.compshare.cn/")!
+let console=URL(string:"https://console.compshare.cn/light-gpu/console/resources")!
 extension View{
     func panel()->some View{self.padding(20).frame(maxWidth:.infinity,alignment:.leading).background(.white,in:RoundedRectangle(cornerRadius:16)).overlay(RoundedRectangle(cornerRadius:16).stroke(Color.black.opacity(0.06)))}
     func solid()->some View{self.buttonStyle(.borderedProminent).tint(teal).controlSize(.large)}
@@ -40,6 +40,7 @@ struct Root:View {
                     Text("优云智算  /  烟火AI").font(.subheadline)
                     Text(s.status).font(.callout).foregroundStyle(.white.opacity(0.76)).fixedSize(horizontal:false,vertical:true)
                     if s.busy {ProgressView().controlSize(.small)}
+                    if let l=s.lease {Text("最晚关机 "+Date(timeIntervalSince1970:Double(l.deadline)).formatted(date:.omitted,time:.shortened)).font(.caption).foregroundStyle(.mint)}
                 }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:12))
                 Link("优云控制台  ↗",destination:console).foregroundStyle(.mint).padding(.leading,8).padding(.top,8)
             }.foregroundStyle(.white).padding(18).padding(.vertical,12).frame(width:214).background(ink)
@@ -63,22 +64,34 @@ struct Root:View {
         .frame(minWidth:925,minHeight:690).tint(teal).preferredColorScheme(.light)
         .onAppear{if !started{started=true;s.load()}}
         .onChange(of:s.error){_,v in if !v.isEmpty {showError=true}}
-        .alert("清除当前网关密码和 DeepSeek 密钥？",isPresented:$forget){
+        .alert("清除本机保存的 SSH、优云和写作凭据？",isPresented:$forget){
             Button("取消",role:.cancel){}
             Button("清除",role:.destructive){do{try s.forget()}catch{s.error=error.localizedDescription}}
         }message:{Text("仅清除这台 Mac 上智驾桌面版当前使用的凭据，不影响插件、云端和生成记录。")}
         .alert("智驾提示",isPresented:$showError){Button("知道了"){s.error=""}}message:{Text(s.error)}
         .alert("提交到烟火AI？",isPresented:$confirm){
             Button("取消",role:.cancel){s.pending=nil}
-            Button("确认提交"){if let p=s.pending{s.perform{try await s.execute(p)}};s.pending=nil}
-        }message:{if let p=s.pending{Text("目标为 \(s.client?.root.host ?? "")。\(p.mode)，\(p.shots.count) 项。\(p.api != nil ? "会原样发送所选 API 工作流，请仅使用可信文件。":"将发送分镜文字"+(p.picture==nil ? "。":"和所选图片。"))优云按开机时间计费，完成后请在控制台关机。")}}
+            Button("确认提交"){if let p=s.pending{s.perform{try await s.launch(p)}};s.pending=nil}
+        }message:{if let p=s.pending{Text(confirmation(p))}}
         .alert("重新提交未完成的镜头？",isPresented:Binding(get:{retry != nil},set:{if !$0{retry=nil}})){
             Button("取消",role:.cancel){}
-            Button("确认云端已失败，重做"){if var p=retry{p.receipt=nil;s.perform{try await s.execute(p)}}}
+            Button("确认云端已失败，重做"){if var p=retry{p.receipt=nil;s.perform{try await s.launch(p)}}}
         }message:{Text("仅在已确认原任务失败或未被受理时使用。旧任务若仍在运行，会造成重复计算和费用。")}
+    }
+    func confirmation(_ p:Project)->String {
+        var message="目标 "+(p.cloudID ?? s.client?.root.host ?? "烟火AI")+" · "+p.mode+" · "+String(p.shots.count)+" 项。"
+        message += p.api != nil ? "将上传所选 API 工作流。" : (p.picture==nil ? "将发送分镜文字。":"将发送分镜和所选图片。")
+        if p.cloudID != nil && !s.ready {
+            message += "若实例已关机，将按优云当前费率启动并定时关机，最长约 "+String(s.minutes)+" 分钟。到时可能中断任务。"
+        }
+        if p.cloudID != nil && s.autoStop {
+            message += "仅本应用启动的实例会在下载完成、队列空闲后提前关闭。"
+        }else{message += "请留意按量费用，完成后核对关机状态。"}
+        return message
     }
     var settings:some View{
         Group{
+            PowerPanel(s:s)
             VStack(alignment:.leading,spacing:12){
                 HStack{heading("连接烟火AI");Spacer();Link("镜像部署页  ↗",destination:imagePage)}
                 note("优云智算  ·  RTX 4090 24GB  /  94–96GB 内存  /  按量计费")
@@ -87,9 +100,15 @@ struct Root:View {
                         TextField("ssh -p 端口 root@地址",text:$s.sshCommand)
                         TextField("ssh-ed25519 主机公钥",text:$s.hostKey)
                         note("在优云网页终端用 cat /etc/ssh/ssh_host_ed25519_key.pub 查看主机公钥。只填写公钥。")
-                        SecureField("实例 SSH 密码 · 只用于本次连接，不保存",text:$s.loginSecret)
+                        SecureField(s.hasSSH && s.verifiedHost ? "已记住密码 · 留空直接连接":"优云实例 SSH 密码",text:$s.loginSecret)
                         HStack{
-                            Button("打开隧道并检查环境"){s.perform{try await s.openTunnel()}}.solid().disabled(s.loginSecret.isEmpty)
+                            Toggle("验证成功后记住 SSH 密码",isOn:$s.rememberSSH)
+                            Spacer()
+                            if s.hasSSH {Button("忘记密码"){do{try s.forgetLogin()}catch{s.error=error.localizedDescription}}}
+                        }
+                        note("只保存到本机钥匙串，地址和主机公钥必须同时匹配。已绑定优云时可直接使用上方的「仅连接」。")
+                        HStack{
+                            Button("打开隧道并检查环境"){s.perform{try await s.openTunnel()}}.solid().disabled(!s.canConnect)
                             if s.tunnel != nil {Button("断开隧道"){s.disconnect()}}
                         }
                     }.padding(.vertical,8)
@@ -115,13 +134,19 @@ struct Root:View {
     }
     var creator:some View {
         Group{
+            if s.managed {
+                VStack(alignment:.leading,spacing:8) {
+                    HStack{heading(s.ready ? "云端已就绪":"确认后自动开机并连接");Spacer();Button("实例管理"){s.tab=2}}
+                    ShutdownOptions(s:s)
+                }.panel()
+            }
             VStack(alignment:.leading,spacing:14){
                 Picker("生成方式",selection:$s.mode){ForEach(["文生视频","首帧视频","参考图视频","API 工作流"],id:\.self){Text($0)}}.pickerStyle(.segmented).labelsHidden().onChange(of:s.mode){_,_ in s.editing=false}
                 if s.mode=="API 工作流" {
                     heading("使用自己的 ComfyUI 工作流")
                     Button(s.custom?.lastPathComponent ?? "选择 API JSON…"){s.choose(true)}
                     note("仅限已配置好的 API 格式 JSON，需包含视频保存节点。将按文件中的参数运行一次，保留原始 MP4。")
-                    Button("检查并预览提交"){submit()}.solid().disabled(!s.ready || s.custom==nil)
+                    Button("检查并预览提交"){submit()}.solid().disabled(!s.previewable || s.custom==nil)
                 }else{
                     if s.mode != "文生视频" {
                         HStack{
@@ -153,10 +178,10 @@ struct Root:View {
                     ForEach(s.shots.indices,id:\.self){i in
                         HStack(alignment:.top){Text(String(format:"%02d",i+1)).monospacedDigit().foregroundStyle(teal);TextField("分镜描述",text:$s.shots[i],axis:.vertical).textFieldStyle(.roundedBorder).lineLimit(2...10)}
                     }
-                    Button("预览并确认生成"){submit()}.solid().disabled(!s.ready)
+                    Button("预览并确认生成"){submit()}.solid().disabled(!s.previewable)
                 }.panel()
             }
-            if !s.ready {HStack{note("可先准备分镜，提交前需连接云端。");Spacer();Button("去连接"){s.tab=2}}.panel()}
+            if !s.ready && !s.managed {HStack{note("可先准备分镜，绑定优云后可按需开机。");Spacer();Button("去连接"){s.tab=2}}.panel()}
             note("每镜 5 秒，串行生成并在 Mac 合成。720p 使用 1280 × 736 采样，合成时居中裁为 1280 × 720。")
         }
     }
@@ -170,6 +195,7 @@ struct Root:View {
                     Text(p.shots.first ?? "").lineLimit(2)
                     ProgressView(value:Double(p.cursor),total:Double(p.shots.count))
                     Text("已下载 \(p.cursor) / \(p.shots.count)  ·  "+(s.active?.id==p.id ? s.status:p.status)).foregroundStyle(teal)
+                    if let stages=p.stages {DisclosureGroup("查看分阶段耗时"){note(stages)}}
                     if let id=p.receipt{Text("任务号  "+id).textSelection(.enabled).font(.caption)}
                     HStack{
                         Button("作品目录"){NSWorkspace.shared.open(p.folder)}
@@ -179,7 +205,11 @@ struct Root:View {
                         if s.active?.id==p.id {Button(s.pause ? "暂停中":"暂停后续提交"){s.pause=true}.disabled(s.pause)}
                         else if !p.completed {
                             if p.receipt != nil{Button("失败重做…"){retry=p}.disabled(s.busy || !s.ready)}
-                            Button("核对并继续"){s.perform{try await s.execute(p)}}.disabled(s.busy || !s.ready)
+                            if s.ready {
+                                Button("核对并继续"){s.perform{try await s.launch(p)}}.disabled(s.busy)
+                            }else if s.managed && p.cloudID==s.boundID {
+                                Button("连接并继续…"){s.pending=p;confirm=true}.disabled(s.busy)
+                            }else{Button("去连接"){s.tab=2}.disabled(s.busy)}
                         }
                     }
                 }.panel()

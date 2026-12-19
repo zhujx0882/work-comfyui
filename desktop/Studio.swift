@@ -30,19 +30,44 @@ import AVFoundation
     @Published var sshCommand=UserDefaults.standard.string(forKey:"sshCommand") ?? ""
     @Published var hostKey=UserDefaults.standard.string(forKey:"hostKey") ?? ""
     @Published var loginSecret=""
+    @Published var cloudPublic=""
+    @Published var cloudPrivate=""
+    @Published var boundID=UserDefaults.standard.string(forKey:"managedID") ?? ""
+    @Published var instanceID=UserDefaults.standard.string(forKey:"managedID") ?? Studio.suggestedID
+    @Published var projectID=UserDefaults.standard.string(forKey:"managedProject") ?? ""
+    @Published var cloudInfo="尚未查询"
+    @Published var minutes=60
+    @Published var autoStop=true
+    @Published var lease:Lease?=nil
+    @Published var times=StageTimes()
+    @Published var rememberSSH=true
+    @Published var hasSSH=UserDefaults.standard.string(forKey:"savedHost") != nil
+    #if TESTING
+    var testAPI:CloudAPI?
+    var testTransport:Client?
+    #endif
+    var connectedHost:String?
     var tunnel:Tunnel?
     func disconnect(){
-        tunnel?.stop();tunnel=nil;gateway="";loginSecret=""
+        tunnel?.stop();tunnel=nil;gateway="";loginSecret="";connectedHost=nil
         reset()
     }
-    func openTunnel() async throws {
+    func openTunnel(fromCloud:Bool=false) async throws {
+        if !fromCloud {times=StageTimes()}
+        let began=Date()
         let h=try PinnedHost(sshCommand,hostKey)
         ready=false;client=nil;catalog=nil;report="";device=""
-        tunnel?.stop();tunnel=nil
+        tunnel?.stop();tunnel=nil;connectedHost=nil;gateway=""
         status="验证主机并建立 SSH 连接…"
         let t=Tunnel()
-        let secret=loginSecret;loginSecret=""
-        let pass=try await t.start(h,password:secret)
+        let secret=loginSecret.isEmpty ? (savedPassword(h) ?? "") : loginSecret
+        loginSecret=""
+        guard !secret.isEmpty else{throw Issue("请首次填写 SSH 密码，或在上方绑定优云 API。")}
+        let pass:String
+        do {pass=try await t.start(h,password:secret)}
+        catch {t.stop();throw error}
+        times.end("SSH",from:began)
+        connectedHost=h.binding
         tunnel=t
         t.ssh.terminationHandler={ [weak self,weak t] _ in
             Task { @MainActor in
@@ -53,11 +78,20 @@ import AVFoundation
         }
         UserDefaults.standard.set(sshCommand,forKey:"sshCommand")
         UserDefaults.standard.set(h.publicKey,forKey:"hostKey")
-        address="http://127.0.0.1:18189"
+        if !fromCloud && rememberSSH {
+            do {
+                let data=try JSONEncoder().encode(Login(binding:h.binding,password:secret))
+                try Vault.put(Self.sshItem,String(decoding:data,as:UTF8.self))
+                UserDefaults.standard.set(h.binding,forKey:"savedHost")
+                hasSSH=true
+            }catch{stateText="已连接，但钥匙串写入失败，未保存新密码。"}
+        }
+        address=Self.loop
         try await Task.sleep(nanoseconds:200_000_000)
         gateway=pass
         try await Task.sleep(nanoseconds:200_000_000)
         try await connect()
+        if !fromCloud {times.end("连接和工作流总计",from:began)}
     }
     var catalog:Catalog?
     var client:Client?
@@ -66,7 +100,7 @@ import AVFoundation
     func load(){
         if !saved.isEmpty && !saved.hasPrefix("http://127.0.0.1:18189"){gateway=Vault.get(userKey)}
         key=Vault.get("writer")
-        if saved.isEmpty || saved.hasPrefix("http://127.0.0.1:18189"){tab=2}
+        if !managed && (saved.isEmpty || saved.hasPrefix(Self.loop)){tab=2}
     }
     func reset(){
         ready=false;report="";device="";client=nil;catalog=nil;status="等待连接烟火AI"
@@ -74,12 +108,14 @@ import AVFoundation
     }
     func forget()throws {
         if !saved.isEmpty {try Vault.put(userKey,"")}
+        try forgetLogin()
+        try clearCloud()
         try Vault.put("writer","")
         UserDefaults.standard.removeObject(forKey:"server")
         tunnel?.stop();tunnel=nil;sshCommand="";hostKey="";loginSecret=""
         for k in ["sshCommand","hostKey"]{UserDefaults.standard.removeObject(forKey:k)}
         saved="";address="";key="";gateway="";reset()
-        stateText="已清除当前网关和写作密钥"
+        stateText="已移除本机保存的凭据"
     }
     func save()throws {
         if !address.clean.isEmpty {
@@ -112,7 +148,10 @@ import AVFoundation
         status="正在核对 GPU 与模型…";ready=false;report=""
         guard !gateway.clean.isEmpty else{throw Issue("请填写烟火AI 网关密码。")}
         let c=try Client(address,gateway.clean)
+        let gatewayStart=Date()
         let stats=try obj(await c.inspect("system_stats"))
+        times.end("网关",from:gatewayStart)
+        let workflowStart=Date()
         guard let devices=stats["devices"] as? [Obj],let first=devices.first,let gpu=first["name"] as? String else{throw Issue("未识别到 ComfyUI。请使用烟火AI 网关地址。")}
         let vram=(first["vram_total"] as? NSNumber)?.doubleValue ?? 0
         let ram=((stats["system"] as? Obj)?["ram_total"] as? NSNumber)?.doubleValue ?? 0
@@ -132,6 +171,7 @@ import AVFoundation
             report += "H3 视频节点检查通过 · \(m.steps) 步\n"+[m.base,m.clip,m.video,m.audio,m.turbo].compactMap{$0}.joined(separator:"\n")
         }catch{report += error.localizedDescription}
         if let tunnel,!tunnel.ssh.isRunning {throw Issue("隧道已断开，请重新连接。")}
+        times.end("工作流检查",from:workflowStart)
         try save()
         client=c;catalog=cat;ready=true;status="云端已连接"
     }
@@ -162,25 +202,37 @@ import AVFoundation
         return Catalog(nodes:cat.nodes.merging(other.nodes){old,_ in old})
     }
     func prepare() async throws {
-        guard let client,ready,let cat=catalog else {throw Issue("先在「云端连接」检查烟火AI。")}
+        guard ready || managed else {throw Issue("先在「云端连接」检查烟火AI。")}
         let customMode=mode=="API 工作流"
         let text=customMode ? [custom?.lastPathComponent ?? ""] : shots.map{$0.clean}
         guard !text.isEmpty,text.allSatisfy({!$0.isEmpty}) else {throw Issue("请补齐镜头内容或选择 API JSON。")}
-        var p=Project(address:client.root.absoluteString,shots:text,width:width,mode:mode)
+        var p=Project(address:ready ? (client?.root.absoluteString ?? ""):Self.loop,shots:text,width:width,mode:mode)
+        if !ready || (managed && connectedHost != nil && connectedHost==(try? cloudAPI().account.binding)) {p.cloudID=boundID}
         if customMode {
             guard let custom else {throw Issue("请选择 API 格式 JSON。")}
             let raw=try Data(contentsOf:custom)
             guard raw.count<5_000_000,let str=String(data:raw,encoding:.utf8),!["sk-","api_key","access_token","password","auth_token","bearer "].contains(where:str.lowercased().contains) else{throw Issue("自定义文件过大或含敏感字段，请移除再导入。")}
-            let graph=try obj(raw);let extra=try await customCatalog(graph,cat,client);try extra.validate(graph);catalog=extra
+            let graph=try obj(raw)
+            guard !graph.isEmpty,graph.count<=600,graph.values.allSatisfy({entry in
+                guard let n=entry as? Obj else{return false}
+                return n["class_type"] is String && n["inputs"] is Obj
+            }) else{throw Issue("请选择不超过 600 个节点的 API 格式工作流。")}
+            if let cat=catalog,let client,ready {
+                let extra=try await customCatalog(graph,cat,client);try extra.validate(graph);catalog=extra
+            }
             guard graph.values.contains(where:{["SaveVideo","VHS_VideoCombine"].contains(($0 as? Obj)?["class_type"] as? String ?? "")}) else{throw Issue("自定义图需要一个 MP4 视频保存节点。")}
             p.api=raw
         }else{
             if mode != "文生视频" {
                 guard let image else{throw Issue("请先选择本机图片。")}
+                let bytes=try Data(contentsOf:image,options:.mappedIfSafe)
+                guard bytes.count<=32*1024*1024,bytes.starts(with:[137,80,78,71]) || bytes.starts(with:[255,216,255]) else{throw Issue("请使用 32MB 以内的 PNG 或 JPEG。")}
                 p.picture=image.path
             }
-            let g=try graph(p,cat:cat,image:p.picture==nil ? nil:"check.png")
-            try cat.validate(g)
+            if ready,let cat=catalog {
+                let g=try graph(p,cat:cat,image:p.picture==nil ? nil:"check.png")
+                try cat.validate(g)
+            }
         }
         pending=p
     }
@@ -197,15 +249,23 @@ import AVFoundation
         try p.save();active=p;status=p.status;jobs=Project.read()
     }
     func execute(_ initial:Project) async throws {
-        guard let c=client,var cat=catalog,initial.address==c.root.absoluteString,ready else{throw Issue("请连接到创建该项目的网关。")}
+        guard var c=client,var cat=catalog,initial.address==c.root.absoluteString,ready else{throw Issue("请连接到创建该项目的网关。")}
         if let raw=initial.api,initial.receipt==nil {cat=try await customCatalog(obj(raw),cat,c)}
         editing=false;pause=false;tab=1
+        if initial.cloudID != nil && initial.receipt==nil && initial.cursor<initial.shots.count {
+            guard try await c.idle() else{throw Issue("已有其他队列任务，已保留项目。队列空闲后可核对并继续。")}
+        }
         var p=initial
         try checkpoint(p)
         while p.cursor<p.shots.count {
             let index=p.cursor+1
+            let began=Date()
             if pause {break}
             if p.receipt==nil {
+                if p.cloudID != nil {
+                    try requireTime()
+                    if !ready {c=try await reconnect(p,previous:c)}
+                }
                 if let path=p.picture,p.remoteImage==nil {
                     p.status="正在上传所选图片";try checkpoint(p)
                     p.remoteImage=try await c.upload(URL(fileURLWithPath:path))
@@ -213,6 +273,7 @@ import AVFoundation
                 let g=try graph(p,cat:cat,image:p.remoteImage)
                 try cat.validate(g)
                 if pause{break}
+                if p.cloudID != nil {try requireTime()}
                 let uuid=UUID().uuidString.lowercased()
                 p.receipt=uuid;p.status="提交第 \(index) 镜 · 等待回执";try checkpoint(p)
                 do {p.receipt=try await c.submit(g,id:uuid)}
@@ -226,10 +287,19 @@ import AVFoundation
             var missed=0,offline=0
             while !pause {
                 do {
+                    if !ready && p.cloudID != nil {
+                        c=try await reconnect(p,previous:c)
+                    }
                     if let file=try await c.result(id) {
+                        times.end("第 \(index) 镜排队与生成",from:began)
+                        let download=Date()
                         p.status="正在下载第 \(index) 镜";try checkpoint(p)
                         try await c.fetch(file,to:p.clip(p.cursor))
                         guard try await AVURLAsset(url:p.clip(p.cursor)).loadTracks(withMediaType:.video).first != nil else{throw Issue("成片视频轨不可读，请检查源片。")}
+                        let span=try await AVURLAsset(url:p.clip(p.cursor)).load(.duration).seconds
+                        guard span.isFinite,span>0,p.api != nil || span>=5 else {throw Issue("下载片段时长不足，已保留云端回执。")}
+                        times.end("下载",from:download)
+                        p.stages=times.summary
                         p.cursor+=1;p.receipt=nil;p.status="已保存 \(p.cursor) / \(p.shots.count) 镜";try checkpoint(p)
                         break
                     }
@@ -249,12 +319,15 @@ import AVFoundation
         }
         if pause {p.status="已暂停后续提交 · 云端已接收的任务仍会运行"}
         else {
+            let stopMessage=await finishPower(p)
+            let started=Date()
             p.status="正在本机合成";try checkpoint(p)
             if !FileManager.default.fileExists(atPath:p.finalURL.path) {
                 if p.api != nil {try FileManager.default.copyItem(at:p.clip(0),to:p.finalURL)}
                 else{try await Film.assemble((0..<p.cursor).map(p.clip),width:p.width,destination:p.finalURL)}
             }
-            p.completed=true;p.status="成片已保存 · 请核对优云关机状态"
+            times.end("本机合成",from:started);p.stages=times.summary
+            p.completed=true;p.status="成片已保存 · "+stopMessage
         }
         try checkpoint(p);active=nil
     }

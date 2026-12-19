@@ -2,6 +2,7 @@ import {createServer} from 'node:http'
 import {readFileSync} from 'node:fs'
 import {spawn} from 'node:child_process'
 import assert from 'node:assert/strict'
+let queued=false
 let clip=readFileSync(process.argv[2]),posts=0,downloads=0,leaks=0
 const choices=(k,choices)=>({input:{required:{[k]:[choices,{}]}}})
 const defs={
@@ -23,6 +24,9 @@ const server=createServer(async(req,res)=>{
         return send(defs[name]?{[name]:defs[name]}:{})
     }
     if(path=='/object_info')return send(defs)
+    if(path=='/hold') {queued=true;return send({})}
+    if(path=='/free') {queued=false;return send({})}
+    if(path=='/queue')return send({queue_running:queued?[[0,'another-job']]:[],queue_pending:[]})
     if(path=='/counts')return send({posts,downloads,leaks})
     if(path=='/prompt'){
         let raw='';for await(let part of req)raw+=part
