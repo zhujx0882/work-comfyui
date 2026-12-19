@@ -58,7 +58,7 @@ struct PowerPanel: View {
         }message:{Text("\(s.boundID) · 按优云当前费率计费。若需要开机，最晚约 \(s.minutes) 分钟关机，届时即使正在生成也可能中断。已运行的外部实例不更改定时计划。")}
         .alert("关闭优云实例？",isPresented:$stopping){
             Button("取消",role:.cancel){}
-            Button("确认关机",role:.destructive){s.perform{try await s.stopCloud(manual:true)}}
+            Button("确认关机",role:.destructive){s.perform{try await s.stopCloud()}}
         }message:{Text("\(s.boundID) · 关机会中断未保存的远程工作。若当前离线，无法检查其他任务，请先确认无人使用。")}
         .alert("解除本机绑定？",isPresented:$removing){
             Button("取消",role:.cancel){}
@@ -72,7 +72,7 @@ struct ShutdownOptions:View {
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
             HStack{
-                Toggle("下载校验后空闲关机",isOn:$s.autoStop).toggleStyle(.switch)
+                Toggle("空闲 30 分钟后关机",isOn:$s.autoStop).toggleStyle(.switch)
                 Spacer()
                 if let lease=s.lease {
                     Text("最晚关机 "+Date(timeIntervalSince1970:Double(lease.deadline)).formatted(date:.abbreviated,time:.shortened))
@@ -82,7 +82,13 @@ struct ShutdownOptions:View {
                     }.frame(width:220)
                 }
             }
-            Text("只管理智驾本次开机。到时优云将直接关机，长片请留足时间，避免中断。")
+            if s.autoStop {
+                Text("全部下载校验后开始计时。有新任务则重新计时，等待期间仍计费。").font(.callout)
+                if s.lease.map({Double($0.deadline)-Date().timeIntervalSince1970<=1800}) ?? (s.minutes<=30) {
+                    Text("最晚关机时间优先，可能等不满 30 分钟。").foregroundStyle(.orange)
+                }
+            }
+            Text("只管理智驾本次开机。平台到点直接关机，长片请预留生成和等待时间。")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }

@@ -39,7 +39,15 @@ struct Root:View {
                     HStack{Circle().fill(s.ready ? Color.mint:Color.orange).frame(width:7,height:7);Text(s.ready ? "已连接":"未连接").font(.headline)}
                     Text("优云智算  /  烟火AI").font(.subheadline)
                     Text(s.status).font(.callout).foregroundStyle(.white.opacity(0.76)).fixedSize(horizontal:false,vertical:true)
-                    if s.busy {ProgressView().controlSize(.small)}
+                    if s.busy {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            if let start=s.phaseStart {
+                                Text(start,style:.timer).font(.caption.monospacedDigit())
+                            }
+                        }
+                    }
+                    if !s.idleNote.isEmpty {Text(s.idleNote).font(.caption.monospacedDigit()).fixedSize(horizontal:false,vertical:true)}
                     if let l=s.lease {Text("最晚关机 "+Date(timeIntervalSince1970:Double(l.deadline)).formatted(date:.omitted,time:.shortened)).font(.caption).foregroundStyle(.mint)}
                 }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:12))
                 Link("优云控制台  ↗",destination:console).foregroundStyle(.mint).padding(.leading,8).padding(.top,8)
@@ -85,7 +93,7 @@ struct Root:View {
             message += "若实例已关机，将按优云当前费率启动并定时关机，最长约 "+String(s.minutes)+" 分钟。到时可能中断任务。"
         }
         if p.cloudID != nil && s.autoStop {
-            message += "仅本应用启动的实例会在下载完成、队列空闲后提前关闭。"
+            message += "本应用启动的实例在下载完成、连续空闲 30 分钟后关机，等待期间仍计费。平台最晚关机时间优先。"
         }else{message += "请留意按量费用，完成后核对关机状态。"}
         return message
     }

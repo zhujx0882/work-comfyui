@@ -160,18 +160,37 @@ struct CloudAPI {
         return try await poll("Stopped")
     }
     // Never postpone a pre-existing, earlier stop.
-    func protect(_ m:Machine,until proposed:Int)async throws ->Lease {
+    func protect(_ m:Machine,until proposed:Int,requested:Int,previous:Int)async throws ->Lease {
         let now=Int(Date().timeIntervalSince1970)
         let target=m.deadline>now ? min(proposed,m.deadline):proposed
         guard target>now+300 else {throw Issue("定时关机不足 5 分钟，请先核对控制台。")}
         if m.deadline != target {try await change(.timer,m,deadline:target)}
-        for i in 0..<5 {
+        // The first Running response can still carry the previous boot timestamp.
+        // Bind only after two consistent, protected reads for this new boot.
+        var candidate:Lease?
+        for i in 0..<8 {
+            #if !TESTING
             if i>0 {try await Task.sleep(nanoseconds:2_000_000_000)}
-            let checked=try await describe()
-            guard checked.state=="Running",m.epoch==0 || m.epoch==checked.epoch else{throw Issue("运行批次变化，请检查实例。")}
-            if checked.deadline>now && checked.deadline<=target {
-                return Lease(id:m.id,epoch:checked.epoch,deadline:checked.deadline)
+            #endif
+            let checked:Machine
+            do {checked=try await describe()} catch is URLError {candidate=nil;continue}
+            guard checked.state=="Running",checked.region==m.region,checked.zone==m.zone,checked.image==m.image else{
+                throw Issue("实例状态已变化，请检查实例。")
             }
+            let stamp=checked.epoch
+            guard stamp>0,stamp != previous,stamp>=requested-30,stamp<=Int(Date().timeIntervalSince1970)+30,
+                  checked.deadline>Int(Date().timeIntervalSince1970)+180,checked.deadline<=target else{
+                candidate=nil;continue
+            }
+            guard m.epoch==previous || m.epoch<requested-30 || m.epoch==stamp else {
+                throw Issue("运行批次变化，请检查实例。")
+            }
+            let next=Lease(id:m.id,epoch:stamp,deadline:checked.deadline)
+            if let candidate {
+                guard candidate==next else{throw Issue("运行批次或定时计划发生变化。")}
+                return next
+            }
+            candidate=next
         }
         throw Issue("未能核实定时关机。")
     }

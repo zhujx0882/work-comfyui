@@ -38,6 +38,7 @@ struct StageTimes:Codable {
     var canConnect:Bool {!loginSecret.isEmpty || (hasSSH && verifiedHost)}
     func clearCloud()throws {
         try Vault.put(CloudAccount.vaultName,"")
+        cancelIdle();lease=nil
         cloudPublic="";cloudPrivate="";boundID="";projectID="";cloudInfo="已解除本机绑定，云端定时关机不变"
         for key in ["managedID","managedProject"] {UserDefaults.standard.removeObject(forKey:key)}
     }
@@ -76,7 +77,7 @@ struct StageTimes:Codable {
     func checkCloud()async throws {
         let m=try await cloudAPI().describe()
         cloudInfo=m.label
-        if m.state=="Stopped" {lease=nil}
+        if m.state=="Stopped" {cancelIdle();lease=nil}
         status=ready ? "云端已连接":"已读取实例状态"
     }
     func requireTime()throws {
@@ -99,7 +100,10 @@ struct StageTimes:Codable {
             lease=nil
             guard start else{throw Issue("实例处于关机状态。仅连接不会触发开机。")}
             let began=Date()
-            let until=Int(began.timeIntervalSince1970)+minutes*60
+            let previous=m.epoch, requested=Int(began.timeIntervalSince1970)
+            let until=requested+minutes*60
+            phaseStart=began
+            defer {phaseStart=nil}
             status="正在请求优云开机…"
             try m.checkStart()
             guard m.deadline<=Int(began.timeIntervalSince1970) || m.deadline>Int(began.timeIntervalSince1970)+360 else{
@@ -117,15 +121,20 @@ struct StageTimes:Codable {
                 m=try await api.poll("Running",attempts:60)
                 times.end("开机",from:began)
                 status="设置并核实优云定时关机…"
-                let l=try await api.protect(m,until:until)
+                let protection=Date();phaseStart=protection
+                let l=try await api.protect(m,until:until,requested:requested,previous:previous)
+                times.end("定时保护",from:protection)
                 lease=l
                 cloudInfo="本次开机 · 最晚 "+Date(timeIntervalSince1970:Double(l.deadline)).formatted(date:.abbreviated,time:.shortened)+" 关机"
             }catch{
                 // This confirmed boot has not been given any work. Roll it back if the guard fails.
                 cloudInfo="未确认定时保护，请立即检查优云实例"
                 if let current=try? await api.describe(),current.state=="Running",
-                   current.epoch>=Int(began.timeIntervalSince1970)-30,
-                   (m.state=="Stopped" || m.epoch==0 || m.epoch==current.epoch),
+                   current.epoch != previous,current.epoch>=requested-30,current.epoch<=Int(Date().timeIntervalSince1970)+30,
+                   (m.state=="Stopped" || m.epoch==previous || m.epoch==0 || m.epoch==current.epoch),
+                   current.deadline<=requested || current.deadline==m.deadline,
+                   let verified=try? await api.describe(),verified.state=="Running",
+                   verified.epoch==current.epoch,verified.deadline==current.deadline,
                    let stopped=try? await api.stop(current) {
                     cloudInfo=stopped.label+" · 保护设置失败，已回退"
                 }
@@ -148,7 +157,8 @@ struct StageTimes:Codable {
         }
         throw Issue("测试模式禁止 SSH")
         #else
-        let waiting=Date()
+        let waiting=Date();phaseStart=waiting
+        defer {phaseStart=nil}
         for pass in 1...20 {
             try requireTime()
             do {
@@ -179,52 +189,35 @@ struct StageTimes:Codable {
         times.marks=history.marks+["重新连接"]+times.marks
         return next
     }
-    func stopCloud(manual:Bool) async throws {
+    func stopCloud() async throws {
         let api=try cloudAPI()
-        if !manual {
-            guard let c=client,ready,let lease,lease.id==api.account.id,
-                  connectedHost==api.account.binding,try await c.idle() else {throw Issue("未确认空闲，跳过提前关机。")}
-            status="文件已下载 · 等待队列空闲复查"
-            #if !TESTING
-            try await Task.sleep(nanoseconds:5_000_000_000)
-            #endif
-            let m=try await api.describe()
-            guard lease.matches(m),try await c.idle(),ready,connectedHost==api.account.binding else{throw Issue("开机批次、定时计划或队列已变化，跳过提前关机。")}
-            try await shutdown(api,m)
-        }else{
-            let m=try await api.describe()
-            if m.state=="Stopped"{lease=nil;cloudInfo=m.label;return}
-            if ready,connectedHost==api.account.binding,let c=client,try await !c.idle(){throw Issue("队列还有任务，已取消关机。")}
-            try await shutdown(api,m)
-        }
+        let m=try await api.describe()
+        if m.state=="Stopped"{cancelIdle();lease=nil;cloudInfo=m.label;return}
+        if ready,connectedHost==api.account.binding,let c=client,try await !c.idle(){throw Issue("队列还有任务，已取消关机。")}
+        cancelIdle()
+        try await shutdown(api,m)
     }
     func shutdown(_ api:CloudAPI,_ m:Machine)async throws {
         status="等待优云确认关机…"
         let began=Date()
+        phaseStart=began
+        defer {phaseStart=nil}
         let stopped=try await api.stop(m)
         times.end("关机",from:began)
         if connectedHost==api.account.binding {disconnect()}
         lease=nil;cloudInfo=stopped.label;status="已确认关机"
     }
-    func finishPower(_ p:Project)async ->String {
-        guard autoStop,lease != nil,managed,p.cloudID==boundID else{return "请核对优云关机状态"}
-        do{
-            try await stopCloud(manual:false)
-            return "已确认优云关机"
-        }catch{
-            cloudInfo="未确认提前关机 · "+error.localizedDescription
-            return "请及时核对定时关机和云端队列"
-        }
-    }
     func launch(_ p:Project) async throws {
         let token=ProcessInfo.processInfo.beginActivity(options:[.userInitiated,.idleSystemSleepDisabled],reason:"跟踪烟火AI任务并下载视频")
         defer{ProcessInfo.processInfo.endActivity(token)}
+        cancelIdle()
         var job=p
         if !ready {
             guard let id=p.cloudID,id==boundID else{throw Issue("请先连接此项目对应的云端。")}
             job.status="已确认 · 正在准备云端";try job.save();jobs=Project.read()
             do{try await cloudConnect(start:true)}
             catch{
+                job.stages=times.summary
                 job.status="云端准备中断 · 请核对优云状态"
                 try? job.save();jobs=Project.read()
                 throw error

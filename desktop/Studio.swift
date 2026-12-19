@@ -10,6 +10,7 @@ import AVFoundation
     @Published var model=UserDefaults.standard.string(forKey:"model") ?? "deepseek-flash"
     @Published var ready=false
     @Published var busy=false
+    @Published var phaseStart:Date?
     @Published var status="等待连接烟火AI"
     @Published var report=""
     @Published var device=""
@@ -37,12 +38,16 @@ import AVFoundation
     @Published var projectID=UserDefaults.standard.string(forKey:"managedProject") ?? ""
     @Published var cloudInfo="尚未查询"
     @Published var minutes=60
-    @Published var autoStop=true
+    @Published var autoStop=true {didSet{if !autoStop {cancelIdle()}}}
+    @Published var idleNote=""
+    var idleTask:Task<Void,Never>?
+    var idleWatch:IdleWatch?
     @Published var lease:Lease?=nil
     @Published var times=StageTimes()
     @Published var rememberSSH=true
     @Published var hasSSH=UserDefaults.standard.string(forKey:"savedHost") != nil
     #if TESTING
+    var testIdleClock:(()->TimeInterval)?
     var testAPI:CloudAPI?
     var testTransport:Client?
     #endif
@@ -72,8 +77,9 @@ import AVFoundation
         t.ssh.terminationHandler={ [weak self,weak t] _ in
             Task { @MainActor in
                 guard let self,let t,self.tunnel===t else{return}
+                let shuttingDown=self.status=="等待优云确认关机…"
                 self.disconnect()
-                self.status="SSH 已断开，请核对实例后重新连接"
+                self.status=shuttingDown ? "等待优云确认关机…":"SSH 已断开，请核对实例后重新连接"
             }
         }
         UserDefaults.standard.set(sshCommand,forKey:"sshCommand")
@@ -103,6 +109,7 @@ import AVFoundation
         if !managed && (saved.isEmpty || saved.hasPrefix(Self.loop)){tab=2}
     }
     func reset(){
+        cancelIdle()
         ready=false;report="";device="";client=nil;catalog=nil;status="等待连接烟火AI"
         if address.clean != saved {gateway=""}
     }
@@ -136,7 +143,7 @@ import AVFoundation
                 self.error=error.localizedDescription
                 if var p=active {
                     status=p.cursor==p.shots.count ? "本机合成暂停":"已暂停 · 保留第 \(p.cursor+1) 镜进度"
-                    p.status=status
+                    p.status=status;p.stages=times.summary
                     try? p.save()
                     active=nil;jobs=Project.read()
                 }
@@ -255,11 +262,20 @@ import AVFoundation
         if initial.cloudID != nil && initial.receipt==nil && initial.cursor<initial.shots.count {
             guard try await c.idle() else{throw Issue("已有其他队列任务，已保留项目。队列空闲后可核对并继续。")}
         }
+        if times.marks.contains(where:{$0.hasPrefix("第 ")}) {
+            times=StageTimes(marks:["复用已建立的连接"])
+        }
+        if let previous=initial.stages,!previous.isEmpty,previous != times.summary {
+            times.marks.insert(previous+"  ·  继续执行",at:0)
+        }
         var p=initial
+        defer {phaseStart=nil}
+        p.stages=times.summary
         try checkpoint(p)
         while p.cursor<p.shots.count {
             let index=p.cursor+1
             let began=Date()
+            phaseStart=began
             if pause {break}
             if p.receipt==nil {
                 if p.cloudID != nil {
@@ -276,7 +292,7 @@ import AVFoundation
                 if p.cloudID != nil {try requireTime()}
                 let uuid=UUID().uuidString.lowercased()
                 p.receipt=uuid;p.status="提交第 \(index) 镜 · 等待回执";try checkpoint(p)
-                do {p.receipt=try await c.submit(g,id:uuid)}
+                do {p.receipt=try await c.submit(g,id:uuid);p.status="第 \(index) 镜已收到回执"}
                 catch let err as Issue {
                     if err.text.contains("拒绝请求") || err.text.contains("鉴权失败") {p.receipt=nil;p.status=err.text;try checkpoint(p);throw err}
                     p.status="回执待核对 · 暂不补发"
@@ -285,20 +301,25 @@ import AVFoundation
             }
             guard let id=p.receipt else{throw Issue("未能保存任务号。")}
             var missed=0,offline=0
+            var downloadStart:Date?
             while !pause {
                 do {
                     if !ready && p.cloudID != nil {
                         c=try await reconnect(p,previous:c)
                     }
                     if let file=try await c.result(id) {
-                        times.end("第 \(index) 镜排队与生成",from:began)
-                        let download=Date()
+                        if downloadStart==nil {
+                            times.end("第 \(index) 镜排队与生成",from:began)
+                            downloadStart=Date();phaseStart=downloadStart
+                            p.stages=times.summary
+                        }
+                        let download=downloadStart ?? Date()
                         p.status="正在下载第 \(index) 镜";try checkpoint(p)
                         try await c.fetch(file,to:p.clip(p.cursor))
                         guard try await AVURLAsset(url:p.clip(p.cursor)).loadTracks(withMediaType:.video).first != nil else{throw Issue("成片视频轨不可读，请检查源片。")}
                         let span=try await AVURLAsset(url:p.clip(p.cursor)).load(.duration).seconds
                         guard span.isFinite,span>0,p.api != nil || span>=5 else {throw Issue("下载片段时长不足，已保留云端回执。")}
-                        times.end("下载",from:download)
+                        times.end("第 \(index) 镜下载校验",from:download)
                         p.stages=times.summary
                         p.cursor+=1;p.receipt=nil;p.status="已保存 \(p.cursor) / \(p.shots.count) 镜";try checkpoint(p)
                         break
@@ -320,7 +341,7 @@ import AVFoundation
         if pause {p.status="已暂停后续提交 · 云端已接收的任务仍会运行"}
         else {
             let stopMessage=await finishPower(p)
-            let started=Date()
+            let started=Date();phaseStart=started
             p.status="正在本机合成";try checkpoint(p)
             if !FileManager.default.fileExists(atPath:p.finalURL.path) {
                 if p.api != nil {try FileManager.default.copyItem(at:p.clip(0),to:p.finalURL)}
