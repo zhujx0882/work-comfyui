@@ -57,7 +57,13 @@ struct Machine {
         let timer=deadline>Int(Date().timeIntervalSince1970) && state=="Running" ? " · 定时关机 "+Date(timeIntervalSince1970:Double(deadline)).formatted(date:.omitted,time:.shortened) : ""
         return text+" · "+image+fee+timer
     }
+    func requireNoTimer() throws {
+        guard deadline<=Int(Date().timeIntervalSince1970) else {
+            throw Issue("优云仍有定时关机，可能中断生成。请先在控制台取消定时关机，再继续。")
+        }
+    }
     func checkStart()throws {
+        try requireNoTimer()
         guard state=="Stopped",charge.lowercased()=="postpay",!spot,image.lowercased().contains("烟火") else {
             throw Issue("只支持已关机、非抢占的按量烟火AI 实例。请核对镜像及计费方式。")
         }
@@ -73,7 +79,7 @@ struct Lease:Codable,Equatable {
 struct CloudAPI {
     enum Action:String {
         case projects="GetProjectList", describe="DescribeCompShareInstance"
-        case start="StartCompShareInstance", stop="StopCompShareInstance", timer="UpdateCompShareStopScheduler"
+        case start="StartCompShareInstance", stop="StopCompShareInstance"
     }
     var account:CloudAccount
     #if TESTING
@@ -126,15 +132,12 @@ struct CloudAPI {
         guard let rows=data["UHostSet"] as? [Obj],rows.count==1 else{throw Issue("未找到绑定实例，请检查项目或实例是否已回收。")}
         return try Machine(rows[0],expected:account.id)
     }
-    func change(_ action:Action,_ m:Machine,deadline:Int?=nil)async throws {
+    func change(_ action:Action,_ m:Machine)async throws {
         guard m.id==account.id else{throw Issue("禁止操作其他实例。")}
-        var args=["UHostId":m.id,"Region":m.region,"Zone":m.zone]
+        let args=["UHostId":m.id,"Region":m.region,"Zone":m.zone]
         switch action {
         case .start:try m.checkStart()
         case .stop:guard m.state=="Running" else{throw Issue("当前实例不在运行。")}
-        case .timer:
-            guard m.state=="Running",let deadline,deadline>=Int(Date().timeIntervalSince1970)+300 else{throw Issue("剩余时间不足，无法设置云端关机。")}
-            args["SchedulerStopTime"]=String(deadline)
         default:throw Issue("电源操作不正确。")
         }
         let body=try await call(action,args)
@@ -159,14 +162,10 @@ struct CloudAPI {
         }
         return try await poll("Stopped")
     }
-    // Never postpone a pre-existing, earlier stop.
-    func protect(_ m:Machine,until proposed:Int,requested:Int,previous:Int)async throws ->Lease {
-        let now=Int(Date().timeIntervalSince1970)
-        let target=m.deadline>now ? min(proposed,m.deadline):proposed
-        guard target>now+300 else {throw Issue("定时关机不足 5 分钟，请先核对控制台。")}
-        if m.deadline != target {try await change(.timer,m,deadline:target)}
+    // Never schedule a platform stop. A fixed deadline cannot observe ComfyUI's queue.
+    func confirmBoot(_ m:Machine,requested:Int,previous:Int)async throws ->Lease {
         // The first Running response can still carry the previous boot timestamp.
-        // Bind only after two consistent, protected reads for this new boot.
+        // Bind only after two consistent reads for this new boot.
         var candidate:Lease?
         for i in 0..<8 {
             #if !TESTING
@@ -177,9 +176,9 @@ struct CloudAPI {
             guard checked.state=="Running",checked.region==m.region,checked.zone==m.zone,checked.image==m.image else{
                 throw Issue("实例状态已变化，请检查实例。")
             }
+            try checked.requireNoTimer()
             let stamp=checked.epoch
-            guard stamp>0,stamp != previous,stamp>=requested-30,stamp<=Int(Date().timeIntervalSince1970)+30,
-                  checked.deadline>Int(Date().timeIntervalSince1970)+180,checked.deadline<=target else{
+            guard stamp>0,stamp != previous,stamp>=requested-30,stamp<=Int(Date().timeIntervalSince1970)+30 else{
                 candidate=nil;continue
             }
             guard m.epoch==previous || m.epoch<requested-30 || m.epoch==stamp else {
@@ -192,7 +191,7 @@ struct CloudAPI {
             }
             candidate=next
         }
-        throw Issue("未能核实定时关机。")
+        throw Issue("未能核实本次启动时间。")
     }
 }
 

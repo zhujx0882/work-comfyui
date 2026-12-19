@@ -19,7 +19,7 @@ struct PowerPanel: View {
                 }
             }
             if s.managed {
-                Text(s.cloudInfo).foregroundStyle(teal).textSelection(.enabled)
+                Text(s.cloudInfo).foregroundStyle(iris).textSelection(.enabled)
                 HStack {
                     Button("开机并连接"){starting=true}.solid().disabled(s.ready)
                     Button("仅连接"){s.perform{try await s.cloudConnect(start:false)}}.disabled(s.ready)
@@ -54,12 +54,12 @@ struct PowerPanel: View {
         }.panel()
         .alert("启动并连接这台按量实例？",isPresented:$starting){
             Button("取消",role:.cancel){}
-            Button("开机并连接"){s.perform{try await s.cloudConnect(start:true)}}
-        }message:{Text("\(s.boundID) · 按优云当前费率计费。若需要开机，最晚约 \(s.minutes) 分钟关机，届时即使正在生成也可能中断。已运行的外部实例不更改定时计划。")}
+            Button("开机并连接"){s.perform{try await s.startForEditing()}}
+        }message:{Text("\(s.boundID) · 按优云当前费率计费。智驾不会设置强制定时。"+(s.autoStop ? "仅调试时，连续空闲 60 分钟才关机。":"自动关机已关闭。")+"退出或断网可能继续计费。")}
         .alert("关闭优云实例？",isPresented:$stopping){
             Button("取消",role:.cancel){}
             Button("确认关机",role:.destructive){s.perform{try await s.stopCloud()}}
-        }message:{Text("\(s.boundID) · 关机会中断未保存的远程工作。若当前离线，无法检查其他任务，请先确认无人使用。")}
+        }message:{Text("\(s.boundID) · 关机会中断未保存的远程工作。将复查 ComfyUI 队列，有任务或无法确认时不会关机。")}
         .alert("解除本机绑定？",isPresented:$removing){
             Button("取消",role:.cancel){}
             Button("解除绑定",role:.destructive){do{try s.clearCloud()}catch{s.error=error.localizedDescription}}
@@ -70,26 +70,21 @@ struct PowerPanel: View {
 struct ShutdownOptions:View {
     @ObservedObject var s:Studio
     var body:some View {
-        VStack(alignment:.leading,spacing:8) {
-            HStack{
-                Toggle("空闲 30 分钟后关机",isOn:$s.autoStop).toggleStyle(.switch)
+        VStack(alignment:.leading,spacing:7) {
+            HStack {
+                Label("任务运行或排队时保持开机",systemImage:"shield.checkered")
+                    .font(.callout.weight(.semibold)).foregroundStyle(iris)
                 Spacer()
-                if let lease=s.lease {
-                    Text("最晚关机 "+Date(timeIntervalSince1970:Double(lease.deadline)).formatted(date:.abbreviated,time:.shortened))
-                }else{
-                    Picker("本次开机最长",selection:$s.minutes){
-                        ForEach([15,30,60,90,120,180,240,360],id:\.self){Text("\($0) 分钟").tag($0)}
-                    }.frame(width:220)
-                }
+                Toggle("空闲自动关机",isOn:$s.autoStop).toggleStyle(.switch)
             }
             if s.autoStop {
-                Text("全部下载校验后开始计时。有新任务则重新计时，等待期间仍计费。").font(.callout)
-                if s.lease.map({Double($0.deadline)-Date().timeIntervalSince1970<=1800}) ?? (s.minutes<=30) {
-                    Text("最晚关机时间优先，可能等不满 30 分钟。").foregroundStyle(.orange)
-                }
+                Text("全部下载后连续空闲 30 分钟关机。仅开机调试时需空闲 60 分钟。")
+                    .font(.callout)
+                Text("仅管理智驾启动的实例。请保持应用在线，退出或断网可能持续计费。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }else{
+                Text("自动关机已关闭，请及时手动关机以结束计费。").font(.callout).foregroundStyle(.orange)
             }
-            Text("只管理智驾本次开机。平台到点直接关机，长片请预留生成和等待时间。")
-                .font(.callout).foregroundStyle(.secondary)
         }
     }
 }

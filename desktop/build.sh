@@ -6,9 +6,10 @@ mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources" dist/Studio.iconset
 export MACOSX_DEPLOYMENT_TARGET=15.0
 swiftc -parse-as-library Engine.swift Tunnel.swift Cloud.swift Idle.swift Automation.swift Studio.swift PowerPanel.swift App.swift -o "$out/Contents/MacOS/Zhijia" -framework SwiftUI -framework AVFoundation -framework Security
 for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" ../Chrome扩展/icon128.png --out "dist/Studio.iconset/icon_${size}x${size}.png" >/dev/null
-  sips -z "$((size*2))" "$((size*2))" ../Chrome扩展/icon128.png --out "dist/Studio.iconset/icon_${size}x${size}@2x.png" >/dev/null
+  sips -z "$size" "$size" Assets/Studio.png --out "dist/Studio.iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$((size*2))" "$((size*2))" Assets/Studio.png --out "dist/Studio.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
+cp dist/Studio.iconset/icon_128x128.png "$out/Contents/Resources/StudioMark.png"
 iconutil -c icns dist/Studio.iconset -o "$out/Contents/Resources/Studio.icns"
 cat > "$out/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -21,8 +22,8 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Zhijia</string>
 <key>CFBundleIconFile</key><string>Studio</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>0.4.0</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>

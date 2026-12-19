@@ -37,7 +37,6 @@ import AVFoundation
     @Published var instanceID=UserDefaults.standard.string(forKey:"managedID") ?? Studio.suggestedID
     @Published var projectID=UserDefaults.standard.string(forKey:"managedProject") ?? ""
     @Published var cloudInfo="尚未查询"
-    @Published var minutes=60
     @Published var autoStop=true {didSet{if !autoStop {cancelIdle()}}}
     @Published var idleNote=""
     var idleTask:Task<Void,Never>?
@@ -279,7 +278,6 @@ import AVFoundation
             if pause {break}
             if p.receipt==nil {
                 if p.cloudID != nil {
-                    try requireTime()
                     if !ready {c=try await reconnect(p,previous:c)}
                 }
                 if let path=p.picture,p.remoteImage==nil {
@@ -289,7 +287,8 @@ import AVFoundation
                 let g=try graph(p,cat:cat,image:p.remoteImage)
                 try cat.validate(g)
                 if pause{break}
-                if p.cloudID != nil {try requireTime()}
+                if p.cloudID != nil || (managed && connectedHost != nil) {try await checkSubmission()}
+                if pause {break}
                 let uuid=UUID().uuidString.lowercased()
                 p.receipt=uuid;p.status="提交第 \(index) 镜 · 等待回执";try checkpoint(p)
                 do {p.receipt=try await c.submit(g,id:uuid);p.status="第 \(index) 镜已收到回执"}

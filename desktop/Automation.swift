@@ -80,9 +80,21 @@ struct StageTimes:Codable {
         if m.state=="Stopped" {cancelIdle();lease=nil}
         status=ready ? "云端已连接":"已读取实例状态"
     }
-    func requireTime()throws {
-        if let l=lease,l.deadline-Int(Date().timeIntervalSince1970)<180 {
-            throw Issue("距平台定时关机不足 3 分钟，已保留进度，未提交下一镜。")
+    func checkSubmission()async throws {
+        let api=try cloudAPI()
+        let machine=try await api.describe()
+        cloudInfo=machine.label
+        guard machine.state=="Running",connectedHost==api.account.binding,
+              lease?.matches(machine) != false else{
+            try machine.requireNoTimer()
+            throw Issue("实例或连接已变化，未提交新镜头，请重新核对云端。")
+        }
+        try machine.requireNoTimer()
+    }
+    func startForEditing()async throws {
+        try await cloudConnect(start:true)
+        if autoStop,let lease,let host=connectedHost,ready {
+            startIdleWatch(IdleWatch(project:nil,lease:lease,host:host))
         }
     }
     func cloudConnect(start:Bool)async throws {
@@ -101,43 +113,29 @@ struct StageTimes:Codable {
             guard start else{throw Issue("实例处于关机状态。仅连接不会触发开机。")}
             let began=Date()
             let previous=m.epoch, requested=Int(began.timeIntervalSince1970)
-            let until=requested+minutes*60
             phaseStart=began
             defer {phaseStart=nil}
             status="正在请求优云开机…"
             try m.checkStart()
-            guard m.deadline<=Int(began.timeIntervalSince1970) || m.deadline>Int(began.timeIntervalSince1970)+360 else{
-                throw Issue("已有临近的定时关机，请先到优云核对。")
-            }
             do {try await api.change(.start,m)}
             catch {
                 cloudInfo="开机结果待核实 · 请立即检查控制台"
                 if let observed=try? await api.describe() {cloudInfo=observed.label+" · 未接管，请核对定时关机"}
                 throw Issue("未收到开机确认，未重发。"+cloudInfo+"。"+error.localizedDescription)
             }
-            cloudInfo="已请求开机 · 正在设置保护，请勿退出"
+            cloudInfo="已请求开机 · 请保持智驾运行"
             status="等待 GPU 实例运行…"
             do {
                 m=try await api.poll("Running",attempts:60)
                 times.end("开机",from:began)
-                status="设置并核实优云定时关机…"
+                status="核实启动时间与平台关机设置…"
                 let protection=Date();phaseStart=protection
-                let l=try await api.protect(m,until:until,requested:requested,previous:previous)
-                times.end("定时保护",from:protection)
+                let l=try await api.confirmBoot(m,requested:requested,previous:previous)
+                times.end("核实开机",from:protection)
                 lease=l
-                cloudInfo="本次开机 · 最晚 "+Date(timeIntervalSince1970:Double(l.deadline)).formatted(date:.abbreviated,time:.shortened)+" 关机"
+                cloudInfo="智驾已开机 · 任务运行期间不自动关机"
             }catch{
-                // This confirmed boot has not been given any work. Roll it back if the guard fails.
-                cloudInfo="未确认定时保护，请立即检查优云实例"
-                if let current=try? await api.describe(),current.state=="Running",
-                   current.epoch != previous,current.epoch>=requested-30,current.epoch<=Int(Date().timeIntervalSince1970)+30,
-                   (m.state=="Stopped" || m.epoch==previous || m.epoch==0 || m.epoch==current.epoch),
-                   current.deadline<=requested || current.deadline==m.deadline,
-                   let verified=try? await api.describe(),verified.state=="Running",
-                   verified.epoch==current.epoch,verified.deadline==current.deadline,
-                   let stopped=try? await api.stop(current) {
-                    cloudInfo=stopped.label+" · 保护设置失败，已回退"
-                }
+                cloudInfo="开机未核实，可能继续计费，请检查优云实例"
                 throw Issue(cloudInfo+"。"+error.localizedDescription)
             }
         }else {
@@ -160,7 +158,6 @@ struct StageTimes:Codable {
         let waiting=Date();phaseStart=waiting
         defer {phaseStart=nil}
         for pass in 1...20 {
-            try requireTime()
             do {
                 if tunnel?.ssh.isRunning==true && connectedHost==h.binding && !gateway.isEmpty {try await connect()}
                 else {loginSecret=password;try await openTunnel(fromCloud:true)}
@@ -193,7 +190,14 @@ struct StageTimes:Codable {
         let api=try cloudAPI()
         let m=try await api.describe()
         if m.state=="Stopped"{cancelIdle();lease=nil;cloudInfo=m.label;return}
-        if ready,connectedHost==api.account.binding,let c=client,try await !c.idle(){throw Issue("队列还有任务，已取消关机。")}
+        guard active==nil,pending==nil,ready,connectedHost==api.account.binding,let c=client else{
+            throw Issue("无法确认队列空闲，请先连接实例并完成当前任务。")
+        }
+        guard let before=try await c.idleSnapshot() else {throw Issue("队列还有任务，已取消关机。")}
+        let latest=try await api.describe()
+        guard latest.epoch==m.epoch,latest.state=="Running",latest.deadline==m.deadline,
+              try await c.idleSnapshot()==before,try await c.idle(),ready,active==nil,pending==nil,
+              connectedHost==api.account.binding else{throw Issue("实例或队列发生变化，已取消关机。")}
         cancelIdle()
         try await shutdown(api,m)
     }

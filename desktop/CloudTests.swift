@@ -5,8 +5,7 @@ private final class Fixture {
     let id="uhost-testing"
     var start=Int(Date().timeIntervalSince1970)-3600
     var stale:Int?
-    var deadline=0,boots=0,stops=0,timers=0
-    var denyTimer=false
+    var deadline=0,boots=0,stops=0
     var wrongID=false
     func api(_ host:PinnedHost)->CloudAPI {
         var api=CloudAPI(account:CloudAccount(id:id,project:"org-demo",publicKey:"fixture",privateKey:"fixture",binding:host.binding))
@@ -28,9 +27,6 @@ private final class Fixture {
                 self.stale=self.start
                 self.start=Int(Date().timeIntervalSince1970)+self.boots
                 self.state="Running";self.boots+=1
-            case .timer:
-                if self.denyTimer{throw Issue("denied by fixture")}
-                self.deadline=Int(p["SchedulerStopTime"]!)!;self.timers+=1
             case .stop:
                 precondition(self.state=="Running")
                 self.state="Stopped";self.stops+=1
@@ -70,7 +66,7 @@ private final class Fixture {
     p.address=c.root.absoluteString
     s.pending=nil
     try await s.launch(p)
-    precondition(f.boots==1 && f.stops==0 && f.timers==1 && f.state=="Running")
+    precondition(f.boots==1 && f.stops==0 && f.deadline==0 && f.state=="Running")
     guard let done=s.jobs.first(where:{$0.id==p.id && $0.completed}) else{fatalError("no movie")}
     precondition(s.idleWatch != nil && !s.busy && s.active==nil)
     func advance(_ start:Int,_ end:Int)async {
@@ -110,27 +106,52 @@ private final class Fixture {
     f.state="Running";f.deadline=0;f.start-=3600
     try await s.cloudConnect(start:true)
     _=await s.finishPower(done)
-    precondition(s.lease==nil && s.idleWatch==nil && f.stops==1 && f.timers==1)
+    precondition(s.lease==nil && s.idleWatch==nil && f.stops==1 && f.deadline==0)
     f.state="Stopped"
-    f.denyTimer=true
-    do {try await s.cloudConnect(start:true);fatalError("timer failure")}catch{}
+    f.deadline=Int(Date().timeIntervalSince1970)+7200
+    do {try await s.cloudConnect(start:true);fatalError("boot despite external timer")}catch{}
+    precondition(f.boots==1 && f.stops==1 && f.state=="Stopped")
+    f.deadline=0
+    try await s.startForEditing()
+    precondition(s.idleWatch?.window.seconds==3600)
+    await advance(0,3540)
+    _=try await c.get("hold")
+    await advance(3600,7260)
+    precondition(f.stops==1 && s.idleWatch?.window.since==nil)
+    do {try await s.stopCloud();fatalError("manual shutdown while busy")}catch{}
+    precondition(f.stops==1)
+    _=try await c.get("free")
+    await advance(7320,10860)
+    precondition(f.stops==1)
+    await s.tickIdle(at:10920)
     precondition(f.stops==2 && f.state=="Stopped")
-    f.denyTimer=false;f.deadline=Int(Date().timeIntervalSince1970)+2700
-    let cap=f.deadline
     try await s.cloudConnect(start:true)
-    precondition(s.lease?.deadline==cap && f.timers==1)
     let original=s.lease
     _=await s.finishPower(done)
     f.start+=1
     await advance(0,1800)
     precondition(f.stops==2 && s.lease==nil)
     s.lease=original
-    f.start-=1;f.deadline+=1
+    f.start-=1;f.deadline=Int(Date().timeIntervalSince1970)+7200
+    do{try await s.checkSubmission();fatalError("submission despite external timer")}catch{}
     _=await s.finishPower(done)
     await advance(0,1800)
     precondition(f.stops==2 && s.lease==nil)
-    s.lease=Lease(id:f.id,epoch:f.start,deadline:f.start+60)
-    do{try s.requireTime();fatalError("job too near scheduled stop")}catch{}
+    f.deadline=0;s.lease=original
+    _=await s.finishPower(done)
+    await advance(0,1740)
+    _=try await c.get("pending")
+    await advance(1800,5460)
+    precondition(f.stops==2 && s.idleWatch?.window.since==nil)
+    _=try await c.get("free")
+    await advance(5520,7260)
+    _=try await c.get("late")
+    await s.tickIdle(at:7320)
+    precondition(f.stops==2 && s.idleWatch?.window.since==nil)
+    _=try await c.get("free")
+    s.ready=false
+    do {try await s.stopCloud();fatalError("offline shutdown")}catch{}
+    precondition(f.stops==2)
     // Exercise the actual background loop including real local MP4 validation and composition.
     let unattended=Studio(), cloud=Fixture()
     unattended.boundID=cloud.id;unattended.instanceID=cloud.id
@@ -149,13 +170,13 @@ private final class Fixture {
         if unattended.status=="已确认关机" {break}
         try await Task.sleep(for:.milliseconds(10))
     }
-    precondition(cloud.boots==1 && cloud.timers==1 && cloud.stops==1 && cloud.state=="Stopped")
+    precondition(cloud.boots==1 && cloud.deadline==0 && cloud.stops==1 && cloud.state=="Stopped")
     precondition(unattended.idleTask==nil && !unattended.busy && clock>=1815)
     let after=try await c.get("counts")
     for key in ["posts","downloads"] {precondition((after[key] as! Int)-(before[key] as! Int)==2)}
     guard let completed=unattended.jobs.first(where:{$0.id==batch.id}) else{fatalError("missing batch")}
     precondition(completed.cursor==2 && completed.completed && completed.status.contains("已确认优云关机"))
     print("PASS: unattended background loop, 2 shots, 2 downloads, 1 boot, 1 stop, accelerated clock",completed.stages ?? "")
-    print("PASS: official signature, pinned host, offline preview, managed boot → timer → generation → download → warm reuse → 30 min idle → shutdown, short job, stale start, sleep gap, external boot, rollback, busy queue, changed boot, changed deadline")
+    print("PASS: official signature, pinned host, offline preview, managed boot → no platform timer → generation → download → warm reuse → 30 min idle → shutdown, short job, stale start, sleep gap, external boot, 60 min fallback, busy and pending queues beyond 60 min, late arrival during final check, offline guard, changed boot, changed deadline")
 }
 #endif
