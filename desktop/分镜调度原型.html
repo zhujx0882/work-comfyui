@@ -1,0 +1,50 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>智驾 · 分镜调度实验</title>
+<style>
+*{box-sizing:border-box}body{background:#101522;color:#eef0ff;margin:0 auto;padding:5vw 24px;max-width:1080px;font:15px/1.7 system-ui}header,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}small,p{color:#adb9cc}small{letter-spacing:.08em}h1,h2,p{margin:.35em 0}h2{font-size:18px}button,select{background:#273249;color:inherit;border:1px solid #42516d;padding:10px 14px;border-radius:10px;font:inherit;cursor:pointer}button:hover,select:hover{border-color:#99aaff}button[aria-pressed=true]{background:#ffd489;color:#1a2034;border-color:#ffd489}section,footer{padding:22px;border:1px solid #313c53;border-radius:18px;background:#192134;margin-top:20px}.row{justify-content:start;margin:14px 0}.strip{display:flex;gap:3px}.strip span{font-size:13px;text-align:center;border-radius:6px;background:#25635e;padding:9px 0}.strip .redo{background:#734930;color:#ffdda5}b{color:#84e0d3}footer{position:sticky;bottom:8px;background:#222d45;box-shadow:0 8px 30px #101522}strong{font-size:19px}label{display:inline-flex;align-items:center;gap:7px}
+</style>
+<header><div><small>智驾 AI　 /　交互原型　 /　仅本地演算</small><h1>风筝归航 · 第 1 集</h1></div>
+<select aria-label="打包策略" id="mode"><option value="scene">按场打包 · 本次泡漫设置</option><option value="five">每段 5 秒 · 允许多镜</option><option value="single">每镜独立 · 5 秒精修</option></select></header>
+<p>点选要改的分镜，橙色条表示需要重新生成的完整任务。切换策略可比较成本范围。并未连接云端。</p>
+<div class="row"><button id="prop">修改风筝补丁</button><button id="edit">只改剪辑</button><label><input type="checkbox" id="link">场内严格继承上一段尾帧</label></div>
+<main id="list"></main>
+<footer aria-live="polite"><div id="sum"></div><button id="reset">恢复示例</button></footer>
+<p>两场总长 21 秒。镜内时长和道具引用是演示标注。积分仅为本次按场生成的页面报价，不含资产与配乐。多镜能力和实际切点需按模型复核。</p>
+<script>
+const el=id=>document.getElementById(id)
+const scenes=[
+ ['海港木栈桥','林舟 · 红色燕子风筝 · 木线轴','奔向灯塔，维持运动方向，急切过渡至平静',['雾散仰望','风筝下坠','踏过积水','双手收线','安抚风筝','迎风奔跑','擦过指尖'],[2,2,1,1,2,2,2],37],
+ ['白色灯塔下','林舟 · 红色燕子风筝 · 木线轴','远景停在白色灯塔与归港渔船，淡出',['跑至石台','抬臂放线','风筝升空','仰头笑语','渔船归港'],[2,2,1,2,2],28]]
+let chosen=new Set([1])
+function calculate(mode,selected,link){
+ let n=0,all=0,redo=0,paid=0,points=0
+ const groups=scenes.map(([title,assets,out,names,durations,cost])=>{
+  let t=0
+  const shots=names.map((name,i)=>({name,id:n++,from:t,to:t+=durations[i]}))
+  const size=mode==='scene'?t:5
+  const tasks=mode==='single'?shots.map(s=>[s]):Array.from({length:Math.ceil(t/size)},(_,i)=>shots.filter(s=>s.from<(i+1)*size&&s.to>i*size))
+  let prev=false
+  const bars=tasks.map((group,i)=>{
+    const marked=(prev&&link)||group.some(s=>selected.has(s.id))
+    const seconds=mode==='single'?durations[i]:Math.min(size,t-i*size)
+    all++
+    if(marked){redo++;paid+=size;points+=cost}
+    prev=marked
+    return {marked,seconds}
+  })
+  return {title,assets,out,shots,bars,t}
+ })
+ return {groups,all,redo,paid,points:mode==='scene'?points:null}
+}
+function draw(){
+ const r=calculate(el('mode').value,chosen,el('link').checked)
+ el('list').innerHTML=r.groups.map((g,i)=>'<section><div class="row"><h2>0'+(i+1)+'　'+g.title+' · '+g.t+' 秒</h2><small>'+g.assets+'</small></div><div class="row">'+g.shots.map(s=>'<button data-id="'+s.id+'" aria-pressed="'+chosen.has(s.id)+'">'+(s.id+1)+' '+s.name+'</button>').join('')+'</div><div class="strip">'+g.bars.map((b,k)=>'<span class="'+(b.marked?'redo':'')+'" style="flex:'+b.seconds+'">T'+(k+1)+' · '+b.seconds+'s</span>').join('')+'</div><p>接续　'+g.out+'</p></section>').join('')
+ el('sum').innerHTML='<strong>改 '+chosen.size+' 镜　重做 '+r.redo+' / '+r.all+' 个任务</strong><br><b>复用 '+(r.all-r.redo)+' 个任务　新增生成 '+r.paid+' 秒'+(r.points===null?'':'　约 '+r.points+' 积分')+'</b>'
+}
+el('list').onclick=e=>{if(e.target.dataset.id===undefined)return;const i=Number(e.target.dataset.id);chosen.has(i)?chosen.delete(i):chosen.add(i);draw()}
+el('mode').onchange=el('link').onchange=draw
+el('prop').onclick=()=>{chosen=new Set([0,1,6,9,11]);draw()}
+el('edit').onclick=()=>{chosen.clear();draw()}
+el('reset').onclick=()=>{el('mode').value='scene';el('link').checked=false;chosen=new Set([1]);draw()}
+draw()
+</script></html>

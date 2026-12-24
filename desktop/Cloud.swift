@@ -1,6 +1,5 @@
 import Foundation
 import CryptoKit
-
 extension PinnedHost {
     var binding:String {
         let bytes=Data("\(host):\(port) \(publicKey)".utf8)
@@ -24,7 +23,7 @@ struct CloudAccount:Codable {
 }
 struct Machine {
     let id:String, region:String, zone:String, state:String, charge:String, image:String
-    let deadline:Int, epoch:Int
+    let deadline:Int, epoch:Int, stoppedAt:Int, releaseAt:Int
     let spot:Bool, command:String, credential:String
     let hourly:Double?
     init(_ row:Obj, expected:String) throws {
@@ -39,6 +38,8 @@ struct Machine {
         image=row["CompShareImageName"] as? String ?? ""
         deadline=(row["SchedulerStopTime"] as? NSNumber)?.intValue ?? 0
         epoch=(row["StartTime"] as? NSNumber)?.intValue ?? 0
+        stoppedAt=(row["StopTime"] as? Int) ?? 0
+        releaseAt=(row["ReleaseTime"] as? Int) ?? 0
         spot=row["IsSpot"] as? Bool ?? false
         command=row["SshLoginCommand"] as? String ?? ""
         credential=row["Password"] as? String ?? ""
@@ -76,9 +77,42 @@ struct Lease:Codable,Equatable {
     }
 }
 
+// GetBalance is account-wide. Never subtract the local instance estimates from it.
+struct CloudBalance:Equatable {
+    let amount:Decimal
+    let available:Bool
+    var label:String { available ? "可用余额":"账户余额" }
+    var money:String {
+        let formatter=NumberFormatter()
+        formatter.locale=Locale(identifier:"en_US_POSIX")
+        formatter.numberStyle = .decimal
+        formatter.usesGroupingSeparator=false
+        formatter.minimumFractionDigits=2
+        formatter.maximumFractionDigits=2
+        formatter.roundingMode = .halfUp
+        let number=NSDecimalNumber(decimal:amount)
+        return "¥"+(formatter.string(from:number) ?? number.stringValue)
+    }
+    init(_ body:Obj)throws {
+        // The API model nests the amounts in AccountInfo, older replies put them at the root.
+        let fields=body["AccountInfo"] as? Obj ?? body
+        available=fields["AmountAvailable"] != nil
+        let raw=fields[available ? "AmountAvailable":"Amount"]
+        let string:String
+        if let s=raw as? String {string=s.clean}
+        else if let n=raw as? NSNumber,CFGetTypeID(n) != CFBooleanGetTypeID(){string=n.stringValue}
+        else {string=""}
+        guard string.range(of:#"^[+-]?[0-9]{1,20}(\.[0-9]{1,16})?$"#,options:.regularExpression) != nil,
+              let value=Decimal(string:string,locale:Locale(identifier:"en_US_POSIX")),!value.isNaN else {
+            throw Issue("优云未返回有效的余额金额，请到财务中心核对。")
+        }
+        amount=value
+    }
+}
+
 struct CloudAPI {
     enum Action:String {
-        case projects="GetProjectList", describe="DescribeCompShareInstance"
+        case projects="GetProjectList", describe="DescribeCompShareInstance", balance="GetBalance"
         case start="StartCompShareInstance", stop="StopCompShareInstance"
     }
     var account:CloudAccount
@@ -93,7 +127,7 @@ struct CloudAPI {
     func call(_ action:Action,_ input:[String:String]=[:]) async throws ->Obj {
         var fields=input
         fields["Action"]=action.rawValue
-        if action != .projects {fields["ProjectId"]=account.project}
+        if action != .projects && action != .balance {fields["ProjectId"]=account.project}
         #if TESTING
         guard let mock else{throw Issue("测试不能访问真实优云。")}
         return try await mock(action,fields)
@@ -110,6 +144,9 @@ struct CloudAPI {
         guard let h=response as? HTTPURLResponse,h.statusCode==200 else {throw Issue("优云请求未确认，请刷新实例状态。")}
         let body=try obj(data)
         guard let code=body["RetCode"] as? Int,code==0 else {
+            if action == .balance {
+                throw Issue("优云余额查询未获确认（\(body["RetCode"] as? Int ?? -1)），请核对账户查询权限。")
+            }
             throw Issue("优云 \(action.rawValue) 返回 \(body["RetCode"] as? Int ?? -1)，请核对密钥、权限及实例状态。")
         }
         guard body["Action"] as? String==action.rawValue+"Response" else{throw Issue("优云响应与请求不匹配。")}
@@ -125,6 +162,9 @@ struct CloudAPI {
             account.project=p
         }
         guard account.project.range(of:"^org-[a-zA-Z0-9_-]+$",options:.regularExpression) != nil else {throw Issue("请核对优云项目 ID。")}
+    }
+    func balance()async throws ->CloudBalance {
+        try CloudBalance(await call(.balance))
     }
     func describe()async throws ->Machine {
         guard account.id.range(of:"^uhost-[a-z0-9]+$",options:.regularExpression) != nil,!account.project.isEmpty else {throw Issue("请配置项目和实例 ID。")}

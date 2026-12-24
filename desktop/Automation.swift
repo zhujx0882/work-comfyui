@@ -1,4 +1,26 @@
 import Foundation
+
+struct OwnedBoot:Codable {
+    static let key="verifiedManagedBoot"
+    let lease:Lease,host:String,project:String
+    func verified(_ machine:Machine,_ account:CloudAccount)->Lease? {
+        guard account.id==machine.id,account.project==project,account.binding==host,
+              machine.charge.lowercased()=="postpay",!machine.spot,lease.matches(machine) else{return nil}
+        return lease
+    }
+}
+
+@MainActor extension Studio {
+    func recordBoot(_ value:Lease?,_ account:CloudAccount?=nil) {
+        lease=value
+        #if !TESTING
+        if let value,let account,autoStop {
+            let boot=OwnedBoot(lease:value,host:account.binding,project:account.project)
+            UserDefaults.standard.set(try? JSONEncoder().encode(boot),forKey:OwnedBoot.key)
+        }else{UserDefaults.standard.removeObject(forKey:OwnedBoot.key)}
+        #endif
+    }
+}
 import AVFoundation
 
 struct StageTimes:Codable {
@@ -38,8 +60,8 @@ struct StageTimes:Codable {
     var canConnect:Bool {!loginSecret.isEmpty || (hasSSH && verifiedHost)}
     func clearCloud()throws {
         try Vault.put(CloudAccount.vaultName,"")
-        cancelIdle();lease=nil
-        cloudPublic="";cloudPrivate="";boundID="";projectID="";cloudInfo="已解除本机绑定，云端定时关机不变"
+        cancelIdle();recordBoot(nil)
+        hourlyRate=nil;cloudPublic="";cloudPrivate="";boundID="";projectID="";cloudInfo="已解除本机绑定，云端定时关机不变"
         for key in ["managedID","managedProject"] {UserDefaults.standard.removeObject(forKey:key)}
     }
     func bindCloud()async throws {
@@ -55,6 +77,7 @@ struct StageTimes:Codable {
             guard remote.binding==h.binding else{throw Issue("优云地址与下方 SSH 地址不符，请核对实例和公钥。")}
         }
         try api.account.store()
+        balance=BalanceStatus()
         cloudPublic="";cloudPrivate=""
         projectID=api.account.project;boundID=m.id;instanceID=m.id
         UserDefaults.standard.set(m.id,forKey:"managedID")
@@ -76,14 +99,14 @@ struct StageTimes:Codable {
     }
     func checkCloud()async throws {
         let m=try await cloudAPI().describe()
-        cloudInfo=m.label
-        if m.state=="Stopped" {cancelIdle();lease=nil}
+        cloudInfo=m.label;hourlyRate=m.hourly
+        if m.state=="Stopped" {cancelIdle();recordBoot(nil)}
         status=ready ? "云端已连接":"已读取实例状态"
     }
     func checkSubmission()async throws {
         let api=try cloudAPI()
         let machine=try await api.describe()
-        cloudInfo=machine.label
+        cloudInfo=machine.label;hourlyRate=machine.hourly
         guard machine.state=="Running",connectedHost==api.account.binding,
               lease?.matches(machine) != false else{
             try machine.requireNoTimer()
@@ -101,15 +124,19 @@ struct StageTimes:Codable {
         let api=try cloudAPI()
         let h=try PinnedHost(sshCommand,hostKey)
         guard h.binding==api.account.binding else{throw Issue("主机信息已变化，请核实后重新绑定。")}
-        var m=try await api.describe()
-        cloudInfo=m.label
+        var m=try await Recovery.shared.retry(.preflight,"连接前核实优云实例",stop:{pause}) {
+            try await api.describe()
+        }
+        guard !Task.isCancelled,!(pause && directing) else{throw CancellationError()}
+        cloudInfo=m.label;hourlyRate=m.hourly
         guard m.image.lowercased().contains("烟火") else{throw Issue("镜像已变更，请重新核实。")}
         times=StageTimes()
         if !m.command.isEmpty {
             guard try PinnedHost(m.command,h.publicKey).binding==h.binding else{throw Issue("启动前发现 SSH 地址变化，请核对实例。")}
         }
-        if m.state=="Stopped" {
-            lease=nil
+        let coldStart=m.state=="Stopped"
+        if coldStart {
+            recordBoot(nil)
             guard start else{throw Issue("实例处于关机状态。仅连接不会触发开机。")}
             let began=Date()
             let previous=m.epoch, requested=Int(began.timeIntervalSince1970)
@@ -132,7 +159,7 @@ struct StageTimes:Codable {
                 let protection=Date();phaseStart=protection
                 let l=try await api.confirmBoot(m,requested:requested,previous:previous)
                 times.end("核实开机",from:protection)
-                lease=l
+                recordBoot(l,api.account)
                 cloudInfo="智驾已开机 · 任务运行期间不自动关机"
             }catch{
                 cloudInfo="开机未核实，可能继续计费，请检查优云实例"
@@ -140,7 +167,12 @@ struct StageTimes:Codable {
             }
         }else {
             guard m.state=="Running" else{throw Issue("实例正在切换状态，请稍后刷新。")}
-            if lease?.matches(m) != true {lease=nil;cloudInfo=m.label+" · 外部开机，不自动关闭"}
+            #if !TESTING
+            if autoStop,lease?.matches(m) != true,let owned=managedLease(m,api.account) {
+                recordBoot(owned,api.account)
+            }
+            #endif
+            if lease?.matches(m) != true {recordBoot(nil);cloudInfo=m.label+" · 外部开机，不自动关闭"}
         }
         if !m.command.isEmpty {
             guard try PinnedHost(m.command,h.publicKey).binding==h.binding else{throw Issue("SSH 地址已变更，请重新核对。")}
@@ -157,16 +189,44 @@ struct StageTimes:Codable {
         #else
         let waiting=Date();phaseStart=waiting
         defer {phaseStart=nil}
+        var recovery=Recovery.GatewayRecovery()
+        var reopen=false
         for pass in 1...20 {
+            try Task.checkCancellation()
+            if pause && directing {throw CancellationError()}
+            guard managed,boundID==api.account.id,projectID.clean==api.account.project,
+                  try PinnedHost(sshCommand,hostKey).binding==h.binding else{throw Issue("实例或 SSH 绑定发生变化，已停止连接。")}
             do {
-                if tunnel?.ssh.isRunning==true && connectedHost==h.binding && !gateway.isEmpty {try await connect()}
+                if reopen {
+                    reopen=false
+                    guard Recovery.shared.enabled,!pause,connectedHost==h.binding || tunnel==nil else{throw CancellationError()}
+                    loginSecret=password
+                    try await openTunnel(fromCloud:true)
+                }else if tunnel?.ssh.isRunning==true && connectedHost==h.binding && !gateway.isEmpty {try await connect()}
                 else {loginSecret=password;try await openTunnel(fromCloud:true)}
+                if recovery.refreshed {Recovery.shared.note("烟火 AI 环境","重建直连并重新核对节点和队列","已恢复")}
                 times.end("连接和工作流总计",from:waiting)
+                if !coldStart,autoStop,lease != nil,preparingJob==nil,!directing {
+                    monitorAfterInterruption()
+                }
                 return
             }catch{
                 let message=error.localizedDescription
                 if message.contains("主机公钥") || message.contains("认证未通过") || message.contains("端口已占用") || message.contains("鉴权失败") || Date().timeIntervalSince(waiting)>240 || pass==20 {throw error}
-                status="等待烟火AI 启动 · 第 \(pass) 次检查"
+                if error is CancellationError || Task.isCancelled || (pause && directing) {throw CancellationError()}
+                if recovery.shouldRefresh(error,eligible:Recovery.shared.enabled && !pause && connectedHost==h.binding && tunnel?.ssh.isRunning==true && address==Self.loop) {
+                    reopen=true
+                    status="网关持续无响应，准备重建同一实例直连"
+                    Recovery.shared.note("烟火 AI 环境","重建同一实例直连，不提交任务","等待重试",1)
+                }else if let timeout=error as? DirectSSHTimeout {
+                    if pass>=2 && (!coldStart || Date().timeIntervalSince(waiting)>90) {
+                        status=message
+                        throw timeout
+                    }
+                    status="SSH 直连端口 "+timeout.port+" 超时 · 6 秒后重试"
+                } else {
+                    status="连接重试 "+String(pass)+" · "+message
+                }
                 try await Task.sleep(nanoseconds:6_000_000_000)
             }
         }
@@ -189,11 +249,12 @@ struct StageTimes:Codable {
     func stopCloud() async throws {
         let api=try cloudAPI()
         let m=try await api.describe()
-        if m.state=="Stopped"{cancelIdle();lease=nil;cloudInfo=m.label;return}
+        if m.state=="Stopped"{cancelIdle();recordBoot(nil);cloudInfo=m.label;return}
         guard active==nil,pending==nil,ready,connectedHost==api.account.binding,let c=client else{
             throw Issue("无法确认队列空闲，请先连接实例并完成当前任务。")
         }
         guard let before=try await c.idleSnapshot() else {throw Issue("队列还有任务，已取消关机。")}
+        guard try await gpuQuiet() else{throw Issue("GPU 仍在工作，已取消关机。")}
         let latest=try await api.describe()
         guard latest.epoch==m.epoch,latest.state=="Running",latest.deadline==m.deadline,
               try await c.idleSnapshot()==before,try await c.idle(),ready,active==nil,pending==nil,
@@ -209,9 +270,16 @@ struct StageTimes:Codable {
         let stopped=try await api.stop(m)
         times.end("关机",from:began)
         if connectedHost==api.account.binding {disconnect()}
-        lease=nil;cloudInfo=stopped.label;status="已确认关机"
+        costs.observe(stopped,at:Date().timeIntervalSince1970,quiet:nil)
+        recordBoot(nil);cloudInfo=stopped.label;status="已确认关机"
     }
     func launch(_ p:Project) async throws {
+        var p=p
+        try p.validateRevision()
+        try p.prepareSampling()
+        if let lease,autoStop {recordIntent(lease,.normal)}
+        preparingJob=p
+        defer {preparingJob=nil}
         let token=ProcessInfo.processInfo.beginActivity(options:[.userInitiated,.idleSystemSleepDisabled],reason:"跟踪烟火AI任务并下载视频")
         defer{ProcessInfo.processInfo.endActivity(token)}
         cancelIdle()

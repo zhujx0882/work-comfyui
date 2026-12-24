@@ -1,9 +1,1072 @@
 import Foundation
 import AVFoundation
+import AppKit
 
 @main struct Smoke {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--line-test") {
+            defer {try? FileManager.default.removeItem(at:Project.library)}
+            try await testProductionLine()
+            return
+        }
+        if CommandLine.arguments.contains("--timing-test") {
+            let url=URL(fileURLWithPath:CommandLine.arguments.last!)
+            let b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:url))
+            let single=SingleCapture(b,1,3)
+            let target=try single.rows(b)
+            guard target.count==1,target.first?.0==1,target.first?.1==3,single.shot.caption.contains("敢拉远吗") else{throw Issue("单镜目标错误")}
+            var changed=b
+            changed.parts[1].shots[3].job=UUID()
+            guard (try? single.rows(changed))==nil,(try? SingleCapture(changed,1,3).rows(changed))==nil else{throw Issue("误重拍已有回执的镜头")}
+            changed=b;changed.parts.swapAt(0,1)
+            guard (try? single.rows(changed))==nil else{throw Issue("误重拍其他集")}
+            print("单镜确认通过",single.shot.takes.count)
+            if let audit=single.shot.repairAudit?.last,audit.stage=="首帧",audit.reason.contains("66/100") {
+                let codes=VisualIssue.allCases.filter{audit.defects.contains($0.label)}.map(\.rawValue)
+                var report=Inspection(verdict:"fail",reason:audit.reason,correction:"",issues:codes)
+                let data=b.repairBrief(1,3,report:report,stage:audit.stage,sent:single.shot.framePrompt)
+                let text=String(decoding:try json(data),as:UTF8.self)
+                precondition(text.contains("长枪") && text.contains("唐小满") && text.contains("安全垫"))
+                report.remedy=ShotRemedy.read(["tactic":"ownership","still":"沈绫右手握唯一一杆长枪中段，唐小满左前臂一面圆盾，右手空垂，画面边缘砖地可见安全垫。","motion":"沈绫保持持枪"],report:report,board:true)
+                guard let plan=QualityRepair(report,attempt:1,steps:nil,board:true),plan.remedy != nil else{throw Issue("首帧修复未建立")}
+                try b.validateRemedy(plan,1,3)
+                var copy=b;copy.parts[1].shots[3].queueRepair(plan)
+                guard copy.captureCheck(1,3).blockers.isEmpty else{throw Issue("预检未通过")}
+                try copy.checkIdentity(copy.parts[1].shots[3])
+                precondition(copy.parts[1].shots[3].takes==single.shot.takes)
+                print("PASS 2-4 saved 66/100 case, simulated ownership plan, joint preflight and identity")
+            }
+            let check=b.captureCheck(1,3)
+            var probe=Project(address:"local",shots:[check.prompt],width:b.width,seconds:12,mode:"参考图视频")
+            probe.nativeFrames=H3Timing.length(12)
+            try probe.applyCapture(check,b.parts[1].shots[3],anchor:nil)
+            let word=probe.promptForVideo(0)
+            guard word.contains("<d>[Chinese] 敢拉远吗？脚底下也得拍。</d>"),!word.contains("禁止合成对白"),!word.contains("No speech"),word.contains("1.21–4.21s") else{throw Issue("送绘对白缺失")}
+            let pictureNames=check.refs.indices.map{"test-\($0).png"}
+            probe.remoteImage=pictureNames.first;probe.remotePictures=Array(pictureNames.dropFirst())
+            let models=Models(base:"b",clip:"c",video:"v",audio:"a")
+            let graph=models.graph("",1280,image:probe.remoteImage,seed:1,ref:true,more:probe.remotePictures ?? [],frames:probe.nativeFrames!,finalPrompt:word)
+            try probe.validateH3(graph)
+            precondition(PromptDelivery.read(graph,video:true)?.text==word)
+            precondition(b.h3Lines(b.parts[0].shots[1]).map(\.text)==["你又让一只手！我明天就要上擂台了！","好。最后一招，娘用两只手接。"])
+            precondition(b.h3Lines(b.parts[0].shots[3]).count==1)
+            print("PASS 2-4 exact spoken content, H3 graph delivery, multi-speaker and offscreen separation")
+            for (e,part) in b.parts.enumerated() {
+                for (i,r) in part.shots.enumerated() where !r.caption.isEmpty {
+                    print(e+1,i+1,b.talkingGuide(r).components(separatedBy:"Only the active").first ?? "")
+                }
+            }
+            let r=b.parts[0].shots[1]
+            let plan=try b.partsForSpeech(r)
+            let guide=b.talkingGuide(r)
+            print("test",guide)
+            guard guide.contains("4.21"),guide.contains("7.79") else{throw Issue("对白百分比转换失败")}
+            let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            defer{try? FileManager.default.removeItem(at:folder)}
+            let audio=folder.appendingPathComponent("sample.wav")
+            let fmt=AVAudioFormat(standardFormatWithSampleRate:24000,channels:1)!
+            do {
+                let f=try AVAudioFile(forWriting:audio,settings:fmt.settings)
+                let buf=AVAudioPCMBuffer(pcmFormat:fmt,frameCapacity:48000)!
+                buf.frameLength=48000
+                for j in 0..<48000 {buf.floatChannelData![0][j]=j<6000 ? 0:Float(sin(Double(j)/12)*0.1)}
+                try f.write(from:buf)
+            }
+            let lines=plan.map{DubLine(who:$0.who,text:$0.text,file:audio,key:$0.key,offset:$0.offset,frames:$0.frames)}
+            let aligned=try await b.alignedLines(r,lines)
+            guard aligned?.0 == [95..<143,181..<229] else{throw Issue("音频错位 "+String(describing:aligned))}
+            var locked=r;locked.dialogueDelay=2
+            let manual=try await b.alignedLines(locked,lines)
+            precondition(manual==nil)
+            precondition(SpeechTiming.place([70,72],[48,48],100)==[4..<52,52..<100])
+            precondition(SpeechTiming.place([70,72],[48,48],90)==nil)
+            var isolated=b,clip=r
+            let sample=b.parts[0].shots[6].takes.last!.url
+            let take=Take(url:sample,availableFrames:clip.end,signature:"offline")
+            clip.takes=[take];clip.choice=take.id;clip.lines=lines;clip.voice=audio;clip.sourceLevel=0
+            var pinned=clip
+            pinned.markVoice(0,54)
+            let moved=try await b.alignedLines(pinned,lines)
+            precondition(moved?.0.first?.lowerBound==48)
+            pinned.choice=UUID()
+            precondition(pinned.vocalFrame(0)==nil)
+            isolated.parts=[Chapter(shots:[clip])]
+            isolated.filterInk=false;isolated.exportStems=false;isolated.matchTone=false
+            let out=try await SeriesMix.export(isolated,0..<1,burn:false,root:folder)
+            let srt=try String(contentsOf:out.deletingLastPathComponent().appendingPathComponent("字幕.srt"),encoding:.utf8)
+            print(srt)
+            precondition(srt.contains("00:00:04,20") && srt.contains("00:00:07,79"))
+            let rendered=AVURLAsset(url:out);let track=try await rendered.loadTracks(withMediaType:.audio).first!
+            let reader=try AVAssetReader(asset:rendered)
+            let output=AVAssetReaderTrackOutput(track:track,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:16,AVLinearPCMIsFloatKey:false])
+            reader.add(output);reader.startReading()
+            var starts=[Double](),last = -1.0
+            while let buffer=output.copyNextSampleBuffer(),let block=CMSampleBufferGetDataBuffer(buffer) {
+                let n=CMBlockBufferGetDataLength(block)
+                var values=[Int16](repeating:0,count:n/2)
+                CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:n,destination:&values)
+                let duration=CMSampleBufferGetDuration(buffer).seconds
+                guard duration.isFinite,duration>0 else{throw Issue("音频采样时间非法")}
+                let step=max(1,Int(Double(values.count)*0.01/duration))
+                for j in stride(from:0,to:values.count,by:step) {
+                    let chunk=values[j..<min(values.count,j+step)]
+                    guard chunk.filter({abs(Int($0))>1300}).count>chunk.count/5 else{continue}
+                    let now=CMSampleBufferGetPresentationTimeStamp(buffer).seconds+duration*Double(j)/Double(values.count)
+                    if now-last>0.2 {starts.append(now)}
+                    last=now
+                }
+            }
+            print("Decoded speech onsets",starts)
+            precondition(starts.count==2 && abs(starts[0]-4.21)<0.08 && abs(starts[1]-7.79)<0.08)
+            print("PASS 1-2 two speakers, 6-frame silence, manual delay, overlap and overflow")
+            return
+        }
+        if CommandLine.arguments.contains("--screen-test") {
+            try await testScreenReplay()
+            let dir=URL(fileURLWithPath:CommandLine.arguments.last!)
+            var drama=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:dir.appendingPathComponent("before.json")))
+            precondition((try? drama.replayPlan(0,6))==nil)
+            var source=drama.parts[0].shots[5]
+            let stub=Take(url:dir.appendingPathComponent("before.json"),availableFrames:360,signature:drama.fingerprint(0,5))
+            source.takes.append(stub);source.choice=stub.id;source.manualOK=stub.id
+            drama.parts[0].shots[5]=source
+            let replay=try drama.replayPlan(0,6)!
+            let bookShot=drama.parts[2].shots[1]
+            let objects=drama.visualAssets(bookShot)
+            let checkBook=drama.captureCheck(2,1)
+            precondition(!checkBook.prompt.contains("girl repeated") && checkBook.prompt.contains("red-hairband"))
+            precondition(!checkBook.refs.contains(where:{$0.boundVolume}))
+            for (frame,label) in [(0,"合拢"),(bookShot.end/2,"翻开正文"),(bookShot.end*7/8,"书已翻开")] {
+                precondition(PropSurface.state(bookShot.captureOnly,objects,frame).hasPrefix(label))
+                var plan=ShotDispatch(mode:"参考图视频",reason:"test",draw:frame==0 ? .opening:.middle,anchorPrior:false,target:nil)
+                plan.guideIndex=frame
+                let req=try StillRequest(drama,2,1,plan,refs:objects,version:3)
+                precondition((req.data["本帧书页"] as? String)?.hasPrefix(label)==true)
+            }
+            precondition(ArtItem(kind:"道具",name:"课本").surfaceRule.contains("波浪线"))
+            precondition(ArtItem(kind:"道具",name:"木盒").surfaceRule.contains("副本"))
+            precondition(ArtItem(kind:"道具",name:"木匾").surfaceRule.contains("留空"))
+            var mock=drama
+            let phone=ArtItem(kind:"道具",name:"黑色手机")
+            mock.art.append(phone)
+            mock.parts[2].shots[1].refs.append(phone.id)
+            mock.parts[2].shots[1].prompt="@[沈绫] 与 @[叶婆婆] 看 @[黑色手机]。"
+            let plan=ShotDispatch(mode:"参考图视频",reason:"test",draw:.opening,anchorPrior:false,target:nil)
+            let request=try StillRequest(mock,2,1,plan,refs:[],version:3)
+            func hold(_ shared:Bool)throws {
+                let a=StillLayout.Person(name:"沈绫",zone:"左",pose:"站立",hands:"右手握黑色手机",outfit:"短衣")
+                let b=StillLayout.Person(name:"叶婆婆",zone:"右",pose:"站立",hands:"左手拿黑色手机",outfit:"长衣")
+                let item=StillLayout.ObjectState(name:phone.name,count:1,location:shared ? "两人共同握住同一部手机":"沈绫右手拿手机")
+                let layout=StillLayout(frame:0,composition:"双人中景",people:[a,b],objects:[item],priority:[])
+                _=try request.bind(layout,to:plan,anchor:nil,style:"动画",exclusions:"")
+            }
+            do {try hold(false);preconditionFailure()} catch let error as Issue {precondition(error.text.contains("多人分别持有"))}
+            try hold(true)
+            print("PASS actual 3-2 cover, body, reveal, box, plaque and conflicting phone ownership")
+            let r=drama.parts[0].shots[6]
+            let check=try replay.plateCheck(drama.captureCheck(0,6),shot:r,style:drama.captureLook(0,6))
+            var p=Project(address:"local",shots:[check.prompt],width:1280,seconds:13,mode:"参考图视频")
+            try drama.stageCapture(&p,check,0,6,anchor:nil,plan:ShotDispatch(mode:"参考图视频",reason:"test",draw:nil,anchorPrior:false,target:nil))
+            p.h3Writing?.exitPose=nil;p.visualGuide=check.guide
+            let sent=p.promptForVideo(0)
+            print("bindings",p.h3Writing?.names ?? [],replay.objects,replay.freeze)
+            precondition(!sent.contains("木匾") && sent.contains("magenta") && sent.contains("赵凯") && sent.contains("沈绫") && sent.contains("唐小满"))
+            print("PASS actual 1-7 replay source dependency and final prompt")
+            return
+        }
+        if CommandLine.arguments.contains("--still-replay") {
+            let dir=URL(fileURLWithPath:CommandLine.arguments.last!)
+            let book=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:dir.appendingPathComponent("project.json")))
+            let files=try FileManager.default.contentsOfDirectory(at:dir.appendingPathComponent("boards"),includingPropertiesForKeys:nil)
+            var total=0,middle=0
+            for file in files.sorted(by:{$0.path<$1.path}) where file.pathExtension=="json" {
+                let key=file.deletingPathExtension().lastPathComponent
+                let nums=key.split(separator:"-").compactMap{Int($0)}
+                let e=nums[0]-1,i=nums[1]-1
+                var p=try JSONDecoder().decode(Project.self,from:Data(contentsOf:file))
+                guard let plan=p.dispatchInfo else{throw Issue(key)}
+                let refs=book.captureCheck(e,i).refs
+                let request=try StillRequest(book,e,i,plan,refs:refs,version:3)
+                try json(request.data).write(to:dir.appendingPathComponent(key+"-input.json"))
+                let source=try Data(contentsOf:dir.appendingPathComponent(key+"-fixture.json"))
+                let layout=try JSONDecoder().decode(StillLayout.self,from:source)
+                do {
+                    p.dispatchInfo=try request.bind(layout,to:plan,anchor:nil,style:book.captureLook(e,i),exclusions:book.exclusionLine)
+                    p.cursor=0
+                    try p.validateMiddleBinding()
+                    guard let text=p.promptForBoard(0),let delivery=PromptDelivery.read(p.boardGraph(),video:false),
+                          delivery.text==text,delivery.pictures.count==p.dispatchInfo?.inputs?.count,delivery.pictures.count<=3 else{throw Issue("图序或文本")}
+                    if p.drawsMiddle {
+                        precondition(request.frame==p.middleGuide?.index)
+                        middle+=1
+                    }
+                    try text.write(to:dir.appendingPathComponent(key+".txt"),atomically:true,encoding:.utf8)
+                    total+=1;print("PASS",key,request.frame,delivery.pictures.count)
+                }catch{print("REJECT",key,error.localizedDescription,request.required.sorted())}
+            }
+            print("offline fixture replay",total,"of",files.count,"middle",middle)
+            return
+        }
+        if CommandLine.arguments.contains("--guide-replay") {
+            let dir=URL(fileURLWithPath:CommandLine.arguments.last!)
+            let book=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:dir.appendingPathComponent("project.json")))
+            let files=try FileManager.default.contentsOfDirectory(at:dir.appendingPathComponent("boards"),includingPropertiesForKeys:nil)
+            var middle=0
+            for file in files where file.pathExtension=="json" {
+                let key=file.deletingPathExtension().lastPathComponent
+                let nums=key.split(separator:"-").compactMap{Int($0)}
+                let e=nums[0]-1,i=nums[1]-1
+                var p=try JSONDecoder().decode(Project.self,from:Data(contentsOf:file))
+                let r=book.parts[e].shots[i]
+                guard let old=p.dispatchInfo else{throw Issue(key)}
+                p.cursor=0;p.flowEdition=7
+                let plan=book.bindDispatch(old,e,i,primary:r.firstFrame,refs:book.captureCheck(e,i).refs,edition:7)
+                p.dispatchInfo=plan
+                try p.validateMiddleBinding()
+                guard let text=p.promptForBoard(0),PromptDelivery.read(p.boardGraph(),video:false)?.text==text else{throw Issue("绘图请求不匹配 "+key)}
+                if p.drawsMiddle {
+                    guard let cue=book.station(r,edition:7),let index=p.middleGuide?.index,cue.span.contains(index),
+                          text.contains(ShotCues.plain(cue.text)),!text.contains("Cinematic opening frame") else{throw Issue("中间帧 "+key)}
+                    middle+=1
+                    p.dispatchInfo?.guideIndex=index+1
+                    precondition((try? p.validateMiddleBinding())==nil)
+                }
+                try text.write(to:dir.appendingPathComponent(key+".txt"),atomically:true,encoding:.utf8)
+                print(key,plan.guideIndex ?? 0,plan.inputs?.count ?? 0)
+            }
+            print("PASS guide replay",files.count,"middle",middle)
+            return
+        }
+        if CommandLine.arguments.contains("--frame-comparison") {
+            let book=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            var tested=0,changed=0
+            for (e,part) in book.parts.enumerated() {
+                for (i,shot) in part.shots.enumerated() {
+                    let check=book.captureCheck(e,i),plan=book.dispatch(e,i)
+                    guard plan.draw != nil else{continue}
+                    func ranking(_ version:Int)->[String] {
+                        let result=book.bindDispatch(plan,e,i,primary:shot.firstFrame,refs:check.refs,edition:version)
+                        return (result.inputs ?? []).map{path in check.refs.first{$0.image?.path==path}?.name ?? "anchor"}
+                    }
+                    let a=ranking(0),b=ranking(3)
+                    precondition(b.count==a.count && b.count<=3 && Set(b).count==b.count)
+                    tested+=1
+                    if a != b {changed+=1;print(e+1,i+1,a,b)}
+                }
+            }
+            print("frames",tested,"changed",changed)
+            return
+        }
+        if CommandLine.arguments.contains("--idle-receipt-audit") {
+            try testIdleReceipt()
+            let home=FileManager.default.homeDirectoryForCurrentUser
+            let path=home.appendingPathComponent("Applications/智驾AI.app/Contents/MacOS/Zhijia")
+            var total=0,pending=0
+            for dir in try FileManager.default.contentsOfDirectory(at:home.appendingPathComponent("Movies/智驾作品"),includingPropertiesForKeys:nil) where UUID(uuidString:dir.lastPathComponent) != nil {
+                let file=dir.appendingPathComponent("project.json")
+                guard FileManager.default.fileExists(atPath:file.path) else{continue}
+                let data=try Data(contentsOf:file)
+                let index=try JSONDecoder().decode(IdleReceipt.self,from:data)
+                total+=1
+                if try IdleReceipt.pending(data,bound:index.cloudID ?? "") != nil {pending+=1}
+            }
+            print("jobs",total,"pending across instances",pending,"keepAlive",GuardStore.keepAlive(path),"binary",GuardBinary(path) != nil)
+            return
+        }
+        if CommandLine.arguments.contains("--ref-replay") {
+            try testFlowEditions()
+            let all=Project.read(at:FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/智驾作品"))
+            var checked=0,changed=0
+            for p in all where p.creationGoal?.hasPrefix(CommandLine.arguments.last!+" · ")==true && p.mode=="参考图视频" && p.shotRoute?.steps==8 {
+                let rows=try RefLabReplay.pair(p)
+                checked+=1
+                if rows[0].0 != rows[1].0 {changed+=1}
+            }
+            print("replayed",checked,"changed",changed)
+            return
+        }
+        if CommandLine.arguments.contains("--shot-audit") {
+            let b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            let jobs=Project.read(at:FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/智驾作品"))
+            let n=RepairNumbers(b,jobs:jobs)
+            print("resolved",n.closed,"success",n.success,"wait",n.waiting,"pending",n.pending,"rounds",n.rounds)
+            return
+        }
+        if CommandLine.arguments.contains("--restore-prompts") {
+            var b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            let root=FileManager.default.urls(for:.moviesDirectory,in:.userDomainMask)[0].appendingPathComponent("智驾作品")
+            let jobs=Project.read(at:root)
+            for i in b.art.indices where b.art[i].imageIssue != nil {
+                let a=b.art[i]
+                let prompts=RepairPrompts(book:b,item:a,jobs:jobs,root:root)
+                print(a.name,prompts.first.count,prompts.failed.count)
+                precondition(!prompts.first.isEmpty && !prompts.failed.isEmpty && prompts.first != prompts.failed)
+                try b.restoreDrawing(a,first:prompts.first)
+                let restored=b.art[i]
+                precondition(b.finalArtText(restored)==prompts.first && restored.imageIssue==a.imageIssue && restored.image==a.image)
+                let saved=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(b))
+                precondition(saved.finalArtText(saved.art[i])==prompts.first)
+                try b.applyAdvice("只绘制一册",original:restored,project:b.id)
+                let next=b.finalArtText(b.art[i])
+                precondition(b.confirmedText(b.art[i])==next)
+                var changed=b.art[i]
+                changed.detail+="变更"
+                precondition(b.confirmedText(changed)==nil && b.restoredDrawing(changed)==nil)
+                precondition(next.contains("只绘制一册") && !next.contains(a.repairBrief ?? "NONE"))
+                let input=b.repairInput(b.art[i],request:"保持",last:String(repeating:"原文",count:3200))
+                precondition((input["上次送绘"] as? String)?.count==6400 && input["当前拟送绘"] as? String==next)
+                b.art[i].locked=true
+                do {try b.restoreDrawing(b.art[i],first:prompts.first);fatalError()}catch{}
+            }
+            print("PASS 旧版失败全文、原稿还原、保存、建议与送绘一致、长文本、锁定保护")
+            return
+        }
+        if CommandLine.arguments.contains("--repair-evidence") {
+            var b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            let portrait=CommandLine.arguments.last!.hasSuffix("1715.json")
+            let a=b.art.first{$0.name==(portrait ? "手抄枪谱·画像页":"枪谱")}!
+            let root=FileManager.default.urls(for:.moviesDirectory,in:.userDomainMask)[0].appendingPathComponent("智驾作品")
+            let jobs=Project.read(at:root)
+            let evidence=try RepairEvidence(book:b,item:a,target:a.id,jobs:jobs,root:root)
+            let next=b.finalArtText(a)
+            print("图",evidence.pictures.count,"文本",evidence.inputs.compactMap{$0["送绘提示词"] as? String}.map{$0.count},next.prefix(480))
+            precondition(!evidence.pictures.isEmpty && !(evidence.inputs.first?["送绘提示词"] as? String ?? "").isEmpty)
+            if portrait {
+                precondition(next.contains("viewer left") && next.contains("pages and background") && evidence.reviews[0].result.reason.contains("右眉"))
+                print("PASS 画像页眉缺口与整幅动画风格")
+                return
+            }
+            precondition(next.contains("Upper row") && next.contains("Lower row"))
+            var bad=evidence.reviews[0]
+            for attempt in 1...3 {
+                let ev=try RepairEvidence(book:b,item:a,target:a.id,jobs:jobs,root:root)
+                let plan=try AssetRemedy.parse(["diagnosis":"两行图案未分离","change":"本次按上下两行分别绘制，策略"+String(attempt)],key:ev.key,prior:ev.prior,failure:bad)
+                precondition(plan.attempt==attempt)
+                do {_=try AssetRemedy.parse(["diagnosis":"重复","change":plan.change],key:ev.key,prior:[plan],failure:bad);fatalError("未拦截重复方案")}catch{}
+                bad.remedy=plan
+                b.checks!.append(bad)
+                precondition(Evo.repairFact(bad,title:"",name:"",style:"")==nil)
+            }
+            do {_=try RepairEvidence(book:b,item:a,target:a.id,jobs:jobs,root:root);fatalError("未止损")}catch{}
+            print("PASS 原图与实际提示词、两排布局、去重、三轮上限、失败不入成功经验")
+            return
+        }
+        if CommandLine.arguments.contains("--count-review") {
+            var b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            let k=b.art.firstIndex{$0.name=="软头长枪"}!
+            var a=b.art[k]
+            let needed=try b.libraryPlan(budget:1000)
+            precondition(needed.first?.id==a.id && b.activeImageBlocker?.id==a.id)
+            precondition(a.objectCount==1 && b.propPlan(a)?.stage==0)
+            print(b.finalArtText(a,level:1))
+            for i in 0...2 {
+                let text=b.finalArtText(a,level:i)
+                precondition(text.hasPrefix("Exactly one") && text.contains("rounded padded") && text.contains("BELOW") && !text.contains("tips aligned"))
+            }
+            precondition(a.propStructure!.check.contains("1 件"))
+            let input=b.repairInput(a,request:"只要一支",last:"prior")
+            precondition((input["关联分镜"] as? [String])?.count==2 && (input["上次送绘"] as? String)=="prior")
+            var draft=b
+            let advice=try AssetRepairAdvice(["diagnosis":"出现两杆","change":"一支斜放，枪尾留空。"])
+            try draft.applyAdvice(advice.change,original:a,project:b.id)
+            precondition(draft.finalArtText(draft.art[k]).contains(advice.change) && draft.art[k].detail==a.detail && draft.activeImageBlocker?.id==a.id)
+            do {try draft.applyAdvice("换图",original:a,project:b.id);fatalError("未拦截过期建议")}catch{}
+            do {_=try AssetRepairAdvice(["diagnosis":"错误","change":"跳过质检"]);fatalError("未拦截")}catch{}
+            print("PASS 自动附带证据、修复预览、保留原稿、过期拦截")
+            let six=b.art.first{$0.name=="六杆枪"}!
+            precondition(six.objectCount==6 && b.finalArtText(six,level:1).contains("tips aligned"))
+            a.setDesign("数量","三支")
+            precondition(a.objectCount==3 && b.finalArtText(a).hasPrefix("Exactly 3"))
+            precondition(ArtItem(kind:"道具",name:"木棍",detail:"【数量】两根").objectCount==2)
+            precondition(ArtItem(kind:"道具",name:"练功木枪",detail:"【构造】成排，数量未明").objectCount==nil)
+            precondition(ArtItem(kind:"道具",name:"木盒",detail:"【构造】两根绳子").objectCount==nil)
+            b.art[k].imageIssue="已暂停重复绘图"
+            let restored=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(b))
+            precondition(restored.activeImageBlocker?.id==a.id)
+            b.art[k].imageIssue=nil
+            precondition(b.activeImageBlocker?.id != a.id)
+            print("PASS 单支与成排隔离、数量编辑、重试位置、阻塞恢复与解除")
+            return
+        }
+        if CommandLine.arguments.contains("--courtyard-review") {
+            var b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            let a=b.art.first{$0.name.hasSuffix("武馆·旧院")}!
+            let list=try b.libraryPlan(budget:1000)
+            precondition(list.first?.id==a.id && a.image==nil && b.platePlan(a)?.stage==0)
+            let prompt=b.finalArtText(a)
+            print(prompt)
+            for t in [prompt,a.reviewLine] {
+                precondition(!["房契","枪谱","第一堂课","Visible writing"].contains(where:t.contains) && t.contains("当晚"))
+            }
+            let shot=b.captureCheck(3,8)
+            precondition(shot.prompt.contains("@[房契]") && shot.prompt.contains("@[枪谱]"))
+            let fixed=ArtItem(kind:"场景",name:"书房",detail:"【布局】靠窗书桌上放着合同，门在右边；【核心陈设】木桌、房契、书架")
+            precondition(fixed.emptyPlate.detail.contains("靠窗书桌") && fixed.emptyPlate.detail.contains("木桌、书架") && fixed.emptyPlate.detail.contains("门在右边"))
+            var bad=b.checks!.last{$0.id==a.id}!
+            var prompts=Set<String>()
+            for _ in 0...2 {
+                try b.letteringGuard(a)
+                prompts.insert(b.finalArtText(a))
+                bad.propAttempt=b.platePlan(a)
+                b.checks!.append(bad)
+            }
+            precondition(prompts.count==3)
+            do {try b.letteringGuard(a);fatalError("应暂停")} catch {}
+            print("PASS 旧院脱离文书、保留夜景和分镜、保留家具、新旧修复隔离与止损")
+            return
+        }
+        if CommandLine.arguments.contains("--plate-review") {
+            var b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            let a=b.art.first{$0.name=="杭州·沈家武戏剧场"}!
+            let list=try b.libraryPlan(budget:1000)
+            print("待处理",list.map{$0.name})
+            let text=b.finalArtText(a)
+            precondition(!text.contains("座无虚席") && !text.contains("巨幅海报") && text.contains("舞台台口"))
+            precondition(!a.reviewLine.contains("座无虚席") && a.reviewLine.contains("空座") && a.detail.contains("座无虚席"))
+            print("修复阶段",b.platePlan(a)!.stage)
+            precondition(b.platePlan(a)?.stage==1)
+            let source=b.parts[3].shots[7].prompt
+            let shot=b.captureCheck(3,7)
+            precondition(shot.prompt.contains("packed") && !shot.prompt.contains("三亿") && !shot.prompt.contains("五年后") && source.contains("三亿"))
+            precondition(shot.prompt.contains("@[巨幅海报]") && shot.prompt.contains("[35%]"))
+            var bad=b.checks!.last{$0.id==a.id}!
+            for n in 1...2 {
+                bad.propAttempt=b.platePlan(a)
+                b.checks!.append(bad)
+                precondition(b.platePlan(a)?.stage==n+1 && b.finalArtText(a) != text)
+            }
+            do {try b.letteringGuard(a);fatalError("未停止循环")} catch {}
+            b.excludedVisuals="过度曝光"
+            try b.letteringGuard(a)
+            let preview=b.finalArtText(a)
+            let g=StillFormat.square.graph(preview,seed:42)
+            precondition(((g["4"] as! Obj)["inputs"] as! Obj)["text"] as? String==preview && preview.contains("过度曝光"))
+            let v=b.captureCheck(3,7)
+            precondition(v.guide.contains("过度曝光") && b.parts[3].shots[7].prompt==source)
+            precondition(Models.h3Prompt(v.prompt).contains("ghosting"))
+            print("PASS 空场、观众、海报、字幕分离，限制同步、失败止损、保留原稿")
+            return
+        }
+        if CommandLine.arguments.contains("--structure-review") {
+            var b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            func prop(_ name:String)->ArtItem { b.art.first{$0.name==name}! }
+            var a=prop("合同")
+            let needed=try b.libraryPlan(budget:1000)
+            print("待处理",needed.map{$0.name})
+            precondition(needed.contains{$0.id==a.id})
+            let body=b.standardPrompt(a)
+            precondition(body.components(separatedBy:b.style).count==2)
+            precondition(body==b.standardBody(a) && body.hasPrefix("Flat rectangular") && body.contains("paper contract") && body.contains("EMPTY outlined"))
+            precondition(b.propPlan(a)?.stage==1 && body.contains("Strict top view") && !body.contains("reflection"))
+            precondition(b.standardPrompt(a,level:1) != body)
+            let text=ScreenLanguage.apply(body)
+            let g=StillFormat.square.graph(text,seed:42)
+            try SamplingPolicy.validate(g)
+            precondition(((g["4"] as! Obj)["inputs"] as! Obj)["text"] as? String==text)
+            precondition(b.standardPrompt(prop("六杆枪")).hasPrefix("Exactly six"))
+            precondition(b.standardPrompt(prop("软头长枪")).contains("rounded padded"))
+            precondition(b.standardPrompt(prop("巨幅海报")).contains("黑甲唐小满"))
+            precondition(b.standardPrompt(prop("签字笔")).hasPrefix("Slender writing pen"))
+            precondition(b.standardPrompt(prop("房契")).contains("property deed"))
+            precondition(ArtItem(kind:"道具",name:"电子合同").propStructure==nil)
+            let failed=b.checks!.filter{$0.id==a.id}
+            precondition(failed.count==2 && failed.allSatisfy{$0.structureFailure && !$0.styleOnly})
+            b.checks=[failed[0]]
+            precondition(b.propPlan(a)?.stage==1)
+            a.drawingPrompt="本人自定义"
+            precondition(b.standardPrompt(a)=="本人自定义")
+            print("PASS 合同结构、跨批修复、图文校验、成组长枪、海报、签字笔、房契、手动覆盖")
+            return
+        }
+        if CommandLine.arguments.contains("--unused-cover") {
+            var b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            let k=b.art.firstIndex{$0.name=="手抄枪谱"}!
+            let cover=b.art[k]
+            let pages=b.art.filter{$0.leafOwner==cover.id}
+            let old=b.checks
+            b.prepareBookLeaves()
+            let todo=try b.libraryPlan(budget:1000)
+            precondition(b.inactiveBookAssets==[cover.id] && b.activeImageBlocker==nil)
+            precondition(pages.count==2 && pages.allSatisfy{todo.contains($0)})
+            precondition(!todo.contains(cover) && !AssetAuditPlan(b).items.contains(cover))
+            precondition(old==b.checks && b.art[k].image==nil)
+            print(b.librarySummary,"待生成",todo.count,"首项",b.standardOrder(todo).first?.name ?? "")
+            let current=b
+            b.art[k].pendingImage=UUID()
+            precondition(b.libraryStandards.contains(b.art[k]))
+            b=current
+            b.parts[2].shots[1].refs.append(cover.id)
+            precondition(b.libraryStandards.contains(cover) && b.activeImageBlocker?.id==cover.id)
+            precondition(b.standardPrompt(cover).contains("side faces hidden"))
+            b=current
+            b.parts[2].shots[1].photo=cover.id
+            precondition(b.libraryStandards.contains(cover))
+            print("PASS no unused cover, both leaves required, preserved receipts, review and explicit reactivation")
+            return
+        }
+        if CommandLine.arguments.contains("--book-review") {
+            let original=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            var sign=ArtItem(kind:"道具",name:"招牌")
+            sign.inscription="沈家武馆"
+            let src=original.art.first{$0.name=="白蜡长枪"}!
+            let out=try sign.typeset(src.image!)
+            defer{try? FileManager.default.removeItem(at:out)}
+            precondition(out != src.image && NSImage(contentsOf:out) != nil)
+            sign.inscription="ENGLISH"
+            do{try sign.validateChinese();fatalError("外文题字")}catch{}
+            precondition(src.spearDesign != nil && ArtItem(kind:"道具",name:"手枪").spearDesign==nil)
+            precondition(ScreenLanguage.apply(ScreenLanguage.apply("测试"))==ScreenLanguage.apply("测试"))
+            precondition(Models.h3Prompt("测试").contains(ScreenLanguage.rule))
+            print("PASS Chinese inscription and spear")
+            var b=original
+            let source=b.art.first{$0.name=="手抄枪谱"}!
+            b.prepareBookLeaves()
+            precondition(b.art.count==original.art.count+2 && b.checks==original.checks)
+            let root=b.art.first{$0.id==source.id}!
+            try b.letteringGuard(root)
+            precondition(root.imageIssue==nil && b.propPlan(root)?.stage==0 && !root.reviewLine.contains("誊抄"))
+            let pages=b.art.filter{$0.leafOwner==source.id}
+            let expected:[BookLeaf]=[.portrait,.portrait,.ending,.ending,.ending]
+            for i in 1...5 {
+                let shot=b.parts[2].shots[i],old=original.parts[2].shots[i]
+                let a=pages.first{shot.refs.contains($0.id)}!
+                precondition(a.pageRole==expected[i-1] && shot.refs.count==old.refs.count && shot.caption==old.caption)
+                let text=b.standardPrompt(a,fix:"No people, 反复誊抄",level:1)
+                precondition(!text.contains("No people") && !text.contains("誊抄") && !shot.prompt.contains("@[手抄枪谱]"))
+                precondition(text.contains("红头绳")==((i<=2)) && text.contains("upper half")==((i>2)))
+                precondition(a.reviewLine.contains("右眉")==((i<=2)))
+                _=try ShotCues.render(shot.captureOnly.framePrompt,assets:b.visualAssets(shot),refs:[],offset:0,end:shot.end)
+                print(i+1,a.name,a.pageDesign)
+            }
+            let snapshot=b
+            b=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(b))
+            b.prepareBookLeaves()
+            precondition(b.art==snapshot.art && b.parts==snapshot.parts)
+            _=try b.libraryPlan(budget:1000)
+            b=original;b.parts[2].shots[1].job=UUID()
+            let pinned=b.parts[2].shots[1]
+            b.prepareBookLeaves()
+            precondition(b.parts[2].shots[1]==pinned)
+            print("PASS book reference routing, review, stage reset, persistence and in-flight guards")
+            return
+        }
+        if CommandLine.arguments.contains("--appliance-review") {
+            var b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            let a=b.art.first{$0.kind=="道具" && $0.name=="电饭锅"}!
+            let r=b.parts[1].shots[1]
+            let voices=try b.partsForSpeech(r)
+            precondition(voices.count==3 && b.speechEvidence(a).contains("米饭煮好了。"))
+            let prompt=b.standardPrompt(a)
+            precondition(a.detail.contains("米饭煮好了") && !a.reviewLine.contains("煮好") && !prompt.contains("煮好") && prompt.contains("rice cooker"))
+            precondition(prompt==b.standardBody(a) && b.propPlan(a)?.stage==1)
+            var c=b.lastCheck(a.id)!
+            for stage in 1...2 {
+                try b.letteringGuard(a)
+                c.propAttempt=b.propPlan(a)
+                b.checks?.append(c)
+                b=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(b))
+                precondition(b.propPlan(a)?.stage==stage+1 && b.standardPrompt(a).contains("Controls face away"))
+            }
+            do {try b.letteringGuard(a);fatalError("未停止重复绘图")} catch {print(error.localizedDescription)}
+            var changed=a
+            changed.detail="白色锅体"
+            try b.letteringGuard(changed)
+            changed.drawingPrompt="custom"
+            precondition(b.standardBody(changed)=="custom")
+            print("PASS 电饭锅台词分离，三段配音，旧版迁移，跨批次止损，修改后解除")
+            return
+        }
+        if CommandLine.arguments.contains("--prop-review") {
+            let url=URL(fileURLWithPath:CommandLine.arguments.last!)
+            let b=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:url))
+            let k=b.art.firstIndex{$0.name=="手机"}!
+            let a=b.art[k]
+            guard let candidate=b.propCandidate(a.id) else{throw Issue("手机候选未匹配")}
+            let prompts=(0...2).map{b.standardPrompt(a,level:$0)}
+            precondition(Set(prompts).count==3 && prompts[0].contains("Hand-inked") && prompts[2].contains("cut-paper"))
+            for n in 0...2 {
+                let graph=StillFormat.square.graph(prompts[n],seed:42,alternateProp:n==2)
+                try SamplingPolicy.validate(graph)
+                let inputs=(graph["8"] as! Obj)["inputs"] as! Obj
+                precondition(inputs["sampler_name"] as? String == (n==2 ? "dpmpp_2m":"euler"))
+            }
+            var bad=b
+            bad.art[k].locked=true
+            precondition(bad.propCandidate(a.id)==nil)
+            bad=b;bad.style="changed"
+            precondition(bad.propCandidate(a.id)==nil)
+            bad=b;bad.art[k].pendingImage=UUID()
+            precondition(bad.propCandidate(a.id)==nil)
+            bad=b;bad.checks?.append(PictureReview(id:a.id,file:candidate.file,digest:candidate.digest,context:candidate.context,anchors:[],model:"fixture",result:PictureResult(verdict:"fail",reason:"重影",issues:["style","ghost"],identityScore:nil)))
+            precondition(bad.propCandidate(a.id)==nil)
+            let d=Director()
+            defer{try? FileManager.default.removeItem(at:Project.library)}
+            try d.open(b,new:false)
+            try d.adoptProp(candidate,project:b.id)
+            let saved=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(d.book))
+            precondition(saved.lastCheck(a.id)?.adopted==true && saved.art[k].imageIssue==nil && saved.propCandidate(a.id)==nil)
+            precondition(d.boundNotice?.current(saved)==true && d.boundNotice!.references(saved).contains("1、2、8、9"))
+            precondition(saved.checks?.contains(candidate)==true && saved.art[k].image==candidate.file)
+            let result=try await d.inspectPicture(Studio(),saved.art[k],style:saved.style)
+            precondition(result.approved && saved.art[k].manualPicture==true)
+            print("PASS offline adoption, original verdict preserved, persistent admission, 4 shared references, technical defect guards, three drawing strategies")
+            return
+        }
+        if CommandLine.arguments.contains("--screen-review") {
+            let url=URL(fileURLWithPath:CommandLine.arguments.last!)
+            var book=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:url))
+            var phone=book.art.first{$0.name=="手机"}!
+            for e in book.parts.indices {
+                for i in book.parts[e].shots.indices {
+                    let shot=book.parts[e].shots[i]
+                    for device in book.visualAssets(shot) where device.displayType != nil {
+                        let cue=book.displayCue(device,shot)
+                        print(e+1,i+1,device.name,cue.mode.rawValue,book.art.first{$0.id==cue.actor}?.name ?? "-")
+                    }
+                }
+            }
+            precondition(book.displayCue(phone,book.parts[1].shots[0]).mode == .auto)
+            precondition(book.displayCue(phone,book.parts[1].shots[1]).mode == .auto)
+            precondition(book.displayCue(phone,book.parts[1].shots[7]).mode == .notice)
+            precondition(book.displayCue(phone,book.parts[1].shots[8]).mode == .voice)
+            let actor=ArtItem(name:"叶婆婆",detail:"银白短发、蓝色发带")
+            let other=ArtItem(kind:"道具",name:"平板电脑")
+            var shot=Reel(scene:"室内",prompt:"A smartphone with a chat window",refs:[phone.id])
+            book=Drama(parts:[Chapter(shots:[shot])],art:[actor,phone,other])
+            let old=book.fingerprint(0,0)
+            precondition(book.displayInstructions(shot).joined().contains("generic silhouette"))
+            for mode in DeviceUI.allCases where mode != .auto {
+                phone.displayDefault=mode
+                precondition(book.standardBody(phone).contains(mode.layout))
+                shot.screenChoice(phone.id,DeviceCue(mode:mode,actor:actor.id))
+                book.parts[0].shots[0]=shot
+                let check=book.captureCheck(0,0)
+                var job=Project(address:"",shots:[],width:1280,mode:"分镜视频")
+                try job.applyCapture(check,shot,anchor:nil)
+                let text=job.h3Text(0,job.h3Writing!)
+                precondition(book.boardScene(shot).contains(mode.layout))
+                precondition(text.contains(mode.layout) && job.guided("frame").contains(mode.layout))
+                precondition(text.contains("银白短发")==mode.hasAvatar && book.identity(shot).isEmpty && job.checkedReferences?.contains(actor.id) != true)
+                precondition(book.fingerprint(0,0) != old)
+            }
+            shot.screenChoice(phone.id,DeviceCue())
+            shot.refs.append(other.id)
+            precondition(book.displayInstructions(shot).isEmpty)
+            shot.screenChoice(other.id,DeviceCue(mode:.call,actor:actor.id))
+            let data=try JSONEncoder().encode(shot)
+            let copy=try JSONDecoder().decode(Reel.self,from:data)
+            precondition(copy==shot && book.displayInstructions(copy).count==1)
+            shot.job=UUID()
+            shot.screenChoice(other.id,DeviceCue(mode:.home))
+            precondition(shot.deviceCues==copy.deviceCues)
+            print("PASS device isolation, icons, voice, calls, actor scope, frozen job, FLUX and H3")
+            return
+        }
+        if CommandLine.arguments.contains("--device-review") {
+            let url=URL(fileURLWithPath:CommandLine.arguments.last!)
+            var book=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:url))
+            let index=book.art.firstIndex{$0.name=="手机"}!
+            var a=book.art[index]
+            let original=a.detail
+            let body=book.standardBody(a)
+            precondition(a.legacyDevicePrompt && body.contains("Screen OFF") && !body.contains("到账") && !a.reviewLine.contains("南宋"))
+            precondition(original.contains("到账") && a.displayType != nil)
+            print("PASS legacy phone",body)
+            a.drawingPrompt="本人自定义";precondition(book.standardBody(a)=="本人自定义")
+            a.drawingPrompt=nil;a.displayExterior="银色窄边框"
+            precondition(book.standardBody(a).contains("银色窄边框"))
+            precondition(ArtItem(kind:"道具",name:"手机壳").displayType==nil && ArtItem(name:"手机").displayType==nil)
+            for n in ["小满的手机","电视机","电脑","智能手表"] {
+                let v=ArtItem(kind:"道具",name:n,detail:"黑色边框，显示年份")
+                precondition(v.neutral.detail.contains("黑色边框") && !v.neutral.detail.contains("年份"))
+            }
+            var shot=book.parts[1].shots[0]
+            shot.overrideDetail(a,"银色窄边框，显示年份")
+            precondition(shot.forThisShot(a.neutral).detail.contains("年份") && !a.neutral.detail.contains("年份"))
+            precondition(BoundAssetNotice(book,a.id)==nil)
+            let f=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".png")
+            try FileManager.default.copyItem(at:URL(fileURLWithPath:"Assets/Studio.png"),to:f)
+            defer{try? FileManager.default.removeItem(at:f)}
+            a.image=f;a.imageIssue=nil;book.art[index]=a
+            let digest=try PictureReview.hash(f)
+            let check=PictureReview(id:a.id,file:f,digest:digest,context:a.reviewLine,anchors:[],model:"fixture",result:PictureResult(verdict:"pass",reason:"合格",issues:[],identityScore:nil))
+            book.checks=[check]
+            let notice=BoundAssetNotice(book,a.id)!
+            print(notice.references(book))
+            precondition(notice.current(book) && notice.references(book).contains("1、2、8、9"))
+            book.art[index].pendingImage=UUID()
+            precondition(!notice.current(book) && BoundAssetNotice(book,a.id)==nil)
+            book.art[index]=a
+            try Data([1]).write(to:f)
+            precondition(BoundAssetNotice(book,a.id)==nil)
+            print("PASS scoped shot overrides, non-device exclusions, saved binding and receipt guards")
+            return
+        }
+        if CommandLine.arguments.contains("--science-review"){
+            let client=try Client("http://127.0.0.1:"+CommandLine.arguments.last!,"")
+            let docs=["这里记录了物体运动的惯性以及参考系问题，在实验中我们将以小车为例子。","地球在不断转动，赤道附近的地面运动速度比较快，需要区分自转与公转。"]
+            let ideas=try await ScienceDesk.research(client,"mock",docs,["书甲","书乙"],"","")
+            precondition(ideas.count==2 && ideas[0].approved && !ideas[1].approved && ScienceDesk.overlap(docs[0],docs))
+            let plays=try await ScienceDesk.research(client,"mock",docs,["书甲","书乙"],"","",drama:true)
+            precondition(plays.count==2 && plays[0].approved && !plays[1].approved && plays[0].play?.cast.count==2)
+            print("PASS research mock, missing quote blocked and overlap")
+            return
+        }
+        if CommandLine.arguments.contains("--science-import"){
+            for path in CommandLine.arguments.dropFirst(2){
+                let doc=try ScienceBook.load(URL(fileURLWithPath:path))
+                print("PASS import",doc.title,doc.pages.count,String(doc.pages[0].prefix(12)))
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--science-play"){
+            let d=Director()
+            defer{try? FileManager.default.removeItem(at:Project.library)}
+            try d.newFilm("科普创作")
+            try d.stageScience(d.book.science!.topics.filter{$0.play != nil})
+            let copy=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(d.book))
+            precondition(copy==d.book && copy.parts.count==6 && copy.art.filter{$0.fauna != nil}.count==6)
+            for p in copy.parts {
+                precondition(p.shots.count==7)
+                for r in p.shots {
+                    let assets=copy.visualAssets(r)
+                    let prompt=try ShotCues.render(r.prompt,assets:assets,refs:assets,offset:0,end:r.end)
+                    precondition(prompt.components(separatedBy:"<Picture ").count==assets.count+1)
+                    let speech=try copy.partsForSpeech(r)
+                    precondition(!speech.isEmpty && r.refs.count<=9)
+                }
+            }
+            print("PASS 42 shots",copy.art.count)
+            return
+        }
+        if CommandLine.arguments.contains("--science-only"){
+            let d=Director(),s=Studio()
+            defer{try? FileManager.default.removeItem(at:Project.library)}
+            try d.newFilm("科普创作")
+            try d.stageScience(d.book.science!.topics.filter{$0.play==nil})
+            precondition(d.book.parts.count==6 && d.book.parts.allSatisfy{$0.shots.count==6})
+            let copy=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(d.book))
+            precondition(copy==d.book && ShelfMode(copy) == .science)
+            try await d.makeScience(s,scope:0..<1)
+            let url=d.book.exports.last!
+            let duration=try await AVURLAsset(url:url).load(.duration)
+            precondition(duration.seconds>=59.9 && d.book.work(0..<1).isEmpty)
+            print("PASS local science export",duration.seconds)
+            return
+        }
+        try testCastRepair()
+        if CommandLine.arguments.dropFirst().elementsEqual(["--h3-check"]) {
+            try testH3Acceleration(live:obj(FileHandle.standardInput.readDataToEndOfFile()))
+            return
+        }
+        if CommandLine.arguments.dropFirst().elementsEqual(["--cast-plan"]) {
+            let story=try JSONDecoder().decode(Drama.self,from:FileHandle.standardInput.readDataToEndOfFile())
+            for a in story.art {
+                guard let n=story.splitCount(a) else{continue}
+                print(a.name,n,a.subgroup(0,total:n).standardLine,a.subgroup(1,total:n).standardLine)
+            }
+            return
+        }
+        if CommandLine.arguments.dropFirst().elementsEqual(["--bindings-only"]) {
+            var story=try JSONDecoder().decode(Drama.self,from:FileHandle.standardInput.readDataToEndOfFile())
+            let rows=story.work(story.parts.indices)
+            for (e,i) in rows {
+                let old=story.parts[e].shots[i]
+                let (updated,notes)=try await story.repairedShot(e,i){_ in throw Issue("unexpected alias")}
+                if !notes.isEmpty {print("LOCAL",e+1,i+1,notes)}
+                let picture=old.framePrompt.replacingOccurrences(of:"camera holds to [100%].",with:"camera holds to the end.")
+                    .replacingOccurrences(of:#"\/"#,with:"/")
+                let expectedPicture=picture.replacingOccurrences(of:"[100%] Three sharp knocks sound; the image fades to black.",with:"[90%] Three sharp knocks sound; the image fades to black.").replacingOccurrences(of:"@[长枪（沈绫）]",with:"@[长枪]").replacingOccurrences(of:"@[木棍与练习棍（叶婆婆）]",with:"@[木棍与练习棍]").replacingOccurrences(of:"@[黑色护腕（唐小满→沈绫）]",with:"@[黑色护腕]")
+                precondition(updated.prompt==expectedPicture+String(old.prompt.dropFirst(old.framePrompt.count)) && updated.refs.starts(with:old.refs))
+                story.parts[e].shots[i]=updated
+                let (_,again)=try await story.repairedShot(e,i){_ in throw Issue("unexpected repeat")}
+                precondition(again.isEmpty)
+            }
+            print("STAGE",try story.castEnsemble())
+            story.schedulePending(rows,assets:true)
+            let new=rows.filter{story.parts[$0.0].shots[$0.1].job==nil}
+            for policy in H3Policy.allCases {
+                var copy=story
+                copy.h3Policy=policy
+                let paths=new.map{e,i in
+                    copy.chooseH3(e,i,review:true,route:copy.shotRoute(e,i,review:true),blocked:[])
+                }
+                let totals=Dictionary(grouping:paths,by:{$0.rawValue}).mapValues(\.count)
+                print("H3 preflight",policy.rawValue,new.count,totals)
+            }
+            let budget=FilmOptions().proposed(for:story,scope:story.parts.indices).pictures
+            print("PLAN",try story.standardPlan(story.parts.indices,budget:budget).count)
+            var modes=[String:Int]()
+            let all=story.parts.indices.flatMap{e in story.parts[e].shots.indices.map{(e,$0)}}
+            for (e,i) in all {
+                let p=try story.previewPrompts(e,i)
+                let text=p.promptForVideo(0)
+                precondition(text.contains("[Shot 1]") && text.contains("overall_soundscape:") && !text.contains("@["))
+                modes[p.h3Mode,default:0]+=1
+            }
+            print("H3",modes)
+            print("PASS checked bindings, cast, standard plan and previews",rows.count)
+            return
+        }
+        if CommandLine.arguments.dropFirst().elementsEqual(["--prompt-only"]) {
+            try testEditablePrompts()
+            let story=try JSONDecoder().decode(Drama.self,from:FileHandle.standardInput.readDataToEndOfFile())
+            let library=FileManager.default.urls(for:.moviesDirectory,in:.userDomainMask)[0].appendingPathComponent("智驾作品")
+            let tasks=Project.read(at:library)
+            var videos=0,known=0,frames=0,edits=0,previews=0
+            for (e,p) in story.parts.enumerated() {
+                for (i,r) in p.shots.enumerated() {
+                    let draft=try story.previewPrompts(e,i)
+                    if !draft.promptForVideo(0).isEmpty {previews+=1}
+                    if draft.promptForBoard(0) != nil {frames+=1}
+                    var local=r
+                    local.job=nil
+                    let before=local
+                    local.openingText="拍前预览"
+                    local.movementText="抬头"
+                    precondition(local.dialogueNote==before.dialogueNote && local.caption==before.caption)
+                    local.openingText=before.openingText
+                    local.movementText=before.movementText
+                    precondition(local==before)
+                    edits+=1
+                    for take in r.takes {
+                        videos+=1
+                        if let p=tasks.first(where:{$0.id==take.job}),let graph=await PromptDelivery.embedded(take.url),
+                           let sent=PromptDelivery.read(graph,video:true),sent.text.utf8.elementsEqual(p.promptForVideo(0).utf8) {known+=1}
+                    }
+                }
+            }
+            let art=story.art.filter{$0.kind != "声线"}
+            let stills=art.compactMap(\.image)
+            var matches=[UUID]()
+            for url in stills {
+                if let id=Project.matchingStill(url,jobs:tasks,root:library),let p=tasks.first(where:{$0.id==id}),
+                   let graph=await PromptDelivery.embedded(url),let sent=PromptDelivery.read(graph,video:false),
+                   sent.text.utf8.elementsEqual(p.shots[0].utf8) {matches.append(id)}
+            }
+            precondition(art.allSatisfy{!story.standardPrompt($0).clean.isEmpty})
+            if ProcessInfo.processInfo.environment["ZJ_PROMPT_UI"]=="1" {
+                try await checkPromptViews(story,tasks)
+            }
+            print("Prompts",story.parts.count,"episodes",edits,"edits",previews,"previews",frames,"board prompts",known,"of",videos,"historical takes",art.count,"assets",matches.count,"of",stills.count,"matched images")
+            return
+        }
+        if CommandLine.arguments.dropFirst().elementsEqual(["--join-only"]) {
+            let story=try JSONDecoder().decode(Drama.self,from:FileHandle.standardInput.readDataToEndOfFile())
+            var draft=story
+            var rows=[(Int,Int)]()
+            for e in story.parts.indices {
+                for i in story.parts[e].shots.indices {
+                    rows.append((e,i))
+                    draft.parts[e].shots[i].job=nil
+                    draft.parts[e].shots[i].choice=nil
+                    draft.parts[e].shots[i].takes=[]
+                }
+            }
+            draft.schedulePending(rows,assets:true)
+            let plan=try draft.standardPlan(draft.parts.indices,budget:6)
+            print("standards",plan.map(\.name))
+            for (e,i) in rows {
+                let r=story.parts[e].shots[i],q=draft.parts[e].shots[i]
+                let pair=draft.reviewBoundary(e,i)
+                let plate=draft.art.first{$0.id==q.sharedSet}?.name ?? "-"
+                let light=draft.lighting(e,i)?.rawValue ?? "-"
+                let cuts=try await JoinScan.scan(r).map{$0.title}
+                print(e+1,i+1,pair?.kind ?? "开场",q.tail,plate,light,cuts)
+            }
+            return
+        }
+        if CommandLine.arguments.dropFirst().elementsEqual(["--repair-preview"]) {
+            let story=try JSONDecoder().decode(Drama.self,from:FileHandle.standardInput.readDataToEndOfFile())
+            let pending=story.work(story.parts.indices,repairing:true)
+            print("pending",pending.count)
+            for (e,i) in pending {
+                var draft=story
+                let r=story.parts[e].shots[i]
+                guard r.needsRepair,let old=r.media,let report=old.inspection else{continue}
+                guard let plan=try story.repairPlan(e,i,report:report,previous:old.qcRepair,steps:old.actualSteps,used:0,limit:3) else{continue}
+                draft.parts[e].shots[i].queueRepair(plan)
+                for stage in 0..<(plan.splitAt==nil ? 1:2) {
+                    if stage==1 {
+                        // Stand-in for a future reviewed clip. No project or media is written.
+                        var fixture=old
+                        fixture.signature=draft.fingerprint(e,i)
+                        fixture.checkedJoin=draft.reviewKey(e,i)
+                        fixture.inspection=Inspection(verdict:"pass",reason:"fixture",correction:"")
+                        draft.parts[e].shots[i].repairStart=fixture
+                        draft.parts[e].shots[i].qcRepair?.secondPart=true
+                    }
+                    let (view,j)=try draft.renderStage(e,i)
+                    let shot=view.parts[e].shots[j]
+                    let check=view.captureCheck(e,j)
+                    try check.validate()
+                    try view.checkIdentity(shot)
+                    let project=try draft.previewPrompts(e,i)
+                    print(e+1,i+1,stage+1,shot.frames,view.dispatch(e,j).title,check.fixes)
+                    print(project.promptForVideo(0),project.promptForBoard(0) ?? "")
+                }
+            }
+            return
+        }
+        if CommandLine.arguments.dropFirst().elementsEqual(["--quality-only"]) {
+            let story=try JSONDecoder().decode(Drama.self,from:FileHandle.standardInput.readDataToEndOfFile())
+            print(QualityTotals(story.parts[...]).summary)
+            for (e,part) in story.parts.enumerated() {
+                for (i,shot) in part.shots.enumerated() {
+                    var check=story.captureCheck(e,i)
+                    try await check.checkBackgrounds(shot,automatic:story.smartDispatch)
+                    print(e+1,i+1,check.summary.replacingOccurrences(of:"\n",with:" · "))
+                    for take in shot.takes {
+                        guard let report=take.inspection,let plan=QualityRepair(report,attempt:1,steps:take.actualSteps ?? 8) else{continue}
+                        var copy=story
+                        copy.parts[e].shots[i].queueRepair(plan)
+                        let redo=copy.captureCheck(e,i)
+                        print("replay",e+1,i+1,copy.shotRoute(e,i,review:true).label,"refs",redo.refs.map(\.name))
+                        if e==1 && i==0 {print("capture",redo.guide,redo.prompt)}
+                    }
+                }
+            }
+            return
+        }
+        if CommandLine.arguments.dropFirst().elementsEqual(["--plan-only"]) {
+            let story=try JSONDecoder().decode(Drama.self,from:FileHandle.standardInput.readDataToEndOfFile())
+            for (e,p) in story.parts.enumerated() {
+                if let script=p.writing?.script,let issue=p.polishProblem(script){print("fallback",e+1,issue)}
+                for (i,r) in p.shots.enumerated(){
+                    if let warning=r.speechRisk{print("timing",e+1,i+1,warning)}
+                    if let hint=r.screenCue(in:p.script){print("screen",e+1,i+1,hint)}
+                }
+            }
+            let rows=story.work(story.parts.indices)
+            let open=rows.filter{story.parts[$0.0].shots[$0.1].job==nil}
+            print(story.title,story.parts.count,"episodes",story.parts.flatMap(\.shots).count,"shots",rows.count,"pending",open.count,"new")
+            for on in [false,true] {
+                var copy=story
+                copy.automaticDispatch=on
+                copy.schedulePending(rows,assets:true)
+                let changed=zip(story.parts.flatMap(\.shots),copy.parts.flatMap(\.shots)).filter{$0.0 != $0.1}
+                precondition(changed.allSatisfy{$0.0.job==nil && $0.0.takes.isEmpty})
+                let draws=open.filter{copy.dispatch($0.0,$0.1).draw != nil}.count
+                let tails=open.filter{copy.parts[$0.0].shots[$0.1].tail}.count
+                let total=open.reduce(0){$0+copy.parts[$1.0].shots[$1.1].shootSeconds}
+                let missing=copy.missingCast(rows)
+                let standard=try copy.standardPlan(copy.parts.indices,budget:60)
+                print("missing cast",missing.count,"planned new standards",standard.filter{$0.pendingImage==nil}.count)
+                print("auto",on,"draws",draws,"tails",tails,"seconds",total,"changed",changed.count,copy.routeSummary(rows))
+                for review in [true,false] {print("review",review,copy.samplingSummary(open,review:review))}
+                if on {
+                    for (e,i) in open {print(e+1,i+1,copy.dispatch(e,i).detail)}
+                }
+            }
+            for review in [true,false] {
+                var groups=[String:Int]()
+                for e in story.parts.indices {
+                    for i in story.parts[e].shots.indices {
+                        let plan=story.shotRoute(e,i,review:review)
+                        groups[plan.label,default:0]+=1
+                    }
+                }
+                print("review",review,groups)
+            }
+            return
+        }
+        let cloud=try JSONDecoder().decode(CloudReading.self,from:Data(#"{"disk":{"total":100,"used":92,"free":6},"gpu":{"name":"RTX 4090","load":0,"memory":{"total":100,"free":25},"temperature":61}}"#.utf8))
+        precondition(cloud.disk?.fraction==0.92 && cloud.gpu?.memory?.fraction==0.75 && cloud.gpu?.load==0)
+        let gateway=try CloudReading.gateway(["devices":[["vram_total":200,"vram_free":170]]])
+        precondition(gateway.gpu?.memory?.occupied==30 && gateway.gpu?.load==nil && gateway.disk==nil)
+        precondition((try? CloudReading.gateway(["devices":[["vram_total":1,"vram_free":2]]]))==nil)
+        print("PASS resource display metrics and partial gateway")
+        let sampleStart=Date()
+        var meter=SamplingProgress(receipt:"current")
+        func tick(_ id:String,_ value:Int)->Data {
+            try! json(["type":"progress","data":["node":"13","prompt_id":id,"value":value,"max":20] as Obj])
+        }
+        precondition(!meter.consume(tick("other",1),now:sampleStart))
+        precondition(meter.consume(tick("current",1),now:sampleStart))
+        precondition(meter.consume(tick("current",2),now:sampleStart.addingTimeInterval(60)))
+        precondition(meter.percent==10 && meter.remaining(sampleStart.addingTimeInterval(65))==1075)
+        precondition(!meter.consume(tick("current",21),now:sampleStart))
+        var single=Project(address:"localhost",shots:["test"],width:1280,mode:"参考图视频")
+        single.receipt="old"
+        precondition(ShotGauge(single,sample:meter)?.percent==5)
+        single.receipt="current"
+        precondition(ShotGauge(single,sample:meter)?.percent==13)
+        precondition(meter.consume(tick("current",20),now:sampleStart.addingTimeInterval(1200)))
+        precondition(ShotGauge(single,sample:meter)?.percent==94)
+        single.status="正在下载视频"
+        precondition(ShotGauge(single,sample:meter)?.percent==97)
+        single.cursor=1
+        precondition(ShotGauge(single,sample:nil)?.percent==99)
+        single.completed=true
+        precondition(ShotGauge(single,sample:nil)?.percent==100)
+        print("PASS single shot progress, receipt isolation and completion")
+        do {
+            var a=Reel(scene:"练武场"),b=Reel(scene:"接镜"),c=Reel(scene:"首帧")
+            var t=Take(url:URL(fileURLWithPath:"/tmp/test.mp4"),signature:"")
+            t.inspection=Inspection(verdict:"fail",reason:"铜铃多了一枚",correction:"仅一枚铜铃")
+            a.takes=[t];a.choice=t.id;a.status="暂缓质检 · 已达重做上限"
+            b.status="等待接镜 · 第 1 集第 1 镜通过后续拍"
+            c.status="暂缓质检 · 首帧未通过 · 缺人"
+            var chapter=Chapter();chapter.shots=[a,b,c,Reel()]
+            let drama=Drama(parts:[chapter])
+            let items=ShotConcern.collect(drama)
+            precondition(items.map(\.id)==[a.id,c.id,b.id] && items[0].reason.contains("铜铃多了一枚") && items[0].action.contains("仅一枚"))
+            precondition(ShotConcern.collect(drama,ids:[b.id]).count==1 && ShotConcern.summary(items).contains("等待前置 1"))
+            print("PASS shot failures retain inspection reason, action, batch scope and dependencies")
+        }
+        do {
+            try testIdleReceipt()
+            try testShotRemedies()
+            try testFlowEditions()
+        }
+        var shotRun=ShotBatch(title:"测试",lengths:[10,15,10])
+        shotRun.finish(true,elapsed:600)
+        shotRun.index=1;shotRun.finish(false,elapsed:50)
+        shotRun.index=2;shotRun.finish(true,elapsed:800)
+        precondition(shotRun.fraction==66 && shotRun.failed==1 && ShotBatch.median(shotRun.samples)==70)
+        print("PASS batch counts, failed shots, sampling events, ETA and receipt isolation")
+        let networkSample=TrafficSample(device:"en1",time:10,rx:1000,tx:10)
+        let next=TrafficSample(device:"en1",time:12,rx:5000,tx:210)
+        precondition(next.rate(since:networkSample)?.down==2000 && next.rate(since:networkSample)?.up==100)
+        precondition(networkSample.rate(since:next)==nil && next.rate(since:nil)==nil)
+        precondition(TrafficSample(device:"en0",time:12,rx:5000,tx:210).rate(since:networkSample)==nil)
+        precondition(TrafficSample(device:"en1",time:13,rx:5,tx:210).rate(since:networkSample)==nil)
+        precondition(TrafficSample(device:"en1",time:50,rx:5000,tx:210).rate(since:networkSample)==nil)
+        var project=Drama()
+        precondition(project.imageQuality == .one && project.portraitQuality == .two)
+        for kind in ["角色","造型","场景","道具"] {
+            let f=project.quality(for:kind).format(kind)
+            precondition(min(f.width,f.height)==(["角色","造型"].contains(kind) ? 2048:1024))
+        }
+        project.portraitQuality = .one
+        for q in AssetQuality.allCases {
+            project.imageQuality=q
+            let restored=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(project))
+            precondition(restored.imageQuality==q && restored.portraitQuality == .one && restored.width==1280)
+            for kind in ["角色","造型","场景","道具"] {
+                let f=q.format(kind)
+                precondition(min(f.width,f.height)==q.shortSide)
+                let graph=f.graph("example",seed:1)
+                for key in ["5","9"] {
+                    let inputs=(graph[key] as! Obj)["inputs"] as! Obj
+                    precondition(inputs["width"] as? Int==f.width && inputs["height"] as? Int==f.height)
+                }
+            }
+        }
+        print("PASS traffic rates, reset, interfaces, asset sizes independent of video and persisted")
+        let storageID=UUID()
+        let owned:Obj=["type":"output","subfolder":"Zhijia/Verified","filename":"clip_"+storageID.compactID+"_00001_.mp4"]
+        precondition(Tunnel.owned(owned,token:storageID) != nil && Tunnel.owned(owned,token:UUID())==nil)
+        var wrong=owned;wrong["subfolder"]="other"
+        precondition(Tunnel.owned(wrong,token:storageID)==nil)
+        print("PASS storage ownership checks")
+        if CommandLine.arguments.count==4 && CommandLine.arguments[1]=="--profile-test" {
+            try await profileTest(CommandLine.arguments[2],CommandLine.arguments[3])
+            return
+        }
         defer {try? FileManager.default.removeItem(at:Project.library)}
+        try await testWorkspace()
         for v in ["http://example.org","https://a:b@host","https://a/path?token=bad","http://localhost.example.org","file:///tmp/foo","https://x#token"] {
             precondition((try? Client.endpoint(v))==nil)
         }
@@ -18,21 +1081,61 @@ import AVFoundation
         let addr=CommandLine.arguments[1],c=try Client(addr,"mock")
         do {_=try await c.get("redirect");fatalError("redirect accepted")}catch{}
         let cat=try await c.catalog(Catalog.h3)
-        precondition(cat.nodes.count==16)
+        if ProcessInfo.processInfo.environment["ZJ_DISPATCH_TEST"]=="1" {
+            try await testDialogueRecovery(c)
+            try await testDispatch(c,cat)
+            return
+        }
+        try EvoLab.tests()
+        precondition(Set(cat.nodes.keys)==Catalog.h3)
         let m=try cat.selected()
-        precondition(m.steps==4 && cat.shared)
+        precondition(m.steps==8 && cat.shared)
+        for raw:Any in [4,"4",["1",0]] {
+            let bad:Obj=["x":["class_type":"KSampler","inputs":["steps":raw]] as Obj]
+            precondition((try? SamplingPolicy.validate(bad))==nil)
+        }
+        precondition(SamplingPolicy.fourStepModel(Catalog.ref4) && !SamplingPolicy.fourStepModel(Catalog.ref8))
+        var legacy=Project(address:"local",shots:["test"],width:1280,mode:"文生图")
+        legacy.png=true;legacy.stillFormat = .cast2
+        legacy.api=try json(["9":["class_type":"Flux2Scheduler","inputs":["steps":4]] as Obj])
+        legacy.receipt="old";let originalAPI=legacy.api
+        try legacy.prepareSampling()
+        precondition(legacy.api==originalAPI)
+        legacy.receipt=nil;try legacy.prepareSampling()
+        let upgraded=try obj(legacy.api!)
+        precondition(PromptDelivery.fields(upgraded,"9")?["steps"] as? Int==8)
+        print("PASS sampling minimum, preserved receipt, legacy still and four-step model rejection")
         let graph=m.graph("a boat",864,image:nil,seed:5)
         try cat.validate(graph)
         precondition(graph["7"]==nil)
         precondition((try? Catalog(nodes:[:]).validate(graph))==nil)
         precondition((try? cat.validate(["nodes":[]]))==nil)
         let s=Studio()
+        precondition(s.width==1280 && s.seconds==60 && s.count==12)
         s.client=c;s.catalog=cat;s.ready=true
+        if ProcessInfo.processInfo.environment["ZJ_VIEW_ONLY"]=="1" {try await testGuideStudio(c,cat);return}
+        if ProcessInfo.processInfo.environment["ZJ_PICTURE_ONLY"]=="1" {
+            s.key="mock";s.testWriter=c;s.selectWriter("deepseek-flash")
+            try await testPictures(s,c)
+            return
+        }
+        if ProcessInfo.processInfo.environment["ZJ_REPAIR_ONLY"]=="1" {
+            s.key="mock";s.testWriter=c;s.selectWriter("deepseek-flash")
+            try await testQualityLoop(s)
+            return
+        }
+        try testShotRouting(s,cat)
+        try testQualityPolicy()
+        try testEditablePrompts()
+        try await testCloudMirror(try Client(addr+"/mirror","mock"))
         let augmented=try await s.customCatalog(["1":["class_type":"FixtureOnly"]],cat,c)
         precondition(augmented.nodes["FixtureOnly"] != nil && cat.nodes["FixtureOnly"]==nil)
         let input=Project(address:addr,shots:["boat in mist","approach shore"],width:1280,mode:"文生视频")
         try await s.execute(input)
         guard let p=Project.read().first,p.completed,p.cursor==2 else {fatalError("completion")}
+        if ProcessInfo.processInfo.environment["ZJ_POST_ONLY"]=="1"{try await testPublishing(c,p.finalURL);return}
+        if ProcessInfo.processInfo.environment["ZJ_LONG_ONLY"]=="1"{try await testLongTakes(c,cat,p);return}
+        if ProcessInfo.processInfo.environment["ZJ_SERIES_ONLY"]=="1"{try await testDirector(c,cat,p);return}
         let video=AVURLAsset(url:p.finalURL)
         let duration=try await video.load(.duration)
         let tracks=try await video.loadTracks(withMediaType:.video)
@@ -60,9 +1163,18 @@ import AVFoundation
         let sound=try await asset.loadTracks(withMediaType:.audio)
         precondition(saved.completed && saved.width==720 && frame==CGSize(width:720,height:1280) && sound.count==1)
         print("PASS portrait",frame,saved.formatLabel)
-        for (value,n) in [("0",0),("1",1),("5",1),("37",8),("120",24),("240",48),("241",0),("bad",0)] {
+        for (value,n) in [("0",0),("1",1),("5",1),("37",8),("120",24),("240",48),("241",49),("599",120),("600",120),("601",0),("bad",0)] {
             s.secondsText=value;precondition(s.count==n)
         }
+        var progress=[Int]()
+        let longShots=try await c.plan("long-film",120,"mock",seconds:600){_,end in progress.append(end)}
+        precondition(progress==[20,40,60,80,100,120] && longShots.count==120 && longShots.last=="shot 120")
+        let partial=try await c.plan("short-tail",21,"mock",seconds:101)
+        precondition(partial.count==21 && partial.last=="shot 21")
+        s.secondsText="600";s.shots=longShots;s.mode="文生视频"
+        try await s.prepare()
+        precondition(s.pending?.totalSeconds==600 && s.pending?.shots.count==120)
+        print("PASS 720p landscape default, 60 s / 12 shots, 600 s / 120 shots, 601 rejected, batched planning")
         let trimmed=p.folder.appendingPathComponent("trimmed.mp4")
         try await Film.assemble([p.clip(0),p.clip(1)],width:864,seconds:7,destination:trimmed)
         let span=try await AVURLAsset(url:trimmed).load(.duration).seconds
@@ -74,10 +1186,361 @@ import AVFoundation
         let photo=s.pending!
         precondition(photo.png==true)
         try await s.execute(photo)
+        let apiSaved=Project.read().first{$0.id==photo.id}!
+        precondition(apiSaved.workflowCalls?.first?.name=="API · test.json")
+        precondition(p.workflowCalls?.count==2 && p.workflowCalls?.first?.models==[m.base])
+        precondition(p.workflowCalls?.first?.adapters==[m.turbo].compactMap{$0})
+        precondition(restored.workflowCalls==nil && restored.currentCall==nil)
         let bytes=try Data(contentsOf:photo.finalURL)
         precondition(bytes.starts(with:[137,80,78,71]))
         print("PASS duration input, trimmed",span,"seconds, PNG workflow",bytes.count)
+        let writers=try await c.writerModels()
+        precondition(writers.map(\.kind)==[.vision,.text,.unknown])
+        let selector=Studio()
+        selector.writerList=writers
+        selector.model="old-model"
+        precondition(selector.unavailableWriter)
+        do {try selector.checkWriter();fatalError("accepted absent model")}catch{}
+        selector.selectWriter("deepseek-v4-pro")
+        try selector.checkWriter()
+        precondition(selector.selectedWriter?.kind == .text)
+        selector.key="mock-new-key"
+        precondition(selector.writerList==nil && selector.writerUpdated==nil)
+        let firstWriter=try selector.unifiedWriter()
+        selector.selectWriter("deepseek-flash")
+        let nextWriter=try selector.unifiedWriter()
+        precondition(firstWriter.model=="deepseek-v4-pro" && nextWriter.model=="deepseek-flash")
+        print("PASS unified writer selection and stable request snapshot")
+        let changes=try WriterModel.parse(json(["data":[["id":"deepseek-flash","input_modalities":["text"]] as Obj]]))
+        precondition(changes.first?.kind == .text)
+        let empty=try? WriterModel.parse(json(["data":[]]))
+        precondition(empty==nil)
+        print("PASS model discovery, modality precedence, unavailable selection, key reset, empty list")
+        let painting=try await c.rewrite("castle",model:"mock",picture:true,context:"1:1")
+        let movie=try await c.rewrite("train",model:"mock",picture:false,context:"60s")
+        precondition(painting=="soft light on a castle" && movie=="camera follows the train")
+        let rejected=try? await c.rewrite("unchanged",model:"mock",picture:true,context:"1:1")
+        precondition(rejected==nil)
+        let stillStudio=Studio()
+        stillStudio.client=c;stillStudio.catalog=cat;stillStudio.ready=true;stillStudio.mode="文生图"
+        stillStudio.stillFormat = .square
+        let draft=stillStudio.draft
+        stillStudio.stillPrompt="castle"
+        let approved=WritingPreview(target:.drawing,model:"mock",original:"castle",result:painting)
+        stillStudio.accept(approved)
+        precondition(stillStudio.draft==draft && stillStudio.stillPrompt==painting)
+        try await stillStudio.prepare()
+        guard let project=stillStudio.pending,project.png==true,project.picture==nil,
+              project.shots==[painting+"\n"+ScreenLanguage.rule],project.stillFormat == .square else{fatalError("text to image")}
+        try await stillStudio.execute(project)
+        let finished=Project.read().first{$0.id==project.id}!
+        precondition(finished.completed && finished.stillFormat == .square && finished.finalURL.pathExtension=="png")
+        if let data=try? Data(contentsOf:URL(fileURLWithPath:"dist/rainrun/models.json")) {
+            let liveCatalog=Catalog(nodes:try obj(data))
+            for format in StillFormat.allCases {try liveCatalog.validate(format.graph("check",seed:8))}
+            print("PASS cached cloud node schemas for all image sizes")
+        }
+        print("PASS drawing and film writer, unchanged rejection, separate drafts, FLUX PNG download and restore")
+        let imitation=Studio()
+        imitation.client=c;imitation.catalog=cat;imitation.ready=true;imitation.testWriter=c
+        imitation.mode="视频模仿";imitation.key="mock";imitation.secondsText="7"
+        imitation.referenceMovie=p.finalURL
+        imitation.selectWriter("deepseek-v4-pro")
+        do {try await imitation.analyzeMovie(auto:false);fatalError("accepted text-only writer")}catch{}
+        imitation.selectWriter("deepseek-flash")
+        let mute=try await ReferenceMedia.extract(p.clip(0),audio:false)
+        precondition(!mute.frames.isEmpty && mute.audio.isEmpty)
+        let chunks=ReferenceMedia.chunks(Data(repeating:1,count:90*32000+2))
+        precondition(chunks.map(\.count)==[90*32000+44,46])
+        try await imitation.analyzeMovie(auto:true)
+        let mimicMovie=Project.read().first{$0.imitation}!
+        let steps=mimicMovie.workflowCalls!
+        precondition(steps.map(\.shot)==[1,1,2,2])
+        precondition(steps[0].models==["flux-2-klein-9b-fp8.safetensors"] && steps[1].models==[m.base])
+        precondition(steps[0].name.contains("分镜绘图") && steps[1].name.contains("首帧视频"))
+        var sample=mimicMovie
+        sample.completed=false;sample.cursor=0;sample.receipt="test";sample.workflowCalls=[steps[0]]
+        precondition(sample.currentCall==steps[0])
+        sample.boardReady=true;sample.receipt=nil
+        precondition(sample.currentCall==nil && sample.workflowLine.contains("H3"))
+        sample.workflowCalls?.append(steps[1]);sample.receipt="new"
+        precondition(sample.currentCall==steps[1])
+        print("PASS workflow name, API filename, H3 / LoRA, FLUX handoff and saved calls")
+        let seconds=try await AVURLAsset(url:mimicMovie.finalURL).load(.duration).seconds
+        precondition(mimicMovie.completed && abs(seconds-7)<0.05 && mimicMovie.adaptation=="小船靠岸")
+        for i in 0...1 {precondition(FileManager.default.fileExists(atPath:mimicMovie.board(i).path))}
+        var waiting=Project(address:addr,shots:["shot 1"],width:1280,mode:"视频模仿")
+        waiting.receipt=UUID().uuidString
+        try waiting.save()
+        try await imitation.execute(Project.read().first{$0.id==waiting.id}!)
+        let counts=try await c.get("imitation-counts")
+        for (key,value) in ["boards":2,"uploads":1,"videoFrames":3,"vision":1,"asr":1] {
+            precondition(counts[key] as? Int==value,"imitation "+key)
+        }
+        precondition(mimicMovie.shots.first=="harbor 1\npan right")
+        try await checkGallery(p,finished,mimicMovie,m)
+        try await checkPreviewWindows(video:p.finalURL,photo:finished.finalURL,project:p)
+        try await checkEdits(c,p,finished)
         try await cloudTests(c,host)
+        if ProcessInfo.processInfo.environment["ZJ_RECOVERY_TEST"] != "1" {try await testPublishing(c,p.finalURL)}
+        try await testShotChanges(c,cat,p,mimicMovie)
+        try await testDirector(c,cat,p)
+        try await testGuideStudio(c,cat)
+        try await testDispatch(c,cat)
+        print("PASS local movie extraction, ASR, vision, FLUX → H3, 7s assembly, image receipt resume")
         print("PASS: endpoint checks, missing nodes, graph validation, missing receipt, no resubmit on restore, two shots, \(duration.seconds)s, \(size), audio=\(audio.count)")
     }
+}
+
+@MainActor private func testCastRepair()throws {
+    var a=ArtItem(name:"六名女武师",detail:"女性武师六人，各有不同面孔")
+    var story=Drama()
+    let tmp=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:tmp,withIntermediateDirectories:true)
+    defer{try? FileManager.default.removeItem(at:tmp)}
+    func result(_ hash:String)->PictureReview {
+        PictureReview(id:a.id,file:tmp,digest:hash,context:a.reviewLine,anchors:[],model:"mock",
+                      result:PictureResult(verdict:"fail",reason:"人数不符",issues:["layout"],identityScore:nil))
+    }
+    story.checks=[result("1"),result("1")]
+    precondition(story.splitCount(a)==nil)
+    story.checks=[result("1"),result("2")]
+    precondition(story.splitCount(a)==6 && a.subgroup(0,total:6).name=="三名女武师" && a.subgroup(1,total:6).detail.contains("三人"))
+    a.locked=true;precondition(story.splitCount(a)==nil);a.locked=false
+    a.pendingImage=UUID();precondition(story.splitCount(a)==nil);a.pendingImage=nil
+    a.drawingPrompt="manual";precondition(story.splitCount(a)==nil);a.drawingPrompt=nil
+    a.groupJobs=[UUID()]
+    let again=try JSONDecoder().decode(ArtItem.self,from:JSONEncoder().encode(a))
+    precondition(again==a && ArtItem(name:"一群旅客").castCount==nil)
+    let files=[tmp.appendingPathComponent("l.png"),tmp.appendingPathComponent("r.png")]
+    for (i,url) in files.enumerated(){
+        let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:8,pixelsHigh:12,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:0)!
+        for x in 0..<8 {for y in 0..<12 {let b=bitmap.bitmapData!.advanced(by:y*bitmap.bytesPerRow+4*x); b[0]=i==0 ? 255:0;b[1]=0;b[2]=i==0 ? 0:255;b[3]=255}}
+        try bitmap.representation(using:.png,properties:[:])!.write(to:url)
+    }
+    let out=tmp.appendingPathComponent("joined.png")
+    try CastSheet.join(files,to:out)
+    let img=NSBitmapImageRep(data:try Data(contentsOf:out))!
+    precondition(img.pixelsWide==16 && img.pixelsHigh==12 && img.colorAt(x:1,y:1)!.redComponent>0.9 && img.colorAt(x:12,y:1)!.blueComponent>0.9)
+    print("PASS counted group, safeguards, split receipts and lossless side-by-side layout")
+}
+
+private func testIdleReceipt()throws {
+    var p=Project(address:"localhost",shots:["test"],width:1280,mode:"参考图视频")
+    p.cloudID="mine";p.receipt=UUID().uuidString
+    let data=try JSONEncoder().encode(p)
+    let current=try IdleReceipt.pending(data,bound:"mine")
+    precondition(current?.receipt==p.receipt)
+    var record=try JSONSerialization.jsonObject(with:data) as! [String:Any]
+    record["shots"]=false
+    func read(_ bound:String)throws->Project? {
+        try IdleReceipt.pending(JSONSerialization.data(withJSONObject:record),bound:bound)
+    }
+    let other=try read("other")
+    precondition(other==nil)
+    do {_=try read("mine");preconditionFailure()}catch is DecodingError {}
+    record["confirmedFailure"]=p.receipt
+    let failed=try read("mine")
+    precondition(failed==nil)
+    record["confirmedFailure"]=nil;record["completed"]=true
+    let done=try read("mine")
+    precondition(done==nil)
+    record["completed"]=false;record["receipt"]=nil
+    let empty=try read("mine")
+    precondition(empty==nil)
+    record["completed"]=nil
+    do {_=try read("mine");preconditionFailure()}catch is DecodingError {}
+    let path=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer{try? FileManager.default.removeItem(at:path)}
+    func replace()throws {
+        try Data([1]).write(to:path,options:.atomic)
+        try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:path.path)
+    }
+    try replace()
+    let initial=GuardBinary(path)
+    precondition(initial != nil && initial==GuardBinary(path))
+    try replace()
+    precondition(GuardBinary(path) != nil && initial != GuardBinary(path))
+    print("PASS idle receipt isolation and monitor upgrade detection")
+}
+
+private func testShotRemedies()throws {
+    var report=Inspection(verdict:"fail",reason:"鸡腿多出一只",correction:"青瓷碗旁一只鸡腿",issues:["prop"])
+    let answer:Obj=["tactic":"patch","region":[540,460,640,570],"still":"碗右侧仅一只鸡腿","motion":"沈绫随后入画"]
+    report.remedy=ShotRemedy.read(answer,report:report,board:true)
+    precondition(report.remedy?.region != nil && ShotRemedy.read(answer,report:report,board:false)==nil)
+    precondition(!ShotPatch.valid([0,0,999,999]) && !ShotPatch.valid([-2,2,80,80]))
+    let first=QualityRepair(report,attempt:1,steps:nil,board:true)!
+    let still=first.guidance(Reel(),cast:[],props:["鸡腿"],still:true)
+    precondition(still.contains("碗右侧仅一只鸡腿") && !still.contains("随后入画"))
+    precondition(first.stopReason(after:first) != nil)
+    report.remedy=ShotRemedy(tactic:"ownership",still:"碗边一只鸡腿，桌面空净",motion:"")
+    let next=QualityRepair(report,attempt:2,steps:nil,board:true)!
+    precondition(next.stopReason(after:first)==nil)
+    var p=Project(address:"local",shots:["桌边"],width:1280,mode:"参考图视频")
+    var dispatch=ShotDispatch(mode:"参考图视频",reason:"测试",draw:.opening,anchorPrior:false,target:nil)
+    dispatch.text="桌边";dispatch.inputs=["角色"]
+    dispatch.patch=ShotPatch(source:UUID(),hash:"fixture",box:[540,460,640,570])
+    p.dispatchInfo=dispatch
+    var graph=p.boardGraph(["cast.png","old.png"])
+    precondition(PromptDelivery.read(graph,video:false)?.pictures==["cast.png","old.png"])
+    precondition(PromptDelivery.fields(graph,"9")?["steps"] as? Int==8)
+    for stage in [ShotDispatch.Draw.middle,.ending] {
+        var v=ShotDispatch(mode:"参考图视频",reason:"局部",draw:stage,anchorPrior:false,target:nil)
+        v.guideIndex=60
+        v.layout=StillLayout(frame:60,composition:"远景",people:[],objects:[],priority:[])
+        v.stillEdition=2
+        precondition(!v.canPatch)
+        v.stillEdition=3
+        precondition(v.canPatch)
+        if stage == .middle {v.guideIndex=61;precondition(!v.canPatch)}
+    }
+    graph["136"]=nil
+    precondition(PromptDelivery.read(graph,video:false)?.pictures != ["cast.png","old.png"])
+    var r=Reel()
+    var take=Take(url:URL(fileURLWithPath:"/tmp/mock"),signature:"test")
+    take.inspection=Inspection(verdict:"pass",reason:"正确",correction:"")
+    take.qcRepair=next;r.takes=[take];r.choice=take.id
+    var other=Reel();other.status="等待接镜"
+    var chapter=Chapter();chapter.shots=[r,other]
+    let stats=RepairNumbers(Drama(parts:[chapter]),jobs:[])
+    precondition(stats.closed==1 && stats.success==1 && stats.first==0 && stats.waiting==1)
+    print("PASS scoped visual remedy, retry strategy, isolated mask, 8 steps, receipt ordering and repair attribution")
+}
+
+private func testFlowEditions()throws {
+    let suite="test.zj."+UUID().uuidString,prefs=UserDefaults(suiteName:suite)!,id=UUID()
+    defer {prefs.removePersistentDomain(forName:suite)}
+    precondition(FlowVersions.current(id,prefs)==8 && StillEdition.current(id,prefs)==3)
+    prefs.set(0,forKey:StillEdition.key(id))
+    precondition(StillEdition.current(id,prefs)==0)
+    prefs.removeObject(forKey:StillEdition.key(id))
+    FlowVersions.select(3,nil,prefs)
+    precondition(FlowVersions.current(id,prefs)==3)
+    for legacy in [6,7] {
+        prefs.set(legacy,forKey:FlowVersions.key(id))
+        precondition(FlowVersions.current(id,prefs)==8 && !FlowVersions.available.contains(legacy))
+    }
+    for n in [2,1,0,3,4,5,8] {
+        FlowVersions.select(n,id,prefs)
+        precondition(FlowVersions.current(id,prefs)==n)
+    }
+    FlowVersions.select(nil,id,prefs)
+    precondition(FlowVersions.current(id,prefs)==3)
+    let a=ArtItem(name:"沈绫"),b=ArtItem(name:"叶婆婆"),c=ArtItem(kind:"造型",name:"沈绫·黑甲"),gun=ArtItem(kind:"道具",name:"软头长枪")
+    let refs=[a,b,c,gun]
+    precondition(FrameSelection.rank(refs,instant:"沈绫手持软头长枪")[1]==gun)
+    precondition(FrameSelection.rank(refs,instant:"两人对视")==refs)
+    precondition(FlowVersions.label(8)=="W1.5.1")
+    prefs.set(3,forKey:StillEdition.key(id))
+    precondition(StillEdition.current(id,prefs)==3 && FlowVersions.current(id,prefs)==3)
+    prefs.set(42,forKey:StillEdition.key(id))
+    precondition(StillEdition.current(id,prefs)==0)
+    var book=Drama()
+    var actor=ArtItem(name:"甲"),testGun=ArtItem(kind:"道具",name:"木枪"),future=ArtItem(name:"乙")
+    actor.image=URL(fileURLWithPath:"/a.png");testGun.image=URL(fileURLWithPath:"/b.png");future.image=URL(fileURLWithPath:"/c.png")
+    book.art=[actor,testGun,future]
+    var shot=Reel();shot.prompt="@[甲]持@[木枪]\n[0%] @[甲]站定 [50%] @[乙]进入"
+    shot.refs=book.art.map(\.id)
+    book.parts=[Chapter()];book.parts[0].shots=[shot]
+    let opening=ShotDispatch(mode:"参考图视频",reason:"test",draw:.opening,anchorPrior:false,target:nil)
+    let request=try StillRequest(book,0,0,opening,refs:book.art,version:3)
+    precondition(!request.assets.contains(where:{$0.id==future.id}))
+    let person=StillLayout.Person(name:"甲",zone:"左",pose:"站立",hands:"右手握枪",outfit:"黑衣")
+    let item=StillLayout.ObjectState(name:"木枪",count:1,location:"甲右手")
+    func build(_ n:Int,_ people:[StillLayout.Person],_ order:[String])throws->ShotDispatch {
+        let state=StillLayout(frame:n,composition:"中景",people:people,objects:[item],priority:order)
+        return try request.bind(state,to:opening,anchor:nil,style:"手绘",exclusions:"")
+    }
+    let empty=StillLayout.Person(name:"甲",zone:"左",pose:"站立",hands:"右手空手",outfit:"黑衣")
+    let clash=StillLayout(frame:0,composition:"中景",people:[empty],objects:[.init(name:"木枪",count:1,location:"甲右手握持")],priority:[])
+    precondition((try? request.bind(clash,to:opening,anchor:nil,style:"手绘",exclusions:""))==nil)
+    let ready=try build(0,[person],["木枪","甲"])
+    let locked=ShotPatch(source:UUID(),hash:"test",box:[300,300,400,400],originalLayout:ready.layout)
+    precondition(locked.aligns(with:ready.layout) && !locked.aligns(with:nil) && !locked.aligns(with:StillLayout(frame:1,composition:"中景",people:[person],objects:[item],priority:[])))
+    precondition(ready.inputs==["/b.png","/a.png"] && ready.text?.contains("画面左")==true)
+    precondition((try? build(1,[person],[]))==nil && (try? build(0,[person,person],[]))==nil)
+    precondition((try? build(0,[],[]))==nil && (try? build(0,[person],["乙"]))==nil)
+    var fix=QualityRepair(Inspection(verdict:"fail",reason:"道具",correction:"",issues:["prop"]),attempt:1,steps:nil,board:true)!
+    fix.rejectedStage = .middle;fix.rejectedIndex=30;fix.rejectedTimeline=Evo.hash(shot.captureOnly.framePrompt+String(shot.end))
+    shot.qcRepair=fix
+    precondition(book.station(shot)?.span.contains(30)==true)
+    shot.prompt+="变化"
+    precondition(book.station(shot)==nil)
+    print("PASS F2.2 input scope, frame lock, rollback, reference order, rejection and stale timeline")
+    precondition(FlowVersions.label(7)=="W1.6.1" && FlowVersions.names.count==FlowVersions.notes.count)
+    var invalid=Project(address:"local",shots:["test"],width:1280,seconds:5,mode:"参考图视频")
+    invalid.dispatchInfo=ShotDispatch(mode:"参考图视频",reason:"test",draw:.middle,anchorPrior:false,target:nil)
+    invalid.middleGuide=EndGuide(file:invalid.board(0),index:24)
+    precondition((try? invalid.validateMiddleBinding())==nil)
+    invalid.dispatchInfo?.guideIndex=24
+    invalid.dispatchInfo?.text="Cinematic opening frame."
+    precondition((try? invalid.validateMiddleBinding())==nil)
+    var p=Project(address:"local",shots:["<Picture 1> wears <Picture 3> with <Picture 4>"],width:1280,seconds:5,mode:"参考图视频")
+    p.picture="a";p.extraPictures=["b","c","d"];p.videoSeed=56;p.flowEdition=3
+    p.h3Writing=H3Writing(roles:refs.map(\.kind),names:refs.map(\.name))
+    p.shotRoute=ShotRoute(steps:8,reason:"test",family:"Ref2VA")
+    let rows=try RefLabReplay.pair(p)
+    precondition(rows[0].0.contains("<Subject 3>") && !rows[1].0.contains("<Subject 3>") && rows[1].0.contains("<Picture 3>") && rows[1].0.contains("<Subject 4>"))
+    precondition(p.remoteImage==nil && p.h3Writing?.costumeOwner==nil)
+    p.recordWorkflow(rows[1].1)
+    let copy=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p))
+    precondition(copy.workflowCalls?.last?.flowEdition==3 && copy.workflowCalls?.last?.submittedGraph != nil)
+    var spec=H3Writing(roles:["prior","角色","角色","造型","道具"],names:[""]+refs.map(\.name))
+    spec.bindCostumes(CaptureCheck(guide:"",prompt:"",refs:refs,fixes:[],risks:[],blockers:[]))
+    precondition(spec.costumeOwner==[4:2])
+    let timed=Reel(prompt:"[0%] 甲走近 [40%] 甲递给乙一把伞 [60%] 乙收伞",end:120)
+    precondition(timed.transferCue?.span==48..<72 && timed.crossingCue==nil)
+    precondition(Reel(prompt:"[0%] enter [60%] about to clash",end:120).transferCue==nil)
+    let before=p.promptForVideo(0)
+    p.flowEdition=4
+    p.shots=["[0.00s–2.00s] <Picture 1> enters [2.00s–5.00s] hands over <Picture 4>\n对白：秘密"]
+    let scripted=p.promptForVideo(0)
+    precondition(scripted.contains("Visible action in sequence:") && scripted.contains("hands over <Subject 4>") && !scripted.contains("秘密") && !before.contains("Visible action"))
+    p.flowEdition=5;p.h3Writing?.exitPose="pose steady"
+    p.middleGuide=EndGuide(file:URL(fileURLWithPath:"/tmp/test"),index:60)
+    precondition(p.promptForVideo(0).contains("pose at 2.50s") && p.promptForVideo(0).contains("Final state only: pose steady"))
+    print("PASS W1.4 timed positive prompts and W1.5 transfer contact with exit pose")
+    print("PASS workflow pin rollback, instant priority, outfit binding, guide offset, graph archive and isolated Ref2VA")
+}
+
+import CoreImage
+private func testScreenReplay()async throws {
+    let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+    defer{try? FileManager.default.removeItem(at:folder)}
+    func fixture(_ name:String,_ plate:Bool)async throws->URL {
+        let url=folder.appendingPathComponent(name+".mp4")
+        let writer=try AVAssetWriter(outputURL:url,fileType:.mp4)
+        let input=AVAssetWriterInput(mediaType:.video,outputSettings:[AVVideoCodecKey:AVVideoCodecType.h264,AVVideoWidthKey:512,AVVideoHeightKey:288])
+        let adaptor=AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:input,sourcePixelBufferAttributes:[kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA,kCVPixelBufferWidthKey as String:512,kCVPixelBufferHeightKey as String:288])
+        writer.add(input);precondition(writer.startWriting());writer.startSession(atSourceTime:.zero)
+        let ctx=CIContext()
+        for n in 0..<24 {
+            while !input.isReadyForMoreMediaData {try await Task.sleep(for:.milliseconds(3))}
+            var raw:CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil,adaptor.pixelBufferPool!,&raw)
+            let color=CIImage(color:n<12 ? .red:.blue)
+            let img=CIImage(color:CIColor(red:1,green:0,blue:1)).cropped(to:CGRect(x:40,y:120,width:200,height:110)).composited(over:CIImage(color:.black))
+            ctx.render(plate ? img:color,to:raw!)
+            precondition(adaptor.append(raw!,withPresentationTime:CMTime(value:Int64(n),timescale:24)))
+        }
+        input.markAsFinished();await writer.finishWriting();precondition(writer.status == .completed)
+        return url
+    }
+    let src=try await fixture("source",false),plate=try await fixture("plate",true)
+    let plan=ScreenReplay(source:src,take:UUID(),start:0,end:24,freeze:12,objects:["木匾"])
+    let result=try await plan.composite(plate)
+    let gen=AVAssetImageGenerator(asset:AVURLAsset(url:result))
+    gen.requestedTimeToleranceBefore = .zero;gen.requestedTimeToleranceAfter = .zero
+    for n in [0,11,20] {
+        let img=CIImage(cgImage:try await gen.image(at:CMTime(value:Int64(n),timescale:24)).image)
+        var pixel=[UInt8](repeating:0,count:4)
+        CIContext().render(img,toBitmap:&pixel,rowBytes:4,bounds:CGRect(x:100,y:190,width:1,height:1),format:.RGBA8,colorSpace:CGColorSpaceCreateDeviceRGB())
+        precondition(pixel[n==0 ? 2:0]>200 && pixel[n==0 ? 0:2]<40)
+    }
+    let plain=CIImage(color:.black).cropped(to:CGRect(x:0,y:0,width:512,height:288))
+    precondition((try? ScreenReplay.corners(plain,CIContext()))==nil)
+    precondition(!ScreenReplay.requested("看电视，查看手机聊天记录"))
+    print("PASS reverse playback, freeze, empty screen rejection")
 }

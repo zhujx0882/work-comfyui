@@ -1,0 +1,410 @@
+import SwiftUI
+import AVKit
+
+struct EditPiece:Codable,Equatable,Identifiable {
+    var id=UUID()
+    var source:UUID
+    var take:UUID?
+    var low:Int
+    var high:Int
+    var locked=false,mute=false,style="继承",music="跟随剧情",effect="无",hit=0,transition="继承",note=""
+    var keepInk:Bool?,useEmbedded:Bool?
+    var length:Int {high-low}
+    static let moods=["跟随剧情","舒缓","紧张","悲伤","燃点","留白"]
+    static let sounds=["无","破风","金属碰撞","脚步","雨声"]
+    static let looks=["经典","日系动画","高对比","上方避让"]
+    static func mood(_ r:Reel)->String {
+        let t=(r.beat?.purpose ?? "")+r.exitText+r.prompt
+        for (pattern,m) in [("寂静|静默|无声","留白"),("反击|爆发|决胜","燃点"),("泪|离别|失落|回忆","悲伤"),("急|紧张|恐|奔跑|追逐|chase|run ","紧张")] {
+            if t.range(of:pattern,options:.regularExpression) != nil{return m}
+        }
+        return "舒缓"
+    }
+}
+extension Chapter {
+    var pieces:[EditPiece] {montage ?? shots.filter(\.included).map{EditPiece(id:$0.id,source:$0.id,take:$0.choice,low:$0.start,high:$0.end)}}
+    func conformed()throws->Chapter {
+        guard let cuts=montage else{return self}
+        if let editSources,editSources != shots.filter(\.included).map(\.id) {throw Issue(name+" 原始镜头发生变化，请重置时间线。")}
+        var out=self
+        guard !cuts.isEmpty,Set(cuts.map(\.source)).isSubset(of:Set(shots.filter(\.included).map(\.id))) else{throw Issue(name+" 剪辑素材已失效，请重置时间线。")}
+        out.shots=try cuts.map{ c in
+            guard var r=shots.first(where:{$0.id==c.source}),c.take==r.choice,c.length>0,c.low>=r.start,c.high<=r.end else{throw Issue(name+" 选片或入出点已变化，请复核时间线。")}
+            guard c.hit>=0,c.hit<c.length else{throw Issue("请调整音效落点")}
+            if (r.start != c.low || r.end != c.high) && !r.canSlice {throw Issue(name+" 含对白、关键帧或音效的镜头需要完整保留。")}
+            r.start=c.low;r.end=c.high;r.editPiece=c
+            if c.transition != "继承"{r.cutEffect=c.transition}
+            if c.mute {r.sourceLevel=0}
+            return r
+        }
+        out.montage=nil
+        return out
+    }
+}
+extension Reel {
+    var canSlice:Bool {caption.clean.isEmpty && voice==nil && (lines ?? []).isEmpty && effect==nil && moves.isEmpty && !tail && lastFrame==nil && firstFrame==nil && media?.guidedEnd != true}
+}
+extension Drama {
+    func conformed(_ scope:Range<Int>)throws->Drama {
+        var out=self
+        for e in scope {out.parts[e]=try parts[e].conformed()}
+        return out
+    }
+}
+
+enum PostAudio {
+    static func duck(_ windows:[Range<Int>],_ bg:AVMutableAudioMixInputParameters,_ level:Float,_ bounds:Range<Int>) {
+        var merged=[Range<Int>]()
+        for span in windows.sorted(by:{$0.lowerBound<$1.lowerBound}) {
+            let w=span.clamped(to:bounds)
+            if w.isEmpty {continue}
+            if let last=merged.last,last.upperBound+15>=w.lowerBound {
+                merged[merged.count-1]=last.lowerBound..<max(last.upperBound,w.upperBound)
+            }else{merged.append(w)}
+        }
+        for w in merged {
+            let a=max(bounds.lowerBound,w.lowerBound-4),b=min(bounds.upperBound,w.upperBound+10)
+            let quiet=level*0.32
+            if a<w.lowerBound {bg.setVolumeRamp(fromStartVolume:level,toEndVolume:quiet,timeRange:CMTimeRange(start:SeriesMix.time(a),end:SeriesMix.time(w.lowerBound)))}
+            else{bg.setVolume(quiet,at:SeriesMix.time(a))}
+            if b>w.upperBound {bg.setVolumeRamp(fromStartVolume:quiet,toEndVolume:level,timeRange:CMTimeRange(start:SeriesMix.time(w.upperBound),end:SeriesMix.time(b)))}
+        }
+    }
+    static func sound(_ c:EditPiece,_ folder:URL)throws->URL {
+        let n=min(c.length-c.hit,c.effect=="雨声" ? c.length:15)*1000
+        guard n>0,c.hit>=0 else{throw Issue("音效位置超出镜头")}
+        var samples=[Int16](),seed:UInt32=42,low=0.0
+        for j in 0..<n {
+            seed=seed &* 1664525 &+ 1013904223
+            let t=Double(j)/24000,x=Double(seed)/2147483648-1
+            low=0.85*low+0.15*x
+            let wave:Double
+            switch c.effect {
+            case "金属碰撞":wave=(sin(8321*t)+sin(13830*t)*0.5+x*exp(-70*t))*exp(-7*t)
+            case "脚步":wave=(sin(540*t)+2*low)*exp(-22*t)
+            case "雨声":wave=x*0.16+low*0.2
+            default:wave=low*2*sin(Double.pi*Double(j)/Double(n))
+            }
+            samples.append(Int16(clamping:Int(wave*7800*min(1,Double(n-j)/200))))
+        }
+        let url=folder.appendingPathComponent(UUID().uuidString+".wav")
+        var wav=ReferenceMedia.wav(samples.withUnsafeBytes{Data($0)})
+        for (offset,hz) in [(24,UInt32(24000)),(28,UInt32(48000))] {wav.replaceSubrange(offset..<offset+4,with:withUnsafeBytes(of:hz.littleEndian){Data($0)})}
+        try wav.write(to:url)
+        return url
+    }
+    static func captions(_ text:String,_ start:Double,_ end:Double,_ file:URL,lead:Double=0)->[Subtitle] {
+        let fallback=Subtitle.split(text,from:start,to:end)
+        guard end-start>1.25,let mark=text.firstIndex(where:{"，。！？；,".contains($0)}),
+              let input=try? AVAudioFile(forReading:file),input.length>0,input.length<6000000,
+              let buf=AVAudioPCMBuffer(pcmFormat:input.processingFormat,frameCapacity:AVAudioFrameCount(input.length)),
+              (try? input.read(into:buf)) != nil,let d=buf.floatChannelData?[0] else{return fallback}
+        let a=String(text[...mark]),b=String(text[text.index(after:mark)...]).clean
+        guard a.count>=3,b.count>=2 else{return fallback}
+        let hz=input.processingFormat.sampleRate,n=Int(buf.frameLength),step=max(1,Int(hz*0.02))
+        let target=Double(n)*Double(a.count)/Double(text.count)
+        var best=0.0001,at=0
+        for i in stride(from:Int(hz*0.5),to:n-Int(hz*0.5),by:step) where abs(Double(i)-target)<hz*0.35 {
+            var power=0.0
+            for k in i..<(i+step*3) {power+=Double(d[k]*d[k])}
+            let value=power/Double(step*3)+abs(Double(i)-target)/hz*0.00005
+            if value<best {at=i;best=value}
+        }
+        let split=start+Double(at)/hz-lead
+        guard at>0,split-start>0.3,end-split>0.5 else{return fallback}
+        return Subtitle.split(a,from:start,to:split)+Subtitle.split(b,from:split,to:end)
+    }
+}
+
+enum PostCheck {
+    static func write(_ url:URL,_ frames:Int,_ rows:[[String:String]],_ cues:[Subtitle],_ folder:URL)async throws {
+        let asset=AVURLAsset(url:url)
+        var lines=["成片质检 · 24 fps · "+String(frames)+" 帧"],issues=[String]()
+        var end=0.0
+        for c in cues {
+            if c.start<end-0.001 || c.end<=c.start || c.end>Double(frames)/24+0.05 {throw Issue("字幕时间异常 · "+c.text)}
+            end=c.end
+        }
+        var seen=Set<String>()
+        for (i,row) in rows.enumerated(){
+            let key=["take","in","out"].map{row[$0] ?? ""}.joined(separator:"/")
+            if !seen.insert(key).inserted {issues.append("第 "+String(i+1)+" 段重复使用同一范围，请确认回放意图")}
+        }
+        if let a=try await asset.loadTracks(withMediaType:.audio).first {
+            let reader=try AVAssetReader(asset:asset)
+            let output=AVAssetReaderTrackOutput(track:a,outputSettings:[AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMBitDepthKey:16,AVLinearPCMIsFloatKey:false,AVLinearPCMIsNonInterleaved:false])
+            reader.add(output)
+            guard reader.startReading() else{throw Issue("音频解码失败")}
+            var sum=0.0,peak=0.0,n=0
+            while let sample=output.copyNextSampleBuffer(){
+                try Task.checkCancellation()
+                guard let block=CMSampleBufferGetDataBuffer(sample) else{continue}
+                let bytes=CMBlockBufferGetDataLength(block)
+                var buffer=[Int16](repeating:0,count:bytes/2)
+                guard bytes>0,bytes%2==0,CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:bytes,destination:&buffer)==0 else{throw Issue("混音数据异常")}
+                for x in buffer {let v=Double(x)/32768;sum+=v*v;peak=max(peak,abs(v));n+=1}
+            }
+            guard reader.status == .completed,n>0 else{throw Issue("成片音轨不完整")}
+            lines.append(String(format:"混音 RMS %.1f dBFS · 采样峰值 %.1f dBFS",10*log10(max(1e-12,sum/Double(n))),20*log10(max(1e-6,peak))))
+            if peak>=0.999 {issues.append("峰值接近满幅，请检查削波")}
+            if peak<0.001 {issues.append("音轨近乎静音")}
+        }else{issues.append("无音轨，请确认是否为静默片")}
+        let gen=AVAssetImageGenerator(asset:asset)
+        gen.maximumSize=CGSize(width:160,height:160)
+        gen.requestedTimeToleranceBefore = .zero;gen.requestedTimeToleranceAfter = .zero
+        for row in rows.prefix(120) {
+            try Task.checkCancellation()
+            guard let offset=Int(row["frame"] ?? "") else{continue}
+            let point=min(frames-1,offset+2)
+            if let image=try? await gen.image(at:SeriesMix.time(point)).image {
+                let pixels=Cinema.luma(image)
+                if (pixels.max() ?? 0)<12 {issues.append("第 "+String(point)+" 帧近黑，检查淡入或黑场")}
+            }else{issues.append("第 "+String(point)+" 帧未能抽检")}
+        }
+        lines.append("字幕 "+String(cues.count)+" 条 · 接点抽检 "+String(min(120,rows.count))+" 处")
+        lines += issues.isEmpty ? ["已通过上述检查"]:["待复核 "+String(issues.count)+" 项"]+issues
+        try lines.joined(separator:"\n").write(to:folder.appendingPathComponent("成片质检.txt"),atomically:true,encoding:.utf8)
+    }
+}
+
+struct EditingRoom:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    let e:Int
+    @State private var selected:UUID?
+    @State private var history=[ [EditPiece]? ]()
+    @State private var future=[ [EditPiece]? ]()
+    @State private var player=AVPlayer()
+    @State private var frame=0
+    @State private var info="选择片段，拖动视频块可调整顺序"
+    @State private var zoom=18.0
+    @State private var preview:URL?
+    private var part:Chapter {d.book.parts[e]}
+    private var clips:[EditPiece] {part.pieces}
+    private var index:Int {clips.firstIndex{$0.id==selected} ?? 0}
+    private var violet:Color {Color(red:0.72,green:0.62,blue:1)}
+    private func reel(_ c:EditPiece)->Reel? {part.shots.first{$0.id==c.source}}
+    private func apply(_ next:[EditPiece]?,record:Bool=true){
+        if record {history=Array((history+[part.montage]).suffix(40));future=[]}
+        let ids=part.shots.filter(\.included).map(\.id)
+        d.book.parts[e].editSources=next==nil ? nil:ids
+        d.book.parts[e].montage=next
+        player.pause();frame=0
+        info="时间线已修改 · 合成时生效"
+    }
+    private func field<T>(_ path:WritableKeyPath<EditPiece,T>,_ c:EditPiece)->Binding<T>{
+        Binding(get:{c[keyPath:path]},set:{value in
+            var next=clips
+            guard let i=next.firstIndex(where:{$0.id==c.id}) else{return}
+            next[i][keyPath:path]=value;apply(next)
+        })
+    }
+    private func move(_ id:String,_ target:Int)->Bool {
+        var next=clips
+        guard let i=next.firstIndex(where:{$0.id.uuidString==id}),next.indices.contains(target),i != target,
+              !next[min(i,target)...max(i,target)].contains(where:{$0.locked}) else{return false}
+        next.insert(next.remove(at:i),at:target);apply(next);return true
+    }
+    private func split(_ c:EditPiece){
+        guard frame>=6,c.length-frame>=6,!c.locked,reel(c)?.canSlice==true else{return}
+        var a=c,b=c,list=clips
+        a.high=c.low+frame;b.low=a.high;b.id=UUID()
+        if c.hit<frame {b.effect="无";b.hit=0}else{a.effect="无";a.hit=0;b.hit-=frame}
+        list.replaceSubrange(index...index,with:[a,b]);apply(list);selected=b.id
+    }
+    private func seek(_ c:EditPiece,_ n:Int) {
+        guard let url=reel(c)?.media?.url else{return}
+        player.pause();frame=n
+        let item=AVPlayerItem(url:url)
+        item.forwardPlaybackEndTime=SeriesMix.time(c.high)
+        player.replaceCurrentItem(with:item)
+        player.seek(to:SeriesMix.time(c.low+n),toleranceBefore:.zero,toleranceAfter:.zero)
+        info="源素材 · 第 "+String(c.low+n)+" 帧"
+    }
+    private func previewCut(_ join:Bool){
+        let book=d.book,offset=clips.prefix(index).reduce(0){$0+$1.length}
+        s.perform(stage:"剪辑预览"){
+            let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            do {
+                let file=try await SeriesMix.export(book,e..<e+1,burn:true,root:dir)
+                guard d.book==book else{try? FileManager.default.removeItem(at:dir);return}
+                let item=AVPlayerItem(url:file)
+                if join {item.forwardPlaybackEndTime=SeriesMix.time(offset+48)}
+                player.replaceCurrentItem(with:item)
+                if let preview {try? FileManager.default.removeItem(at:preview)}
+                preview=dir
+                _ = await player.seek(to:SeriesMix.time(join ? max(0,offset-48):0),toleranceBefore:.zero,toleranceAfter:.zero)
+                player.play()
+                info=join ? "合成预览 · 入点前后两秒":"合成预览 · 当前集"
+            }catch{try? FileManager.default.removeItem(at:dir);throw error}
+        }
+    }
+    private func advise(){
+        let snapshot=part
+        s.perform(stage:"DeepSeek 剪辑导演"){
+            let next=try await EditAdvice.plan(snapshot,s,d.book.editContext(e))
+            guard d.book.parts.indices.contains(e),d.book.parts[e]==snapshot else{throw Issue("素材已变化，请重新分析")}
+            apply(next);info="已应用音乐和音效建议 · 剪点供复核，可撤销"
+        }
+    }
+    private func inspector(_ c:EditPiece)->some View {
+        VStack(alignment:.leading,spacing:9){
+            Toggle("锁定片段",isOn:field(\.locked,c))
+            Group{
+                Picker("画内文字",selection:Binding(get:{c.useEmbedded==true ? 2:(c.keepInk==true ? 1:0)},set:{v in
+                    var next=clips
+                    guard let i=next.firstIndex(where:{$0.id==c.id}) else{return}
+                    next[i].keepInk=v != 0;next[i].useEmbedded=v==2;apply(next)
+                })){
+                    Text("自动检测").tag(0)
+                    Text("保留剧情文字").tag(1)
+                    Text("沿用原字幕").tag(2)
+                }.help("沿用原字幕时本段不叠加正式字幕，仍保留 SRT 和配音。")
+                Toggle("静音原声",isOn:field(\.mute,c))
+                Picker("字幕",selection:field(\.style,c)){ForEach(["继承"]+EditPiece.looks,id:\.self){Text($0)}}
+                Picker("转场",selection:field(\.transition,c)){ForEach(["继承","硬切","淡入","淡出"],id:\.self){Text($0)}}
+                Picker("配乐",selection:field(\.music,c)){ForEach(EditPiece.moods,id:\.self){Text($0)}}
+                Picker("音效",selection:field(\.effect,c)){ForEach(EditPiece.sounds,id:\.self){Text($0)}}
+                if c.effect != "无" {Stepper("落点 "+String(c.hit)+" 帧",value:field(\.hit,c),in:0...max(0,c.length-1))}
+                Button("在游标处分割"){split(c)}.disabled(frame<6 || c.length-frame<6 || reel(c)?.canSlice != true)
+                if reel(c)?.canSlice != true {Text("对白、音效或关键帧受保护").font(.caption)}
+                Button("从剪辑中移除"){var next=clips;next.remove(at:index);apply(next)}.disabled(clips.count<2 || clips.dropFirst(index).contains{$0.locked})
+            }.disabled(c.locked)
+            if !c.note.isEmpty {Text(c.note).foregroundStyle(violet)}
+        }.frame(width:245)
+    }
+    private func track(_ lane:Int,_ color:Color)->some View {
+        HStack(spacing:2){
+            Text(["视频","对白","字幕","音效","配乐"][lane]).frame(width:54)
+            ForEach(Array(clips.enumerated()),id:\.element.id){ i,c in
+                let r=reel(c)
+                let names=[(c.locked ? "锁 ":"")+String(i+1)+" · "+String(format:"%.2fs",Double(c.length)/24),r?.voice==nil ? "":(r?.caption ?? "录音"),r?.caption ?? "",c.effect=="无" ? (r?.effect==nil ? "":"导入音效"):c.effect,part.music==nil ? "待配乐":(part.musicKey==nil ? "外部配乐":c.music)]
+                Button{selected=c.id;seek(c,0)}label:{
+                    Text(names[lane]).font(.callout).lineLimit(1).padding(.horizontal,5)
+                        .frame(width:max(48,Double(c.length)*zoom/24),height:lane==0 ? 39:29,alignment:.leading)
+                        .background(color.opacity(names[lane].isEmpty ? 0.05:(index==i ? 0.5:0.21)),in:RoundedRectangle(cornerRadius:6))
+                        .overlay(RoundedRectangle(cornerRadius:6).stroke(index==i ? color:.clear))
+                }.buttonStyle(.plain).draggable(c.id.uuidString).dropDestination(for:String.self){ ids,_ in move(ids.first ?? "",i)}
+            }
+        }
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:14){
+            HStack{
+                Label("智能剪辑工作室",systemImage:"film.stack").font(.title2.bold()).foregroundStyle(violet)
+                Spacer()
+                Button("撤销"){if let prev=history.popLast(){future.append(part.montage);apply(prev,record:false)}}.disabled(history.isEmpty)
+                Button("重做"){if let next=future.popLast(){history.append(part.montage);apply(next,record:false)}}.disabled(future.isEmpty)
+                Button("重置时间线"){apply(nil)}
+                Button("DeepSeek 剪辑导演"){advise()}.disabled(clips.isEmpty)
+            }
+            if !clips.isEmpty {
+                Text("当前剪辑   "+String(clips.count)+" 段  ·  "+String(format:"%.2f 秒",Double(clips.reduce(0){$0+$1.length})/24)).font(.headline)
+                let c=clips[index]
+                if part.montage != nil && (try? part.conformed())==nil {
+                    Text("拍摄素材已变动，请重置时间线后重新选段。").foregroundStyle(.orange)
+                }
+                HStack(alignment:.top,spacing:16){
+                    ScrollView{
+                        ForEach(Array(clips.enumerated()),id:\.element.id){i,p in
+                            Button{selected=p.id;seek(p,0)}label:{
+                                VStack(alignment:.leading){
+                                    Text("片段 "+String(i+1)).bold()
+                                    Text(reel(p)?.scene ?? "").lineLimit(1).font(.caption)
+                                }.padding(9).frame(maxWidth:.infinity,alignment:.leading).background(violet.opacity(i==index ? 0.23:0.04),in:RoundedRectangle(cornerRadius:8))
+                            }.buttonStyle(.plain)
+                        }
+                    }.frame(width:138,height:284)
+                    VStack{
+                        VideoPlayer(player:player).frame(minWidth:200,minHeight:205,idealHeight:300,maxHeight:410).clipShape(RoundedRectangle(cornerRadius:10))
+                        Slider(value:Binding(get:{Double(min(frame,c.length-1))},set:{seek(c,Int($0))}),in:0...Double(max(1,c.length-1)),step:1)
+                        HStack{
+                            Button("源片"){seek(c,0);player.play()}
+                            Button("接点预览"){previewCut(true)}
+                            Button("配音与字幕预览"){previewCut(false)}
+                        }
+                    }
+                    inspector(c)
+                }
+                HStack {
+                    Toggle("画内字幕检测与安全裁边",isOn:Binding(get:{d.book.filterInk != false},set:{d.book.filterInk=$0}))
+                    Button("检查本段文字"){
+                        guard var shot=reel(c),let size=VideoFormat(rawValue:d.book.width)?.size else{return}
+                        shot.start=c.low;shot.end=c.high;shot.editPiece=c
+                        s.perform(stage:"画内字幕检测"){
+                            let plan=try await CaptionGuard.shared.scan(shot,size)
+                            guard clips.indices.contains(index),clips[index]==c else{return}
+                            if let mark=plan.mark {seek(c,mark.frame-c.low)}
+                            info=plan.summary
+                        }
+                    }
+                    Text("原画与带字幕预览可对照。招牌或手机文字可选「保留剧情文字」。").font(.caption)
+                }
+                HStack{Text(info).foregroundStyle(violet);Spacer();Text("缩放");Slider(value:$zoom,in:8...65).frame(width:125)}
+                ScrollView(.horizontal){
+                    VStack(alignment:.leading,spacing:4){
+                        track(0,violet);track(1,.teal);track(2,.blue);track(3,.orange);track(4,.pink)
+                    }.padding(.vertical,5)
+                }
+                HStack{
+                    Picker("全剧字幕",selection:Binding(get:{d.book.globalCaption ?? "经典"},set:{d.book.globalCaption=$0})){ForEach(EditPiece.looks,id:\.self){Text($0)}}
+                    Picker("本集字幕",selection:Binding(get:{part.captionLook ?? "继承"},set:{d.book.parts[e].captionLook=$0=="继承" ? nil:$0})){ForEach(["继承"]+EditPiece.looks,id:\.self){Text($0)}}
+                    Toggle("对白时压低配乐",isOn:Binding(get:{part.mixAssist ?? true},set:{d.book.parts[e].mixAssist=$0}))
+                }
+                Text("配乐情绪用于自动配乐，保留导入音乐。剪辑顺序独立于拍摄顺序。").font(.caption).foregroundStyle(.secondary)
+            }else{Text("选入镜头后即可开始剪辑")}
+        }.onDisappear{player.pause();player.replaceCurrentItem(with:nil);if let preview {try? FileManager.default.removeItem(at:preview)}}
+    }
+}
+
+extension Drama {
+    func editContext(_ e:Int)->String {
+        let prior=e>0 ? parts[e-1].ending:""
+        let next=e+1<parts.count ? String(parts[e+1].script.prefix(150)):""
+        return String(prior.suffix(200))+" / "+next+Evo.instruction(.edit,self,parts[e].id.uuidString)
+    }
+}
+@MainActor enum EditAdvice {
+    static func plan(_ snapshot:Chapter,_ s:Studio,_ context:String)async throws->[EditPiece] {
+        var next=snapshot.pieces
+        let rows:[Obj]=next.enumerated().map{ i,c in
+            let r=snapshot.shots.first{$0.id==c.source}
+            return ["i":i,"frames":c.length,"beat":r?.beat?.line ?? "","action":String((r?.prompt ?? "").prefix(220)),"dialogue":String((r?.caption ?? "").prefix(120))]
+        }
+
+            let writer=try s.unifiedWriter()
+            let rules="根据动作起落、轴线、前后镜、对白停顿给每段剪辑建议。返回 {items:[{i:整数,music:舒缓或紧张或悲伤或燃点或留白,effect:无或破风或金属碰撞或脚步或雨声,hit:镜内帧号,note:40字内剪点建议}]}。仅明确动作才加音效。保留对白和反应，不添加剧情。"
+            let result=try await writer.client.writingReply(model:writer.model,rules:rules,input:["shots":rows,"continuity":context])
+            guard let items=result["items"] as? [Obj],items.count==next.count else{throw Issue("素材变化或建议不完整，保留时间线")}
+            var seen=Set<Int>()
+            for row in items {
+                guard let i=row["i"] as? Int,next.indices.contains(i),seen.insert(i).inserted,
+                      let m=row["music"] as? String,EditPiece.moods.contains(m),
+                      let sound=row["effect"] as? String,EditPiece.sounds.contains(sound),
+                      let at=row["hit"] as? Int,(0..<next[i].length).contains(at),let note=row["note"] as? String else{throw Issue("剪辑建议未通过范围检查，保留时间线")}
+                if next[i].locked {continue}
+                next[i].note=String(note.prefix(100))
+                if next[i].music=="跟随剧情" {next[i].music=m}
+                if next[i].effect=="无" {next[i].effect=sound;next[i].hit=at}
+            }
+
+        return next
+    }
+}
+@MainActor extension Director {
+    func autoEdit(_ e:Int,_ s:Studio)async throws {
+        guard book.editAdvisor==true,book.parts[e].montage==nil,!book.parts[e].pieces.isEmpty else{return}
+        let snapshot=book.parts[e]
+        do {
+            let next=try await EditAdvice.plan(snapshot,s,book.editContext(e))
+            guard !s.pause,!stop,book.parts.indices.contains(e),book.parts[e]==snapshot else{throw CancellationError()}
+            book.parts[e].editSources=snapshot.shots.filter(\.included).map(\.id)
+            book.parts[e].montage=next
+        }catch is CancellationError {throw CancellationError()}
+        catch {
+            guard !s.pause,!stop,book.parts.indices.contains(e),book.parts[e]==snapshot else{throw CancellationError()}
+            message="剪辑建议不可用，继续本机剪辑"
+            if book.experienceEnabled==true {Evo.note(.edit,snapshot.id.uuidString,book.title,message,"本机回退")}
+        }
+    }
+}
