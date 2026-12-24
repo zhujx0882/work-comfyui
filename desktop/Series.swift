@@ -98,7 +98,7 @@ struct SingleCapture:Identifiable {
         guard shot.included else{throw Issue("请先把该镜头加入成片。")}
         guard shot.job==nil else{throw Issue("本镜已有任务，请先到任务中心核对回执，避免重复提交。")}
         guard shot.repairStart==nil,shot.qcRepair?.splitAt==nil else{throw Issue("本镜已有拆镜修复，请先续跑或处理原修复。")}
-        if checkDependencies,let (n,j)=book.waitingForShot(e,i,held:[]) {throw Issue("接镜依赖第 \(n+1) 集第 \(j+1) 镜，请先处理该镜。")}
+        if checkDependencies,let (n,j)=book.waitingForShot(e,i,held:[]),!book.waitingFallback(e,i) {throw Issue("接镜依赖第 \(n+1) 集第 \(j+1) 镜，请先处理该镜。")}
         return [(e,i)]
     }
 }
@@ -740,8 +740,8 @@ extension Director {
         var routeFailures=SamplingFailures()
         let repairLimit=confirmedRepairs ?? options.repairs
         var last:Project?,problems=0
-        var held=Set<UUID>(),deferred=[String]()
-        var failureStreak=0,lastFailureGroup:ShotConcern.Group?
+        var held=Set<UUID>(),deferred=[String](),fallbacks=[String]()
+        var failureStreak=0,lastFailureGroup:ShotConcern.Group?,streakNoted=false
         func holdShot(_ e:Int,_ i:Int,_ reason:String)throws {
             let row=book.parts[e].shots[i]
             held.insert(row.id)
@@ -763,14 +763,28 @@ extension Director {
             s.shotBatch?.index=n
             s.shotBatch?.label=book.parts[e].name+" · 镜头 "+String(i+1)+" · 本批第 "+String(n+1)+" 镜"
             s.shotBatch?.currentStart=rowStart
-            let current=book.parts[e].shots[i]
+            var current=book.parts[e].shots[i]
             if let (n,j)=book.waitingForShot(e,i,held:held) {
-                productionLine.mark(trackingID,.blocked,"等待接镜 · 第 "+String(n+1)+" 集第 "+String(j+1)+" 镜")
-                s.shotBatch?.problemIDs.insert(book.parts[e].shots[i].id)
-                s.shotBatch?.finish(false,elapsed:0)
-                problems+=1
-                try holdShot(e,i,"等待接镜 · 第 \(n+1) 集第 \(j+1) 镜通过后续拍")
-                continue
+                if book.waitingFallback(e,i) {
+                    let upstream="第 \(n+1) 集第 \(j+1) 镜"
+                    if current.tail && current.autoTail == true {
+                        current.tail=false;current.autoTail=nil
+                        book.parts[e].shots[i]=current
+                        fallbacks.append("第 \(e+1) 集第 \(i+1) 镜（上游\(upstream)未通过，自动尾帧改为参考图独立开拍）")
+                        Recovery.shared.note("第 \(e+1) 集第 \(i+1) 镜","上游未通过","自动尾帧降级为参考图独立开拍",1)
+                    }else{
+                        fallbacks.append("第 \(e+1) 集第 \(i+1) 镜（上游\(upstream)未通过，同场独立开拍）")
+                        Recovery.shared.note("第 \(e+1) 集第 \(i+1) 镜","上游未通过","同场降级为独立开拍",1)
+                    }
+                    try save()
+                }else{
+                    productionLine.mark(trackingID,.blocked,"等待接镜 · 第 "+String(n+1)+" 集第 "+String(j+1)+" 镜")
+                    s.shotBatch?.problemIDs.insert(book.parts[e].shots[i].id)
+                    s.shotBatch?.finish(false,elapsed:0)
+                    problems+=1
+                    try holdShot(e,i,"等待接镜 · 第 \(n+1) 集第 \(j+1) 镜通过后续拍")
+                    continue
+                }
             }
             if current.job==nil,let reason=current.refs.compactMap({assetFailures[$0]}).first {
                 productionLine.mark(trackingID,.blocked,reason)
@@ -994,7 +1008,7 @@ extension Director {
                 if repairs>0 || retries>0 {
                     Recovery.shared.note("第 \(e+1) 集第 \(i+1) 镜","片段已保存并通过所选检查","已恢复",max(repairs,retries))
                 }
-                failureStreak=0;lastFailureGroup=nil
+                failureStreak=0;lastFailureGroup=nil;streakNoted=false
                 productionLine.mark(trackingID,.done)
                 s.shotBatch?.finish(true,elapsed:Date().timeIntervalSince(rowStart))
             }catch{
@@ -1008,38 +1022,42 @@ extension Director {
                     Recovery.shared.recordStop(error,stage:"第 \(e+1) 集第 \(i+1) 镜")
                 }
                 book.parts[e].shots[i].status=error.localizedDescription
-                // Only explicitly local failures with no job outstanding may be deferred.
                 try save()
                 s.jobs=Project.read()
-                if Task.isCancelled {throw CancellationError()}
-                if stop || s.pause {break repairLoop}
                 let local=(error as? Issue)?.isolatedShot==true || (error as? FrameRejected)?.report.verdict=="fail"
-                if single,local,book.parts[e].shots[i].job==nil {
-                    try holdShot(e,i,"暂缓质检 · "+error.localizedDescription)
-                    message="第 \(e+1) 集第 \(i+1) 镜 · "+error.localizedDescription
-                    throw HeldCapture(reason:message)
-                }
-                if local,automated,batch.count>1 {
-                    let group=ShotConcern.classify(error.localizedDescription,waiting:false)
-                    if lastFailureGroup==group {failureStreak+=1}else{lastFailureGroup=group;failureStreak=1}
-                    if RepairLadder.pauseBatch(consecutive:failureStreak) {
-                        stop=true
-                        message="连续 \(failureStreak) 镜同类失败（\(group.rawValue)），已暂停自动批次，请先检查参考图或分镜。"
-                        s.status=message
-                        Recovery.shared.note("第 \(e+1) 集","批次熔断",group.rawValue,failureStreak)
-                        break repairLoop
+                // 批次内单镜失败（含质检未通过、需修复、下载或回执类异常）先记为待处理，
+                // 其余独立镜头继续拍完；已有任务号的镜头保留原任务，续跑只核对不重复提交。
+                switch RepairLadder.batchOutcome(single:single,local:local,hasJob:book.parts[e].shots[i].job != nil,
+                                                 stop:stop,pause:s.pause,cancelled:Task.isCancelled || error is CancellationError,
+                                                 fatal:RepairLadder.fatalBatchError(error)) {
+                case .cancel:
+                    throw CancellationError()
+                case .pause:
+                    break repairLoop
+                case .fail:
+                    if s.repairTarget==nil || !deferred.isEmpty {
+                        s.repairTarget=Recovery.Target(book:book.id,part:book.parts[e].id,shot:book.parts[e].shots[i].id)
                     }
-                }
-                if !local {failureStreak=0;lastFailureGroup=nil}
-                if local,batch.count>1,book.parts[e].shots[i].job==nil {
-                    try holdShot(e,i,"暂缓质检 · "+error.localizedDescription)
+                    message=book.parts[e].name+" · 第 \(i+1) 镜 · "+error.localizedDescription
+                    throw Issue(message)
+                case .deferShot(let prefix):
+                    if single {
+                        try holdShot(e,i,prefix+error.localizedDescription)
+                        message="第 \(e+1) 集第 \(i+1) 镜 · "+error.localizedDescription
+                        throw HeldCapture(reason:message)
+                    }
+                    if local,automated,batch.count>1 {
+                        let group=ShotConcern.classify(error.localizedDescription,waiting:false)
+                        if lastFailureGroup==group {failureStreak+=1}else{lastFailureGroup=group;failureStreak=1}
+                        if RepairLadder.pauseBatch(consecutive:failureStreak),!streakNoted {
+                            streakNoted=true
+                            s.status="连续 \(failureStreak) 镜同类失败（\(group.rawValue)），已先记为待处理，其余独立镜头继续。"
+                            Recovery.shared.note("第 \(e+1) 集","同类失败提醒",group.rawValue,failureStreak)
+                        }
+                    }else if !local {failureStreak=0;lastFailureGroup=nil;streakNoted=false}
+                    try holdShot(e,i,prefix+error.localizedDescription)
                     break repairLoop
                 }
-                if s.repairTarget==nil || !deferred.isEmpty {
-                    s.repairTarget=Recovery.Target(book:book.id,part:book.parts[e].id,shot:book.parts[e].shots[i].id)
-                }
-                message=book.parts[e].name+" · 第 \(i+1) 镜 · "+error.localizedDescription
-                throw Issue(message)
             }
             try save()
             break repairLoop
@@ -1056,6 +1074,7 @@ extension Director {
         message=(stop || s.pause ? "已暂停":"本批结束")+" · "+(problems==0 ? "本批无异常":ShotConcern.summary(issues)+" · 任务中心查看原因")
         if let first=issues.first {message+=" · "+first.location+" · "+String(first.reason.prefix(90))}
         if !assetFailures.isEmpty {message+=" · 待处理资产 "+book.art.filter{assetFailures[$0.id] != nil}.map(\.name).joined(separator:"、")}
+        if !fallbacks.isEmpty {message+=" · 上游未通过降级独立开拍 \(fallbacks.count) 镜"}
         let unresolved=s.hasUnsettledOutput
         if let last,!pending,!unresolved {message+=" · "+(await s.finishPower(last))}
         else if s.lease != nil {
@@ -1063,7 +1082,7 @@ extension Director {
             message+=s.idleWatch==nil ? " · 请核对云端未完成任务":" · 等待连续空闲"
         }
         if !deferred.isEmpty,!stop,!s.pause {
-            message+="\n"+issues.map{$0.location+" · "+$0.reason}.joined(separator:"\n")+"\n独立镜头已处理。请在分镜与拍摄的「待处理」中定位，复核后续跑。"
+            message+="\n"+issues.map{$0.location+" · "+$0.reason}.joined(separator:"\n")+"\n其余可执行镜头已先处理。请在分镜与拍摄的「问题待处理」中集中定位，复核后续跑；已有任务回执的镜头不会重复提交。"
             s.status=message
             throw Issue(message)
         }

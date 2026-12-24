@@ -49,8 +49,8 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Zhijia</string>
 <key>CFBundleIconFile</key><string>StudioPlay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>4.50.8</string>
-<key>CFBundleVersion</key><string>185</string>
+<key>CFBundleShortVersionString</key><string>4.50.11</string>
+<key>CFBundleVersion</key><string>188</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>

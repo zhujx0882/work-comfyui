@@ -131,9 +131,32 @@ enum RepairLadder {
         return Decision(failure:failure, action:.manual("没有可用的结构化策略"), reason:report.reason)
     }
 
-    // 批次级熔断：连续多镜同组根因失败时暂停自动批次，避免继续烧钱。
+    // 批次级提醒：连续多镜同组根因失败时记录提醒并进入集中处理；不再中止本批其余独立镜头。
     static func pauseBatch(consecutive: Int, threshold: Int = 3) -> Bool {
         consecutive >= threshold
+    }
+
+    enum BatchOutcome: Equatable {
+        case cancel                 // 任务取消或工程切换：立即结束
+        case pause                  // 用户主动暂停或停止：保留现场
+        case deferShot(String)      // 记为待处理，继续拍完其余独立镜头
+        case fail                   // 单镜拍摄的非本地异常：按原方式报错
+    }
+    // 拍摄批次的统一处置：批次内任何单镜失败都先集中记为待处理，不再中止后续独立镜头；
+    // 只有取消、用户主动停止/暂停，以及单镜模式的非本地异常立即返回。
+    static func batchOutcome(single: Bool, local: Bool, hasJob: Bool, stop: Bool, pause: Bool, cancelled: Bool, fatal: Bool = false) -> BatchOutcome {
+        if cancelled { return .cancel }
+        if stop || pause { return .pause }
+        if fatal { return .fail }
+        if single { return local && !hasJob ? .deferShot("暂缓质检 · ") : .fail }
+        return .deferShot(local ? "暂缓质检 · " : "暂缓处理 · ")
+    }
+    // 云端未连接、实例不匹配或工程已变化等全局问题，继续拍下一镜也无法提交，立即报错。
+    static func fatalBatchError(_ error: Error) -> Bool {
+        guard let issue=error as? Issue else { return false }
+        let text=issue.text
+        return ["请先连接此项目对应的云端","请连接到创建该项目的网关","项目与当前实例不匹配",
+                "分镜已变化或暂停","工程已切换"].contains{text.hasPrefix($0)}
     }
 
     // 修复拆镜不再要求镜头无对白：repairCut 已优先选择对白结束点，且拆后用时间分段保持动作。

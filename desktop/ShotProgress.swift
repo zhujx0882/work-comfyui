@@ -242,16 +242,18 @@ struct ShotConcern:Identifiable {
                 let why=r.status
                 let depends=why.hasPrefix("等待接镜") || why.hasPrefix("等待对照图")
                 let asset=why.hasPrefix("标准图待处理") || why.hasPrefix("等待对照图")
+                let heldStatus=why.hasPrefix("暂缓质检") || why.hasPrefix("暂缓处理")
                 if let ids {guard ids.contains(r.id) else{continue}}
-                else {guard r.job==nil,!r.accepted,(depends || asset || why.hasPrefix("暂缓质检") || r.media?.inspection?.approved==false) else{continue}}
+                else {guard !r.accepted,(r.job==nil ? (depends || asset || heldStatus || r.media?.inspection?.approved==false):heldStatus) else{continue}}
                 let report=r.media?.inspection
                 var detail=[why]
                 var action="请在分镜与拍摄核对候选片和提示词。"
-                if depends {action="先处理上游，复核通过后续跑本镜。"}
+                if depends {action=book.waitingFallback(e,i) ? "上游通过后自动续拍；若上游暂缓，本镜会改为参考图独立开拍。" : "先处理上游，复核通过后续跑本镜。"}
                 else if asset {action="在资产制作复核对应标准图，通过后再续跑。"}
                 else if why.contains("需先核查参考图资产"){action="先到「02 资产制作」核对点名的参考图：图不对就重绘或重新绑定，图没问题就复核并锁定；处理后再回本镜调整续跑。"}
                 else if why.contains("已暂停自动重绘") || why.contains("停止重做"){action="自动重绘已暂停：在「03 分镜与拍摄」修改首帧描述、参考图或站位，必要时按动作拆镜后再续跑。"}
                 else if r.job != nil {action="先核对原任务回执与下载状态，避免重复提交。"}
+                else if why.contains("暂缓处理"){action="本批其余可执行镜头已先跑完：核对本镜原因后修复或续跑，不要重复提交。"}
                 else if why.contains("中间帧未通过"){action="核对中间帧的动作时刻、站位和道具归属，再修复本镜。"}
                 else if why.contains("首帧未通过"){action="先核对首帧的参考图和站位，再修复首帧。"}
                 else if let report,!report.approved {
@@ -265,17 +267,41 @@ struct ShotConcern:Identifiable {
         }
         return roots+waiting
     }
-    // 只解析硬闸门文案里点名的参考图：“需先核查参考图资产（甲、乙）”。
+    // 解析硬闸门文案里点名的参考图：“需先核查参考图资产（甲、乙）”，以及“标准图待处理 · 类别 · 名称 · 原因”。
     static func namedAssets(_ reason:String,_ book:Drama)->[UUID] {
-        guard let start=reason.range(of:"需先核查参考图资产（") else{return []}
-        let tail=reason[start.upperBound...]
-        guard let end=tail.firstIndex(of:"）") else{return []}
-        let names=tail[..<end].split(separator:"、").map{String($0).trimmingCharacters(in:.whitespaces)}
+        var names=[String]()
+        if let start=reason.range(of:"需先核查参考图资产（"),let end=reason[start.upperBound...].firstIndex(of:"）") {
+            names=reason[start.upperBound..<end].split(separator:"、").map{String($0).trimmingCharacters(in:.whitespaces)}
+        }else if reason.hasPrefix("标准图待处理 · ") {
+            let parts=reason.components(separatedBy:" · ")
+            if parts.count>=3 {names=[parts[2].clean]}
+        }
         var ids=[UUID]()
         for name in names {
             if let a=book.art.first(where:{$0.name==name}),!ids.contains(a.id){ids.append(a.id)}
         }
         return ids
+    }
+    struct RepairPlan {
+        var assetIDs:[UUID]
+        var shots:[(Int,Int)]
+        var needsInspect:Bool
+        var isEmpty:Bool {assetIDs.isEmpty && shots.isEmpty}
+    }
+    // 集中处理计划：先点名参考图，再按依赖顺序续拍所有待处理镜头（含等待接镜的依赖镜头）。
+    static func repairPlan(_ rows:[Self],_ book:Drama)->RepairPlan {
+        var assets=[UUID](),seen=Set<UUID>()
+        for row in rows {
+            for id in row.assets where seen.insert(id).inserted {assets.append(id)}
+        }
+        let qc:Set<Group>=[.blockedManual,.frame,.video,.preflight,.repair]
+        let needed=rows.contains{qc.contains($0.group)}
+        let ids=Set(rows.map(\.id))
+        var shots=[(Int,Int)]()
+        for (e,part) in book.parts.enumerated() {
+            for (i,shot) in part.shots.enumerated() where shot.included && ids.contains(shot.id) {shots.append((e,i))}
+        }
+        return RepairPlan(assetIDs:assets,shots:shots,needsInspect:needed)
     }
     // 一键复核处理有图、未锁定且没有有效待核对任务的点名资产；未提交的残留任务可一并解除后复核。
     static func lockableAssets(_ ids:[UUID],_ book:Drama,jobs:[Project]=Project.read())->[ArtItem] {
@@ -345,6 +371,90 @@ struct AssetRepairOutcome {
             }
         }
         return out
+    }
+    // 问题待处理集中处理：先自动复核/修复点名参考图，再按当前视觉质检与修复次数上限续拍所有待处理镜头。
+    // 已有任务号的镜头只核对原任务，不重复提交；等待接镜的依赖镜头在上游通过后自动续拍。
+    private func needInspect(_ plan:ShotConcern.RepairPlan)->Bool {plan.needsInspect || !plan.shots.isEmpty}
+    func repairPendingConcerns(_ s:Studio) async throws -> String {
+        // 调用方经 Studio.perform 进入时 busy 已置为 true，这里只检查停止/暂停，不能再用 busy 自拦。
+        guard !stop,!s.pause else{throw Issue("已暂停或停止，请先恢复后再使用一键修复。")}
+        let initial=ShotConcern.collect(book)
+        guard !initial.isEmpty else{return "当前没有待处理问题。"}
+        let plan=ShotConcern.repairPlan(initial,book)
+        let vision=s.selectedWriter?.kind == .vision
+        if needInspect(plan) {
+            guard options.inspect else{throw Issue("一键修复需要在拍摄设置中开启视觉质检。")}
+            guard vision else{throw Issue("一键修复需要先在云端连接选择图文模型。")}
+            if plan.needsInspect {guard Recovery.shared.enabled else{throw Issue("请先开启「自动修复与续做」，再使用一键修复。")}}
+        }
+        var lines=[String]()
+        if !plan.assetIDs.isEmpty {
+            message="集中修复 · 复核并修复参考图 \(plan.assetIDs.count) 项"
+            let result=try await autoRepairAndLock(s,ids:plan.assetIDs)
+            let done=result.locked+result.repaired
+            if !done.isEmpty {lines.append("已复核并锁定 \(done.count) 项参考图"+(result.repaired.isEmpty ? "":"（自动修复 \(result.repaired.count) 项）"))}
+            if !result.failed.isEmpty {lines.append("参考图仍待处理："+result.failed.joined(separator:"；"))}
+        }
+        guard !stop,!s.pause else {
+            lines.append("已暂停，保留已完成的修复。")
+            let text=lines.joined(separator:"\n");message=text;return text
+        }
+        let nextPlan=ShotConcern.repairPlan(ShotConcern.collect(book),book)
+        let next=nextPlan.shots
+        if !next.isEmpty {
+            if needInspect(nextPlan) {
+                guard options.inspect else{throw Issue("一键修复需要在拍摄设置中开启视觉质检。")}
+                guard vision else{throw Issue("一键修复需要先在云端连接选择图文模型。")}
+            }
+            do {
+                try await withViews(libraryViewLimit) {
+                    try await shootBatch(s,rows:next,inspect:options.inspect && vision)
+                }
+            }catch is CancellationError {throw CancellationError()}
+            catch {
+                let why=error.localizedDescription
+                if !lines.contains(where:{$0.contains(String(why.prefix(60)))}) {lines.append(why)}
+            }
+        }
+        let remaining=ShotConcern.collect(book)
+        if remaining.isEmpty {lines.append("待处理项已清空。")}
+        else {
+            let preview=remaining.prefix(4).map{$0.location+" · "+String($0.reason.replacingOccurrences(of:"\n",with:" ").prefix(70))}.joined(separator:"；")
+            lines.append("仍有 \(remaining.count) 镜待处理："+preview)
+        }
+        let text=lines.joined(separator:"\n")
+        message=text
+        // 部分完成或仍有需人工处理的镜头属于正常结果，汇总提示即可，不再按异常弹错并撤下后续任务。
+        return text
+    }
+}
+
+struct BulkConcernRepairButton:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    let rows:[ShotConcern]
+    var label:String? = nil
+    @State private var confirm=false
+    private var active:Bool {!rows.isEmpty && !s.busy && !d.automated && !s.directing}
+    private var assetCount:Int {Set(rows.flatMap(\.assets)).count}
+    private var qcCount:Int {ShotConcern.repairPlan(rows,d.book).needsInspect ? rows.filter{!$0.waiting}.count:0}
+    var body:some View {
+        Button(label ?? "一键修复并续拍 · \(rows.count) 项"){confirm=true}
+            .controlSize(.small).disabled(!active)
+            .help("集中处理问题待处理：先自动复核并修复点名参考图，再按当前质检与修复上限续拍所有待处理镜头；同场连续性与自动接尾帧的等待镜头，上游暂缓时会改为参考图独立开拍，人工尾帧、硬接、屏幕回放与修复锚点仍需先处理上游。可能启动优云并计费。")
+            .alert("集中修复这 \(rows.count) 项待处理问题？",isPresented:$confirm){
+                Button("取消",role:.cancel){}
+                Button("开始修复"){
+                    s.perform(stage:"集中修复",production:true){
+                        d.stop=false
+                        d.message=try await d.repairPendingConcerns(s)
+                    }
+                }
+            }message:{
+                let names=assetCount>0 ? "① 自动复核并修复 \(assetCount) 项点名参考图，通过后锁定；" : ""
+                let shots=qcCount>0 ? "② 按当前视觉质检与修复设置集中续拍待处理镜头；" : "① 按当前拍摄设置集中续拍待处理镜头；"
+                Text(names+shots+"同场连续性与自动接尾帧的等待镜头在上游通过后自动续拍；若上游暂缓，会改为参考图独立开拍。人工尾帧、硬接、屏幕回放与修复锚点仍需先处理上游。已有任务号的镜头只核对原任务，不会重复提交。可能启动优云并产生费用。")
+            }
     }
 }
 
@@ -584,17 +694,20 @@ struct PendingConcernsPanel:View {
     var body:some View {
         if !rows.isEmpty {
             VStack(alignment:.leading,spacing:0){
-                Button{withAnimation(.easeInOut(duration:0.15)){open.toggle()}}label:{
-                    HStack(spacing:10){
-                        Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        Text("问题待处理").font(.headline)
-                        Text("· \(rows.count) 镜").foregroundStyle(.orange).bold()
-                        Text(groupSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(groupSummary)
-                        Spacer(minLength:8)
-                        Text(open ? "收起":"展开处理").font(.callout).foregroundStyle(iris)
-                        Image(systemName:open ? "chevron.up":"chevron.down").font(.caption).foregroundStyle(.secondary)
-                    }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                HStack(spacing:10){
+                    Button{withAnimation(.easeInOut(duration:0.15)){open.toggle()}}label:{
+                        HStack(spacing:10){
+                            Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            Text("问题待处理").font(.headline)
+                            Text("· \(rows.count) 镜").foregroundStyle(.orange).bold()
+                            Text(groupSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(groupSummary)
+                            Spacer(minLength:8)
+                            Text(open ? "收起":"展开处理").font(.callout).foregroundStyle(iris)
+                            Image(systemName:open ? "chevron.up":"chevron.down").font(.caption).foregroundStyle(.secondary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    BulkConcernRepairButton(d:director,s:studio,rows:rows,label:"一键修复并续拍")
+                }
                 if open {
                     Divider().padding(.vertical,8)
                     ScrollView{
@@ -637,9 +750,10 @@ struct ShotConcernButton:View {
         }.foregroundStyle(.orange)
         .sheet(isPresented:$open){
             VStack(alignment:.leading,spacing:14){
-                HStack{
+                HStack(spacing:12){
                     Text(ShotConcern.summary(rows)).font(.title2.bold())
                     Spacer()
+                    BulkConcernRepairButton(d:director,s:studio,rows:rows,label:"一键修复并续拍")
                     Button("关闭"){open=false}.keyboardShortcut(.cancelAction)
                 }
                 Text("先处理直接问题。等待接镜的片段无需单独重绘。").foregroundStyle(.secondary)

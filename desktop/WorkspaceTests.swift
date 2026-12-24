@@ -35,6 +35,12 @@ import ImageIO
     try testTakeoverOptimizations()
     try await testGalleryShotsAndExport()
     try testPipelineUpgrade()
+    // 一键修复经 Studio.perform 调用时 busy 已为 true，不能再被 busy 守卫自拦。
+    let guardDirector=Director(),guardStudio=Studio()
+    guardStudio.busy=true
+    let guardText=try await guardDirector.repairPendingConcerns(guardStudio)
+    precondition(guardText=="当前没有待处理问题。")
+    print("PASS bulk concern repair is not blocked by Studio.perform busy flag")
     let q=Director(),host=Studio()
     var dependent=Reel(prompt:"依赖上一镜",tail:true)
     dependent.autoTail=false
@@ -838,7 +844,62 @@ private func testPipelineUpgrade() throws {
     precondition(ranked.first=="blocking" && ranked.contains("patch"))
     precondition(RepairLadder.pauseBatch(consecutive:3) && !RepairLadder.pauseBatch(consecutive:2))
     precondition(ShotConcern.classify("暂缓质检 · 等待参考图修复 · 角色 甲",waiting:false) == .asset)
+    // 批次阻塞策略：先跑完其余独立镜头，单镜失败集中延后；只有取消和用户主动停止/暂停立即结束。
+    precondition(RepairLadder.batchOutcome(single:false,local:false,hasJob:true,stop:false,pause:false,cancelled:false) == .deferShot("暂缓处理 · "))
+    precondition(RepairLadder.batchOutcome(single:false,local:true,hasJob:true,stop:false,pause:false,cancelled:false) == .deferShot("暂缓质检 · "))
+    precondition(RepairLadder.batchOutcome(single:true,local:true,hasJob:false,stop:false,pause:false,cancelled:false) == .deferShot("暂缓质检 · "))
+    precondition(RepairLadder.batchOutcome(single:true,local:true,hasJob:true,stop:false,pause:false,cancelled:false) == .fail)
+    precondition(RepairLadder.batchOutcome(single:true,local:false,hasJob:false,stop:false,pause:false,cancelled:false) == .fail)
+    precondition(RepairLadder.batchOutcome(single:false,local:false,hasJob:true,stop:true,pause:false,cancelled:false) == .pause)
+    precondition(RepairLadder.batchOutcome(single:false,local:false,hasJob:true,stop:false,pause:true,cancelled:false) == .pause)
+    precondition(RepairLadder.batchOutcome(single:false,local:false,hasJob:true,stop:false,pause:false,cancelled:true) == .cancel)
+    precondition(RepairLadder.batchOutcome(single:false,local:true,hasJob:false,stop:false,pause:false,cancelled:false,fatal:true) == .fail)
+    precondition(RepairLadder.fatalBatchError(Issue("请先连接此项目对应的云端。")) && !RepairLadder.fatalBatchError(Issue.shot("需复核 · 构图偏差")))
+    var heldShot=Reel(scene:"待处理镜头",prompt:"检查任务回执")
+    heldShot.status="暂缓处理 · 任务记录缺失，需核对原任务。"
+    var heldBook=Drama(parts:[Chapter(shots:[heldShot])])
+    precondition(heldShot.isHeldShot && ShotConcern.collect(heldBook).count==1)
+    heldShot.job=UUID();heldBook.parts[0].shots[0]=heldShot
+    let heldRows=ShotConcern.collect(heldBook)
+    precondition(heldRows.count==1 && heldRows[0].action.contains("核对原任务回执"))
+    heldBook.parts[0].shots[0].job=nil;heldBook.parts[0].shots[0].status="暂缓处理 · 下载中断"
+    let deferredRows=ShotConcern.collect(heldBook)
+    precondition(deferredRows.count==1 && deferredRows[0].action.contains("其余可执行镜头已先跑完"))
+    // 问题待处理集中计划：解析标准图点名资产，汇总资产与镜头，并识别是否需要视觉质检。
+    var bell=ArtItem(kind:"道具",name:"铜铃")
+    bell.image=URL(fileURLWithPath:"/tmp/bell.png")
+    var standardShot=Reel(scene:"庭院",prompt:"摇铃")
+    standardShot.status="标准图待处理 · 道具 · 铜铃 · 图片质检未通过"
+    var concernBook=Drama(parts:[Chapter(shots:[standardShot])],art:[bell])
+    let standardRows=ShotConcern.collect(concernBook)
+    precondition(standardRows.count==1 && standardRows[0].assets==[bell.id])
+    let standardPlan=ShotConcern.repairPlan(standardRows,concernBook)
+    precondition(standardPlan.assetIDs==[bell.id] && standardPlan.shots.count==1 && standardPlan.shots[0].0==0 && standardPlan.shots[0].1==0)
+    precondition(!standardPlan.needsInspect && !standardPlan.isEmpty)
+    var waiting=Reel(scene:"庭院",prompt:"continue",tail:true)
+    waiting.status="等待接镜 · 第 1 集第 1 镜通过后续拍"
+    concernBook.parts[0].shots.append(waiting)
+    concernBook.parts[0].shots[0].status="暂缓质检 · 首帧未通过 · 人物身份偏差"
+    let qcRows=ShotConcern.collect(concernBook)
+    let qcPlan=ShotConcern.repairPlan(qcRows,concernBook)
+    precondition(qcRows.count==2 && qcPlan.needsInspect && qcPlan.shots.count==2 && qcPlan.shots.map(\.1)==[0,1])
+    print("PASS pending concern repair plan groups assets, shots and vision requirement")
+    // 配音音色：音色池只保留标准普通话，旧方言分配重新匹配时替换，已有自动音色跨批保持。
+    let mandarinPool=VoiceOption.library([],local:["Tingting","Meijia","Sinji","Flo (中文（台湾）)"],allowCloud:true)
+    precondition(!mandarinPool.contains{["Meijia","Sinji","Flo (中文（台湾）)","Dylan","Eric"].contains($0.name)})
+    precondition(CloudVoice.isMandarin("Vivian") && !CloudVoice.isMandarin("Dylan") && !CloudVoice.isMandarin("Eric"))
+    var legacyVoice=Drama(art:[ArtItem(name:"沈绫",speaker:"Meijia",automaticVoice:true),ArtItem(name:"六名女武师",speaker:"Flo (中文（台湾）)",automaticVoice:true)])
+    try legacyVoice.castEnsemble(allowCloud:false,local:["Tingting","Sandy (中文（中国大陆）)","Flo (中文（中国大陆）)"])
+    precondition(legacyVoice.art.allSatisfy{$0.standardMandarinVoice} && !legacyVoice.art.contains{$0.speaker=="Meijia" || $0.speaker=="Flo (中文（台湾）)"} )
+    var stableVoice=Drama(parts:[Chapter(shots:[Reel(caption:"甲：你好")])],art:[ArtItem(name:"甲")])
+    try stableVoice.castEnsemble(allowCloud:false,local:["Tingting","Sandy (中文（中国大陆）)"])
+    let stableToken=stableVoice.art[0].voiceToken
+    stableVoice.parts[0].shots.append(Reel(caption:"甲：再见"))
+    try stableVoice.castEnsemble(allowCloud:false,local:["Tingting","Sandy (中文（中国大陆）)"])
+    precondition(stableVoice.art[0].voiceToken==stableToken)
+    print("PASS voice pool stays standard Mandarin and preserves assigned automatic voice")
     print("PASS repair ladder escalates repeated causes to asset checks and ranks strategies")
+    print("PASS batch failures defer remaining independent shots while cancel and manual pause stop immediately")
 
     // 4.50.1：同类连续 2 次只看当前任务链，跨批次旧失败不累计；阶梯结论在提交前硬执行。
     let oldRun=[
@@ -887,6 +948,16 @@ private func testPipelineUpgrade() throws {
     precondition(graphPlan.ordered.map{$0.1}==[0,2,1] && graphPlan.cycleCount==0)
     var jobBook=graphBook;jobBook.parts[0].shots[0].job=UUID()
     precondition(ShotGraph.blockedReasons(jobBook,rows:[(0,1)]).values.contains{$0.contains("回执")})
+    // 上游暂缓时的降级开拍：同场连续性与系统自动接尾帧可独立拍，人工尾帧与硬接仍等待。
+    let softUp=Reel(scene:"庭院",prompt:"起"),softNext=Reel(scene:"庭院",prompt:"同场续")
+    var autoNext=Reel(scene:"庭院",prompt:"自动接尾",tail:true);autoNext.autoTail=true
+    let manualNext=Reel(scene:"庭院",prompt:"人工尾帧",tail:true)
+    var matchNext=Reel(scene:"庭院",prompt:"硬接");matchNext.link=ShotLink(entry:"同动作",transition:"match",place:"庭院",light:"日",hook:"")
+    let fallbackBook=Drama(parts:[Chapter(shots:[softUp,softNext,autoNext,manualNext,matchNext])])
+    let softWait=fallbackBook.waitingForShot(0,1,held:[softUp.id])
+    precondition(softWait?.0==0 && softWait?.1==0 && fallbackBook.waitingFallback(0,1))
+    precondition(fallbackBook.waitingFallback(0,2))
+    precondition(!fallbackBook.waitingFallback(0,3) && !fallbackBook.waitingFallback(0,4))
     print("PASS shot dependency graph orders independent shots first and reports blocked reasons")
 
     // 阶段 4：交付门统一核验镜头验收、质检、回执和例外队列。

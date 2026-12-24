@@ -45,9 +45,16 @@ extension SoundStage {
         }
         return result
     }()
+    static var mandarin:[String] {installed.filter{$0.1=="zh_CN"}.map{$0.0}}
     static var local:[String] {
-        let names=installed.filter{$0.1=="zh_CN"}.map{$0.0}
+        let names=mandarin
         return voices.filter{names.contains($0)}+names.filter{!voices.contains($0)}
+    }
+    // 标准普通话口径：已安装的系统音色必须标记为 zh_CN；测试注入的虚拟名不在此列，默认放行。
+    static func allowsStandardMandarin(_ name:String)->Bool {
+        guard !name.clean.isEmpty else{return false}
+        if let tag=installed.first(where:{$0.0==name})?.1 {return tag=="zh_CN"}
+        return !name.hasPrefix("bridge:")
     }
     static func label(_ name:String)->String {
         guard let tag=installed.first(where:{$0.0==name})?.1 else{return name+" · 未安装"}
@@ -58,6 +65,11 @@ extension SoundStage {
 extension ArtItem {
     var voiceIdentity:String { voiceFamily ?? (name.clean.isEmpty ? id.uuidString:name.clean) }
     var voiceToken:String? {bridge?.key ?? speaker}
+    var standardMandarinVoice:Bool {
+        if let b=bridge {return b.qwen ? CloudVoice.isMandarin(b.id) : true}
+        if let s=speaker {return SoundStage.allowsStandardMandarin(s)}
+        return true
+    }
     mutating func copyVoice(_ source:ArtItem) {
         speaker=source.speaker;external=source.external;useQwen=source.useQwen
         qwenSpeaker=source.qwenSpeaker;ttsModel=source.ttsModel;ttsID=source.ttsID
@@ -67,7 +79,7 @@ extension ArtItem {
 
 extension Drama {
     // Resolve speaker tags with the same parser used for synthesis. Only commit a complete cast.
-    @discardableResult mutating func castEnsemble(allowCloud:Bool=true,local:[String]=SoundStage.installed.map(\.0),replaceAutomatic:Bool=false)throws->String {
+    @discardableResult mutating func castEnsemble(allowCloud:Bool=true,local:[String]=SoundStage.mandarin,replaceAutomatic:Bool=false)throws->String {
         var candidate=self
         try candidate.resolveVoiceFamilies()
         candidate.addScriptVoices()
@@ -160,9 +172,10 @@ extension Drama {
             if !fixed && assigned[name] != nil {continue}
             for i in groups[name] ?? [] {
                 let a=art[i]
-                guard let token=a.voiceToken else{continue}
+                guard let token=a.voiceToken,a.standardMandarinVoice else{continue}
                 let pinned=a.locked || a.automaticVoice==false || (a.external==true && a.automaticVoice==nil)
-                let keep = recorded.contains(a.id) || (!replaceAutomatic && a.automaticVoice==true && weights[name] != nil)
+                // 已有标准普通话自动音色跨批保留，不因台词权重或参演变化而换声。
+                let keep = recorded.contains(a.id) || (!replaceAutomatic && a.automaticVoice != false)
                 guard fixed ? pinned : keep else{continue}
                 if let old=assigned[name],old.voiceToken != token {
                     if !fixed {
@@ -192,7 +205,7 @@ extension Drama {
             guard assigned[name]==nil,let first=groups[name]?.first else{continue}
             var actor=art[first]
             // A silent extra may keep its previous voice only after speaking roles are covered.
-            if !replaceAutomatic,weights[name]==nil,actor.automaticVoice==true,
+            if !replaceAutomatic,weights[name]==nil,actor.automaticVoice==true,actor.standardMandarinVoice,
                let old=actor.voiceToken,used[old]==nil,pool.contains(where:{$0.id==old}) {
                 assigned[name]=actor;used[old]=name
                 continue
@@ -213,13 +226,19 @@ extension Drama {
             }
             else {art[i].speaker=nil;art[i].external=false;art[i].useQwen=false;art[i].qwenSpeaker=nil}
         }
+        if let n=narration,!n.standardMandarinVoice {narration=nil}
+        if let n=narrator,!SoundStage.allowsStandardMandarin(n) {narrator="Tingting"}
         let cloud=assigned.values.filter{$0.bridge?.qwen==true}.count
         return "独立音色 \(assigned.count) 人 · 千问 \(cloud) 人 · 其他 \(assigned.count-cloud) 人"
     }
 }
 
 extension Drama {
-    var narrationToken:String { narration?.voiceToken ?? narrator ?? "Tingting" }
+    var narrationToken:String {
+        if let n=narration,n.standardMandarinVoice,let t=n.voiceToken {return t}
+        if let n=narrator,SoundStage.allowsStandardMandarin(n),!n.clean.isEmpty {return n}
+        return "Tingting"
+    }
     private static let speakerAliases:[Set<String>]=[
         ["孩子","小孩","小孩子","小朋友","孩童","儿童"],
         ["小姑娘","小女孩","女童"],["小男孩","男童"],
@@ -255,13 +274,22 @@ extension Drama {
         guard !rows.isEmpty else{return []}
         var weight=rows.reduce(0){$0+max(3,$1.1.count)},left=r.frames
         var plan=[SpokenPart]()
+        let fallbackVoice=(narrator.flatMap{SoundStage.allowsStandardMandarin($0) ? $0:nil}) ?? "Tingting"
         for (a,text) in rows {
             let w=max(3,text.count),frames=left*w/weight
             guard frames>0 else{throw Issue("对白过多，请拆分镜头。")}
-            let sound=a?.speaker ?? narrator ?? "Tingting"
+            let sound=a?.speaker ?? fallbackVoice
+            let bridge=a == nil ? narration?.bridge:a?.bridge
+            let label=a?.name ?? "旁白"
+            if let b=bridge,b.qwen && !CloudVoice.isMandarin(b.id) {
+                throw Issue("「"+label+"」音色不是标准普通话，请重新匹配音色后再配音。")
+            }
+            if bridge == nil && !SoundStage.allowsStandardMandarin(sound) {
+                throw Issue("「"+label+"」音色不是标准普通话，请重新匹配音色后再配音。")
+            }
             let mood=r.delivery(plan.count)
             let pace=min(270,max(110,Int(Double(a?.pace ?? 180)*mood.scale)))
-            plan.append(SpokenPart(who:a?.id,text:text,voice:sound,rate:pace,offset:r.frames-left,frames:frames,bridge:a == nil ? narration?.bridge:a?.bridge,mood:mood.rawValue))
+            plan.append(SpokenPart(who:a?.id,text:text,voice:sound,rate:pace,offset:r.frames-left,frames:frames,bridge:bridge,mood:mood.rawValue))
             weight-=w;left-=frames
         }
         return plan
@@ -410,6 +438,7 @@ struct SpeechBridge:Sendable {
         let payload=try JSONSerialization.data(withJSONObject:fields)
         let data:Data
         if qwen {
+            guard CloudVoice.isMandarin(id) else{throw Issue("仅允许标准普通话音色，已停用方言和外语配音。")}
             guard let socket else{throw Issue("请在云端连接页连接优云后再生成千问配音。")}
             guard text.count<=200 else{throw Issue("千问单句限 200 字，请拆分台词。")}
             data=try await CloudVoice.request(payload,socket:socket)
@@ -495,11 +524,11 @@ struct DubEditor:View {
 
 enum CloudVoice {
     static let model="Qwen3-TTS-12Hz-1.7B-CustomVoice"
+    // 只保留标准普通话 CustomVoice 音色；Dylan（北京话）、Eric（四川话）及外语角色不再提供。
     static let speakers=[
-        ("Vivian","明亮女声"),("Serena","温柔女声"),("Uncle_Fu","低沉男声"),
-        ("Dylan","北京男声"),("Eric","四川男声"),("Ryan","英语男声 · 活力"),
-        ("Aiden","英语男声 · 明快"),("Ono_Anna","日语女声"),("Sohee","韩语女声")
+        ("Vivian","标准普通话 · 明亮女声"),("Serena","标准普通话 · 温柔女声"),("Uncle_Fu","标准普通话 · 低沉男声")
     ]
+    static func isMandarin(_ id:String)->Bool {speakers.contains{$0.0==id}}
     static func request(_ data:Data,socket:String)async throws->Data {
         try await Task.detached {
             let proc=Process(),input=Pipe(),output=Pipe()

@@ -69,17 +69,19 @@ def select_tempo(duration, speed, frames):
 
 
 def direction(mood):
-    return {
+    base = "必须使用标准普通话，禁止任何方言、口音和外语腔调；同一角色全程保持相同音色、音域和音质，不要改变音色。"
+    return base + {
         "轻声": "轻声克制，字音清楚，保持原声线。",
         "急切": "焦急紧凑，呼吸短促，保持原声线。",
-        "愤怒": "压住怒意，咬字有力，不尖叫。",
-        "哽咽": "略带哽咽，停顿自然，字音清楚。",
+        "愤怒": "压住怒意，咬字有力，不尖叫，保持原声线。",
+        "哽咽": "略带哽咽，停顿自然，字音清楚，保持原声线。",
         "释然": "放松释然，轻柔收尾，保持原声线。",
         "喜悦": "轻快明亮，带笑意，保持原声线。",
-    }.get(mood, "自然清晰的中文对白，语气符合标点和句意。")
+    }.get(mood, "自然清晰的中文对白，语气符合标点和句意，保持原声线。")
 
 
 def render(data, engine):
+    # 统一入参校验：只接受标准普通话 CustomVoice 音色。
     import torch
     import soundfile as sf
     from qwen_tts import Qwen3TTSModel
@@ -93,11 +95,22 @@ def render(data, engine):
         engine.append(Qwen3TTSModel.from_pretrained(str(ROOT / "model"), device_map="cuda:0",
                       dtype=torch.bfloat16, attn_implementation="sdpa"))
     model = engine[0]
-    if p["voice"].lower() not in [v.lower() for v in model.get_supported_speakers()]:
-        raise ValueError("invalid voice")
+    mandarin = {"vivian", "serena", "uncle_fu"}
+    if p["voice"].lower() not in mandarin or p["voice"].lower() not in [v.lower() for v in model.get_supported_speakers()]:
+        raise ValueError("voice must be standard Mandarin")
+    # 降低采样随机性并固定音色指令，避免同一角色跨句音色漂移；不同版本输出不稳定时保持兼容回退。
+    options = {}
+    try:
+        import inspect
+        params = inspect.signature(model.generate_custom_voice).parameters
+        for key, value in (("do_sample", True), ("temperature", 0.35), ("top_p", 0.8), ("top_k", 20)):
+            if key in params:
+                options[key] = value
+    except Exception:
+        options = {}
     with torch.inference_mode():
         wavs, sr = model.generate_custom_voice(text=text, speaker=p["voice"], language="Chinese",
-            instruct=direction(p.get("mood")), max_new_tokens=min(1024, 60+10*len(text)))
+            instruct=direction(p.get("mood")), max_new_tokens=min(1024, 60+10*len(text)), **options)
     import numpy as np
     audio = np.asarray(wavs[0], dtype="<f4").reshape(-1)
     if not audio.size or not np.all(np.isfinite(audio)) or np.max(np.abs(audio)) < .001:

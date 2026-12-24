@@ -54,16 +54,23 @@ enum Cinema {
         gen.maximumSize=CGSize(width:960,height:960)
         return gen
     }
-    static func aperture(_ image:CGImage)throws->Double? {
+    static func aperture(_ image:CGImage,multiple:Bool=false)throws->Double? {
         let request=VNDetectFaceLandmarksRequest()
         try VNImageRequestHandler(cgImage:image,options:[:]).perform([request])
         let faces=(request.results ?? []).filter{$0.confidence>0.5 && $0.boundingBox.width>0.065}
-        guard faces.count==1,let face=faces.first,let lips=face.landmarks?.innerLips,lips.pointCount>=5 else{return nil}
-        let pts=lips.normalizedPoints
-        let rect=face.boundingBox
-        let w=(pts.map(\.x).max()!-pts.map(\.x).min()!)*rect.width*CGFloat(image.width)
-        let h=(pts.map(\.y).max()!-pts.map(\.y).min()!)*rect.height*CGFloat(image.height)
-        return w>9 ? Double(h/w):nil
+        guard multiple ? !faces.isEmpty : faces.count==1 else{return nil}
+        var best:Double?
+        for face in faces {
+            guard let lips=face.landmarks?.innerLips,lips.pointCount>=5 else{continue}
+            let pts=lips.normalizedPoints
+            let rect=face.boundingBox
+            let w=(pts.map(\.x).max()!-pts.map(\.x).min()!)*rect.width*CGFloat(image.width)
+            let h=(pts.map(\.y).max()!-pts.map(\.y).min()!)*rect.height*CGFloat(image.height)
+            guard w>9 else{continue}
+            let value=Double(h/w)
+            best=max(best ?? value,value)
+        }
+        return best
     }
     static func delay(_ values:[Double?],length:Int)->Int? {
         let seen=values.compactMap{$0}
@@ -80,9 +87,8 @@ enum Cinema {
         guard let index,let first=values[index..<(index+length)].firstIndex(where:{($0 ?? 0)>floor}) else{return nil}
         return min(values.count-length,max(0,first-2))
     }
-    static func sync(_ r:Reel,_ url:URL,_ file:URL,_ size:CGSize)async throws->Int? {
-        let dur=try await AVURLAsset(url:file).load(.duration).seconds
-        guard dur.isFinite,dur>0,dur<Double(r.frames)/24 else{return nil}
+    static func mouthValues(_ r:Reel,_ size:CGSize)async throws->[Double?] {
+        guard let url=r.media?.url else{return [Double?](repeating:nil,count:r.frames)}
         let gen=generator(url)
         var values=[Double?](repeating:nil,count:r.frames)
         for n in stride(from:0,to:r.frames,by:2) {
@@ -92,11 +98,33 @@ enum Cinema {
             let transform=r.point(r.start+n).transform(full,size)
             let visible=CGRect(origin:.zero,size:size).applying(transform.inverted()).intersection(full)
             guard let crop=cg.cropping(to:visible) else{continue}
-            let opening=try autoreleasepool{try aperture(crop)}
+            let opening=try autoreleasepool{try aperture(crop,multiple:true)}
             values[n]=opening
             if n+1<values.count {values[n+1]=opening}
         }
-        return delay(values,length:Int(ceil(dur*24)))
+        return values
+    }
+    static func sync(_ r:Reel,_ url:URL,_ file:URL,_ size:CGSize)async throws->Int? {
+        let dur=try await AVURLAsset(url:file).load(.duration).seconds
+        guard dur.isFinite,dur>0,dur<=Double(r.frames)/24+0.04 else{return nil}
+        let values=try await mouthValues(r,size)
+        return delay(values,length:min(r.frames,Int(ceil(dur*24))))
+    }
+    // 多句对白按实际嘴部开合依次定位每句起声，避免仅按文本比例分配造成的音画错位。
+    static func syncStarts(_ r:Reel,_ lengths:[Int],_ leads:[Int],_ size:CGSize)async throws->[Int]? {
+        guard !lengths.isEmpty,lengths.count==leads.count else{return nil}
+        let values=try await mouthValues(r,size)
+        var cursor=0,starts=[Int]()
+        for (i,length) in lengths.enumerated() {
+            guard length>0,cursor<values.count,length<=values.count-cursor else{return nil}
+            let slice=Array(values[cursor...])
+            guard let offset=delay(slice,length:length) else{return nil}
+            let mouth=cursor+offset
+            let start=max(0,mouth-leads[i])
+            starts.append(start)
+            cursor=min(values.count,start+length)
+        }
+        return starts
     }
     static func luma(_ cg:CGImage)->[UInt8] {
         var bytes=[UInt8](repeating:0,count:64*36)
@@ -321,23 +349,36 @@ extension Drama {
         let people=identity(r)
         let spans=alignSpeech==true ? SpeechTiming.turns(r,people,lines.map(\.who)):[Range<Int>?](repeating:nil,count:lines.count)
         guard spans.contains(where:{$0 != nil}) || marked.contains(where:{$0 != nil}) else{return nil}
-        var targets=[Int](),lengths=[Int](),leads=[Int]()
-        for (i,line) in lines.enumerated() {
+        var lengths=[Int](),leads=[Int](),durations=[Double]()
+        for line in lines {
             try Task.checkCancellation()
             let duration=try await AVURLAsset(url:line.file).load(.duration).seconds
             guard duration.isFinite,duration>0,duration<=Double(line.frames)/24+0.04 else{return nil}
-            let head=SpeechTiming.lead(line.file)
-            leads.append(head)
+            durations.append(duration)
+            leads.append(SpeechTiming.lead(line.file))
             lengths.append(Int(ceil(duration*24)))
+        }
+        var detected:[Int]?
+        // 手动逐句标记优先；否则用实际嘴部开合定位，失败时退回分镜时间段或按句分配。
+        if !marked.contains(where:{$0 != nil}),let size=VideoFormat(rawValue:width)?.size,r.media != nil {
+            do {detected=try await Cinema.syncStarts(r,lengths,leads,size)}
+            catch is CancellationError {throw CancellationError()}
+            catch {}
+        }
+        var targets=[Int]()
+        for (i,line) in lines.enumerated() {
+            if let detected {targets.append(detected[i]);continue}
             let target=marked[i] ?? spans[i]?.lowerBound
-            targets.append(target.map{$0-head} ?? r.speechWindow(line,duration).lowerBound)
+            targets.append(target.map{$0-leads[i]} ?? r.speechWindow(line,durations[i]).lowerBound)
         }
         guard let windows=SpeechTiming.place(targets,lengths,r.frames) else{return nil}
         let notes=windows.indices.map{i -> String in
             let who=people.first{$0.id==lines[i].who}?.name ?? "画外音"
             let start=windows[i].lowerBound+leads[i]
             var label=who+" · 第 \(i+1) 句 · 起声 \(start) 帧"
-            if let pin=marked[i] {
+            if detected != nil {
+                label+=" · 按嘴部开合检测定位"
+            }else if let pin=marked[i] {
                 label+=" · 指定开口 "+String(pin)+" 帧"
                 if abs(start-pin)>1 {label+=" · 片长或相邻台词限制，请复核"}
             }else if let span=spans[i] {

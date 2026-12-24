@@ -64,7 +64,11 @@ extension Reel {
     func speechWindow(_ line:DubLine,_ duration:Double)->Range<Int> {
         let room=line.frames
         let length=min(room,Int(ceil(duration*24)))
-        let shift=min(max(0,dialogueDelay ?? 7),max(0,room-length))
+        let lead=SpeechTiming.lead(line.file)
+        // 没有手动延时时，扣除音频片头静音，让真正起声落在分配时段起点；上限仍保证完整放入本句时段。
+        let lower=max(-line.offset,-lead)
+        let upper=max(lower,room-length)
+        let shift=min(max(lower,dialogueDelay ?? -lead),upper)
         let start=line.offset+shift
         return start..<(line.offset+min(room,shift+length+5))
     }

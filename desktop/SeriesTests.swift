@@ -1007,7 +1007,20 @@ import SwiftUI
     precondition(extras.art[1].speaker=="only" && extras.art[0].voiceToken==nil)
     var mix=Drama(art:[ArtItem(name:"奶奶"),ArtItem(name:"北京大叔"),ArtItem(name:"温柔女声")])
     try mix.castEnsemble(local:["Grandma","Sandy"])
-    precondition(mix.art[0].speaker=="Grandma" && mix.art[1].qwenSpeaker=="Dylan" && mix.art[2].qwenSpeaker=="Serena")
+    precondition(mix.art[0].speaker=="Grandma" && mix.art[1].qwenSpeaker=="Uncle_Fu" && mix.art[2].qwenSpeaker=="Serena")
+    // 音色池只保留标准普通话，方言与非遗留音色在重新匹配时被替换，已有自动音色跨批保持。
+    let mandarinPool=VoiceOption.library([],local:["Tingting","Meijia","Sinji","Flo (中文（台湾）)"],allowCloud:true)
+    precondition(!mandarinPool.contains{["Meijia","Sinji","Flo (中文（台湾）)","Dylan","Eric"].contains($0.name)})
+    precondition(CloudVoice.isMandarin("Vivian") && !CloudVoice.isMandarin("Dylan") && !CloudVoice.isMandarin("Eric"))
+    var legacy=Drama(art:[ArtItem(name:"沈绫",speaker:"Meijia",automaticVoice:true),ArtItem(name:"六名女武师",speaker:"Flo (中文（台湾）)",automaticVoice:true)])
+    try legacy.castEnsemble(allowCloud:false,local:["Tingting","Sandy (中文（中国大陆）)","Flo (中文（中国大陆）)"])
+    precondition(legacy.art.allSatisfy{$0.standardMandarinVoice} && !legacy.art.contains{$0.speaker=="Meijia" || $0.speaker=="Flo (中文（台湾）)"})
+    var stable=Drama(parts:[Chapter(shots:[Reel(caption:"甲：你好")])],art:[ArtItem(name:"甲")])
+    try stable.castEnsemble(allowCloud:false,local:["Tingting","Sandy (中文（中国大陆）)"])
+    let stableToken=stable.art[0].voiceToken
+    stable.parts[0].shots.append(Reel(caption:"甲：再见"))
+    try stable.castEnsemble(allowCloud:false,local:["Tingting","Sandy (中文（中国大陆）)"])
+    precondition(stable.art[0].voiceToken==stableToken)
     var narrator=ArtItem(name:"旁白")
     VoiceOption.library([]).first{$0.name=="Vivian"}!.apply(&narrator)
     mix.narration=narrator

@@ -257,10 +257,24 @@ extension Drama {
         }
         return nil
     }
+
+    // 上游暂缓或回执未确认时的降级开拍：同一场景连续性与系统自动接尾帧可改为参考图/首帧独立开拍，
+    // 不再让整条同场链等待上游修复；人工尾帧、match/continue 硬接、屏幕回放和修复锚点仍必须等上游。
+    func waitingFallback(_ e:Int,_ i:Int)->Bool {
+        guard parts.indices.contains(e),parts[e].shots.indices.contains(i) else{return false}
+        let shot=parts[e].shots[i]
+        guard shot.job==nil else{return false}
+        let link=shot.link?.transition ?? ""
+        guard !ScreenReplay.requested(shot.framePrompt),shot.qcRepair?.anchorEntry != true,
+              !["match","continue"].contains(link) else{return false}
+        if shot.tail {return shot.autoTail == true}
+        guard let (n,j)=previousIndex(e,i) else{return false}
+        return (n==e && sameSet(e,j,i)) || continuitySource(e,i) != nil
+    }
 }
 extension Reel {
     var isHeldShot:Bool {
-        job==nil && !accepted && (status.hasPrefix("暂缓质检") || status.hasPrefix("等待接镜") || media?.inspection != nil || needsRepair || blockedRepairChoice != nil && blockedRepairChoice==choice)
+        job==nil && !accepted && (status.hasPrefix("暂缓质检") || status.hasPrefix("暂缓处理") || status.hasPrefix("等待接镜") || media?.inspection != nil || needsRepair || blockedRepairChoice != nil && blockedRepairChoice==choice)
     }
 }
 

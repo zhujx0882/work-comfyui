@@ -12,14 +12,15 @@ struct VoiceOption: Identifiable {
     static func library(_ items:[ArtItem], local:[String]=SoundStage.installed.map(\.0), allowCloud:Bool=true)->[Self] {
         let styles=["Grandma":"年长女声","Grandpa":"年长男声","Sandy":"活力女声","Shelley":"明快女声",
                     "Flo":"成熟女声","Tingting":"自然女声","Eddy":"活力男声","Reed":"沉稳男声",
-                    "Rocko":"粗犷男声","Meijia":"自然女声","Sinji":"自然女声"]
-        var result=local.map { name in
+                    "Rocko":"粗犷男声"]
+        // 只提供标准普通话音色：方言、台湾国语、粤语和外语系统音色一律不进入音色池。
+        var result=local.filter{SoundStage.allowsStandardMandarin($0)}.map { name in
             let short=name.components(separatedBy:" (")[0]
             let area=SoundStage.label(name).components(separatedBy:" · ").last ?? ""
             return Self(name:name,traits:area+" "+(styles[short] ?? ""))
         }
         if allowCloud {
-            for (id,description) in CloudVoice.speakers {
+            for (id,description) in CloudVoice.speakers where CloudVoice.isMandarin(id) {
                 result.append(Self(name:id,traits:description,service:SpeechBridge(model:CloudVoice.model,id:id,port:0,qwen:true)))
             }
         }
@@ -40,10 +41,9 @@ struct VoiceOption: Identifiable {
         else if has("中年|成熟|姨|妈妈"){result.append(("成熟",20))}
         else if has("年轻|少年|活泼|元气|活力|孩子|小孩|女孩"){result.append(("活力",14))}
         for (pattern,word) in [("温柔|轻柔|温婉","温柔"),("清亮|明亮|清脆","明亮"),("低沉|浑厚","低沉"),("明快|爽朗","明快"),("沉稳|稳重","沉稳"),("粗犷","粗犷")] where has(pattern){result.append((word,30))}
-        for dialect in dialects where text.contains(dialect){result.append((dialect,85))}
         return result
     }
-    static let dialects=["粤语","台湾","北京","四川","日语","韩语","英语"]
+    static let dialects=["粤语","台湾","北京","四川","方言","口音","日语","韩语","英语"]
     func score(_ hints:[(String,Int)])->Int {
         var value=0
         for (word,weight) in hints where traits.contains(word){value+=weight}
@@ -51,6 +51,9 @@ struct VoiceOption: Identifiable {
         return value
     }
     func apply(_ actor:inout ArtItem,automatic:Bool=false){
+        if let service {
+            if service.qwen && !CloudVoice.isMandarin(service.id) {return}
+        }else if !SoundStage.allowsStandardMandarin(name){return}
         actor.automaticVoice=automatic
         actor.external=service != nil
         actor.useQwen=service?.qwen==true
@@ -82,7 +85,7 @@ struct VoiceOption: Identifiable {
                 player=try AVAudioPlayer(contentsOf:url)
                 guard player?.play()==true else{throw Issue("无法播放样音")}
             }else{
-                guard v.service==nil,SoundStage.installed.contains(where:{$0.0==v.name}) else{return}
+                guard v.service==nil,SoundStage.installed.contains(where:{$0.0==v.name}),SoundStage.allowsStandardMandarin(v.name) else{return}
                 let p=Process()
                 p.executableURL=URL(fileURLWithPath:"/usr/bin/say")
                 p.arguments=["-v",v.name,"风又来了。走吧，我们一起去看海。"]
@@ -128,8 +131,8 @@ struct VoiceLibrary:View {
                 Spacer()
                 Button("完成"){dismiss()}.keyboardShortcut(.cancelAction)
             }
-            Text("千问播放本机样音，正式配音时才使用优云。Mac 试听由系统朗读。").foregroundStyle(.secondary)
-            TextField("搜索名称、声线、口音或来源",text:$query).textFieldStyle(.roundedBorder)
+            Text("仅提供标准普通话音色，已过滤方言和外语。千问播放本机样音，正式配音时才使用优云。Mac 试听由系统朗读。").foregroundStyle(.secondary)
+            TextField("搜索名称、声线或来源",text:$query).textFieldStyle(.roundedBorder)
             if !audio.warning.isEmpty {Text(audio.warning).foregroundStyle(.orange)}
             ScrollView {
                 if results.isEmpty {Text("没有匹配的音色").padding()}

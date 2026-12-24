@@ -1014,7 +1014,7 @@ private struct OrderPanel:View {
                 }
             }
             if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}
-            Text("统计本批镜头、资产和手动排队项，同一项修复只计一次。退出应用会清空手动等待项。质检未通过时继续独立镜头，依赖镜头暂缓。回执不明或服务异常时暂停。").font(.caption).foregroundStyle(.secondary)
+            Text("统计本批镜头、资产和手动排队项，同一项修复只计一次。退出应用会清空手动等待项。质检未通过、需修复或单个镜头异常时先跑完本批其余独立镜头，再在问题待处理中集中处理；依赖镜头暂缓，回执不明只核对不重发，手动暂停或停止立即生效。").font(.caption).foregroundStyle(.secondary)
         }.padding(20).frame(width:840,height:570)
         .onAppear{chapter=d.episode;video=d.step==2}
         .alert("加入生成队列？",isPresented:Binding(get:{confirm != nil},set:{if !$0{confirm=nil}}),presenting:confirm){item in
