@@ -31,29 +31,84 @@ extension String {
     var normalized:String {lowercased().filter{$0.isLetter || $0.isNumber}}
 }
 enum Vault {
-    static func query(_ key:String)->Obj {
-        [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"studio.zhijia.yun",kSecAttrAccount as String:key]
+    static let service="studio.zhijia.yun"
+    private static let lock=NSRecursiveLock()
+    nonisolated(unsafe) static var folder:URL?
+    nonisolated(unsafe) static var legacyReader:((String)->String?)? = { keychainGet($0) }
+    nonisolated(unsafe) private static var tried:Set<String>=[]
+    private struct State:Codable {var items:[String:String]=[:]; var settled:[String]=[]}
+    private static var base:URL {
+        folder ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("智驾AI/Vault",isDirectory:true)
     }
-    static func get(_ key:String)->String {
+    private static var file:URL { base.appendingPathComponent("secrets.json") }
+    static func query(_ key:String)->Obj {
+        [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:service,kSecAttrAccount as String:key]
+    }
+    private static func keychainGet(_ key:String)->String? {
         var q=query(key), value:CFTypeRef?
         q[kSecReturnData as String]=true
-        guard SecItemCopyMatching(q as CFDictionary,&value)==errSecSuccess, let d=value as? Data else{return ""}
-        return String(decoding:d,as:UTF8.self)
+        let code=SecItemCopyMatching(q as CFDictionary,&value)
+        if code==errSecSuccess,let d=value as? Data {return String(decoding:d,as:UTF8.self)}
+        if code==errSecItemNotFound {return ""}
+        return nil
+    }
+    private static func write(_ state:State) throws {
+        let fm=FileManager.default
+        try fm.createDirectory(at:base,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
+        try fm.setAttributes([.posixPermissions:0o700],ofItemAtPath:base.path)
+        let data=try JSONEncoder().encode(state)
+        let tmp=base.appendingPathComponent(".secrets.\(UUID().uuidString)")
+        try data.write(to:tmp)
+        defer{try? fm.removeItem(at:tmp)}
+        try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:tmp.path)
+        if fm.fileExists(atPath:file.path) {
+            _=try fm.replaceItemAt(file,withItemAt:tmp)
+        } else {
+            try fm.moveItem(at:tmp,to:file)
+        }
+        try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+        var url=file
+        var values=URLResourceValues()
+        values.isExcludedFromBackup=true
+        try? url.setResourceValues(values)
+    }
+    private static func readState()->State {
+        if let data=try? Data(contentsOf:file),let state=try? JSONDecoder().decode(State.self,from:data) {return state}
+        return State()
+    }
+    private static func settle(_ state:inout State,_ key:String) {if !state.settled.contains(key){state.settled.append(key)}}
+    static func get(_ key:String)->String {
+        lock.lock(); defer{lock.unlock()}
+        var state=readState()
+        if let value=state.items[key] {return value}
+        if state.settled.contains(key) || tried.contains(key) {return ""}
+        tried.insert(key)
+        guard let old=legacyReader?(key) else {return ""}
+        settle(&state,key)
+        if !old.isEmpty {state.items[key]=old}
+        try? write(state)
+        return old
     }
     static func put(_ key:String,_ text:String) throws {
-        let q=query(key)
+        lock.lock(); defer{lock.unlock()}
+        var state=readState()
+        settle(&state,key)
         if text.isEmpty {
-            let code=SecItemDelete(q as CFDictionary)
-            if code != errSecSuccess && code != errSecItemNotFound {throw Issue("钥匙串删除失败。")}
+            state.items.removeValue(forKey:key)
+            do {try write(state)} catch {throw Issue("本机凭据保存失败，请检查“Application Support/智驾AI/Vault”目录权限。")}
+            var q=query(key)
+            q[kSecUseAuthenticationUI as String]=kSecUseAuthenticationUIFail
+            SecItemDelete(q as CFDictionary)
             return
         }
-        var fields:Obj=[kSecValueData as String:Data(text.utf8),kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
-        var code=SecItemUpdate(q as CFDictionary,fields as CFDictionary)
-        if code==errSecItemNotFound {
-            fields.merge(q){a,_ in a}
-            code=SecItemAdd(fields as CFDictionary,nil)
-        }
-        if code != errSecSuccess {throw Issue("钥匙串保存失败，请检查本机授权。")}
+        state.items[key]=text
+        do {try write(state)} catch {throw Issue("本机凭据保存失败，请检查“Application Support/智驾AI/Vault”目录权限。")}
+    }
+    static func resetForTests(folder:URL,legacy:((String)->String?)?) {
+        lock.lock(); defer{lock.unlock()}
+        self.folder=folder
+        self.legacyReader=legacy
+        tried=[]
     }
 }
 final class NoRedirect:NSObject,URLSessionTaskDelegate {

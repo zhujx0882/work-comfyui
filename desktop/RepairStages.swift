@@ -97,8 +97,9 @@ extension Drama {
         let stop=plan.stopReason(after:previous)
         let motion=plan.useTarget
         let recurringMotion=motion && previous?.useTarget==true && previous?.board==false
+        let ladderSplit=report.splitRequested==true
         guard previous?.splitAt==nil else{throw Issue.shot("拆镜合成仍未通过质检，已保留全部片段，请核对接点。")}
-        if recurringMotion && smartDispatch,let cut=shot.repairCut() {
+        if (recurringMotion || ladderSplit) && smartDispatch,let cut=shot.repairCut() {
             guard limit-used>=2 else{throw Issue.shot("拆镜修复需 2 次视频尝试，超出本镜质检重做上限。已保留原片。")}
             plan.splitAt=cut;plan.secondPart=false
         }else if let stop,!(smartDispatch && motion && previous?.useTarget==false && shot.repairCut() != nil) {
@@ -315,16 +316,46 @@ extension Director {
         let snapshot=book,r=book.parts[e].shots[i]
         let delivered=job.workflowCalls?.compactMap(\.delivery).last(where:{$0.isVideo != board})?.text
         let text=delivered ?? (board ? job.dispatchInfo?.text:nil) ?? r.framePrompt
-        let input=book.repairBrief(e,i,report:report,stage:stage,sent:text)
+        var input=book.repairBrief(e,i,report:report,stage:stage,sent:text)
+        let audits=r.repairAudit ?? []
+        let suspects=RepairLadder.suspectAssets(book,e,i,defects:report.defects)
+        let ladder=RepairLadder.decide(report:report,stage:stage,board:board,audits:audits,used:used,limit:limit,
+            previousTactics:Set([previous?.remedy?.tactic].compactMap{$0}),suspectAssets:suspects.map(\.id),
+            splitAvailable:RepairLadder.splitAvailable(r),
+            bonus:LearningLoop.bonus(audits:audits))
+        input["修复阶梯"]=ladder.label
+        input["建议策略顺序"]=LearningLoop.guidance(audits:audits,defects:report.defects,board:board)
+        if !suspects.isEmpty {
+            input["待核查参考图"]=suspects.map(\.name)
+            input["资产处理约束"]="先核查这些参考图是否与设定一致；系统生成且未锁定的参考图可列入调整，锁定或手工图不得改动。"
+        }
+        // 4.50.1：阶梯结论先过硬闸门；只有明确可执行的策略或拆镜才继续提交。
+        let splitApplies = !board && book.smartDispatch && RepairLadder.splitAvailable(r)
+        switch RepairLadder.enforce(ladder,suspectNames:suspects.map(\.name),splitApplies:splitApplies) {
+        case .remedy(let tactic):
+            input["本轮优先策略"]=RepairLadder.tacticLabel(tactic)
+        case .split:
+            var updated=report
+            updated.splitRequested=true
+            return updated
+        case .block(let why):
+            throw Issue.shot(why)
+        }
         let rules="你是分镜修复员。只返回 JSON 对象，根字段为 remedy。质检结论不可改动。以当前送绘时刻为准，保护已正确的动作、角色和道具。历史仅用来排除无效做法。没有图像坐标依据，不能选择 patch。"+ShotRemedy.contract
         message="第 \(e+1) 集第 \(i+1) 镜 · DeepSeek 分析"+stage+" · 修复 \(used+1)/\(limit)"
         s.shotBatch?.label=message
-        let result=try await s.duringAssetRepair {
-            try await service.writingReply(model:model,rules:rules,input:input)
+        var payload=input
+        var fix:ShotRemedy?
+        for pass in 0..<2 {
+            let result=try await s.duringAssetRepair {
+                try await service.writingReply(model:model,rules:rules,input:payload)
+            }
+            guard !Task.isCancelled,!stop,!s.pause,book==snapshot,s.model==model,Recovery.shared.enabled else{throw CancellationError()}
+            if let parsed=RemedyRetry.usable(result,report:report,board:board) {fix=parsed;break}
+            if pass==0 {payload=RemedyRetry.correctionInput(input)}
         }
-        guard !Task.isCancelled,!stop,!s.pause,book==snapshot,s.model==model,Recovery.shared.enabled else{throw CancellationError()}
-        guard let fix=ShotRemedy.read(result["remedy"],report:report,board:board),fix.tactic != "patch" else{
-            throw Issue.shot(stage+"修复方案格式无效，已停止重复提交。"+report.reason)
+        guard let fix else{
+            throw Issue.shot(stage+"修复方案格式无效，已重试一次，已停止重复提交。"+report.reason)
         }
         var updated=report
         updated.remedy=fix
@@ -339,6 +370,7 @@ extension Drama {
         }
         let past=(r.repairAudit ?? []).suffix(5).map{["阶段":$0.stage,"方法":$0.method,"上次改动":$0.change,"结果":String($0.reason.prefix(500))]}
         return ["阶段":stage,"本镜":r.framePrompt,"实际送绘或本地计划":sent,"绑定资产":assets,"质检":report.reason,
+                "通用修复要求":RepairNote.instruction(report.reason,extra:report.correction),
                 "缺陷":report.defects.map(\.rawValue),"修正建议":report.correction,"历史":past,"画风":look(r)]
     }
 }

@@ -135,7 +135,7 @@ extension Drama {
                           Recovery.shared.enabled,book.retry,viewBudget>0 else{waiting.append(view.rawValue);break}
                     let advice=try await planAssetRepair(s,a,next:current.recipe.prompt,guide:current)
                     remedy=advice
-                    fix=block.result.fix+" "+advice.instruction;attempt+=1;row=nil
+                    fix=block.result.repairInstruction+" "+advice.instruction;attempt+=1;row=nil
                 }
             }
         }

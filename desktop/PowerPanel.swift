@@ -66,7 +66,7 @@ struct PowerPanel: View {
                     TextField("项目 ID · org-…",text:$s.projectID)
                 }
                 HStack{
-                    Button("验证并保存到钥匙串"){s.perform{try await s.bindCloud()}}.solid()
+                    Button("验证并保存到本机"){s.perform{try await s.bindCloud()}}.solid()
                         .disabled(s.cloudPublic.clean.isEmpty || s.cloudPrivate.clean.isEmpty || s.instanceID.clean.isEmpty)
                     Text("只读验证，不开机。请使用独立的最小权限密钥。").font(.callout).foregroundStyle(.secondary)
                 }

@@ -261,7 +261,7 @@ struct JointRepairCase {
         let assets=book.visualAssets(r).map{["名称":$0.name,"类型":$0.kind,"设定":r.forThisShot($0).detail]}
         let names=book.art.filter{$0.kind=="角色"}.map(\.name)
         input=["本镜":r.framePrompt,"收势":r.captureOnly.exitText,"绑定":assets,"角色库":names,
-               "最新结论":current?.reason ?? "无当前质检","本轮缺陷":current?.defects.map(\.rawValue) ?? [],
+               "最新结论":current?.reason ?? "无当前质检","通用修复要求":current.map{RepairNote.instruction($0.reason)} ?? "","本轮缺陷":current?.defects.map(\.rawValue) ?? [],
                "上次实施":last?.qcRepair?.advice ?? "","更早记录仅用于排除旧问题":history,
                "候选参考":book.pictures(r).map(\.name),"预检":check.summary]
         key=Evo.hash(book.fingerprint(e,i)+(last?.id.uuidString ?? "")+check.summary+(current?.reason ?? "")+names.joined(separator:"|"))

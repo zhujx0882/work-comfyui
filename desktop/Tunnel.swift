@@ -115,6 +115,22 @@ import AppKit
             FileHandle.standardOutput.write(Data(buf.prefix(n)))
             exit(0)
         }
+        if (CommandLine.arguments.count==2 || CommandLine.arguments.count==3),CommandLine.arguments[1]=="--pipeline-audit" {
+            let project=CommandLine.arguments.count==3 ? CommandLine.arguments[2]:nil
+            Task { @MainActor in
+                do {print(try PipelineAudit.command(project:project));exit(0)}
+                catch {print((error as? Issue)?.text ?? error.localizedDescription);exit(1)}
+            }
+            RunLoop.main.run();return
+        }
+        if (CommandLine.arguments.count==2 || CommandLine.arguments.count==3),CommandLine.arguments[1]=="--repair-replay" {
+            let project=CommandLine.arguments.count==3 ? CommandLine.arguments[2]:nil
+            Task { @MainActor in
+                do {print(try PipelineAudit.replayCommand(project:project));exit(0)}
+                catch {print((error as? Issue)?.text ?? error.localizedDescription);exit(1)}
+            }
+            RunLoop.main.run();return
+        }
         if CommandLine.arguments.count==2,["--evo-import","--evo-audit","--evo-test","--evo-tick","--evo-preview","--evo-sources","--evo-chart","--evo-now"].contains(CommandLine.arguments[1]) {
             Task { @MainActor in
                 do {try await EvoLab.command(CommandLine.arguments[1]);exit(0)}

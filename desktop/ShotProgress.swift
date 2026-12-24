@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SamplingProgress {
     let receipt:String
@@ -191,7 +192,49 @@ struct ShotGaugePanel:View {
 }
 
 struct ShotConcern:Identifiable {
+    enum Group:String,CaseIterable {
+        case blockedAsset="参考图待核查",blockedManual="需调整后重跑",frame="引导帧质检",video="视频质检",preflight="FLUX 定格预检",repair="修复方案",cloud="云端失败",asset="资产",other="其他问题",waiting="等待上游"
+        static let order:[Group]=[.blockedAsset,.blockedManual,.frame,.video,.preflight,.repair,.cloud,.asset,.other,.waiting]
+    }
     let part:UUID,id:UUID,location:String,reason:String,action:String,waiting:Bool
+    var assets:[UUID]=[]
+    static func classify(_ reason:String,waiting:Bool)->Group {
+        if waiting {return .waiting}
+        if reason.contains("需先核查参考图资产") {return .blockedAsset}
+        if reason.contains("已暂停自动重绘") || reason.contains("停止重做") || reason.contains("建议按动作分段拆镜") {return .blockedManual}
+        if reason.hasPrefix("标准图待处理") || reason.hasPrefix("等待对照图") || reason.contains("等待参考图修复") {return .asset}
+        if reason.contains("FLUX 定格预检") {return .preflight}
+        if reason.contains("云端明确返回了失败") || reason.contains("显存不足") {return .cloud}
+        if reason.contains("修复方案格式无效") || reason.contains("修复预检") {return .repair}
+        if reason.contains("帧未通过") || reason.contains("帧已达质检重做上限") || reason.contains("帧同类问题") || reason.contains("引导图修复") {return .frame}
+        if reason.contains("质检") {return .video}
+        return .other
+    }
+    var group:Group {Self.classify(reason,waiting:waiting)}
+    static func groupHint(_ group:Group)->String {
+        switch group {
+        case .blockedAsset:return "先到「02 资产制作」核对点名的参考图：图不对就重绘或重新绑定，图没问题就复核并锁定；处理后再回本镜调整并续跑。"
+        case .blockedManual:return "自动重绘已暂停：在「03 分镜与拍摄」修改首帧描述、参考图或站位，必要时按动作拆镜后再续跑。"
+        case .frame:return "先用参考图、站位或动作分段解决，再重新绘制；不要原地重复重做。"
+        case .video:return "核对候选片、分镜动作和接续；可拆镜或改选片，不重复抽卡。"
+        case .preflight:return "修改分镜文字的动作、帧号或参考图后重新预检，此项未提交绘图。"
+        case .repair:return "先看修复预检或格式提示，调整后手动“按意见重做”一次。"
+        case .cloud:return "到任务中心核对云端明确失败原因（节点或显存），确认后再重做。"
+        case .asset:return "在资产制作复核对应标准图，通过后上游镜头才会续拍。"
+        case .waiting:return "等待上游镜头通过后自动续拍，无需单独重绘。"
+        case .other:return "在分镜与拍摄核对原因和候选片。"
+        }
+    }
+    struct Grouped:Identifiable {
+        let group:Group,rows:[ShotConcern]
+        var id:String {group.rawValue}
+    }
+    static func grouped(_ rows:[ShotConcern])->[Grouped] {
+        Group.order.compactMap{group in
+            let list=rows.filter{$0.group==group}
+            return list.isEmpty ? nil:Grouped(group:group,rows:list)
+        }
+    }
     static func collect(_ book:Drama,ids:Set<UUID>?=nil)->[Self] {
         var roots=[Self](),waiting=[Self]()
         for (e,chapter) in book.parts.enumerated(){
@@ -206,6 +249,8 @@ struct ShotConcern:Identifiable {
                 var action="请在分镜与拍摄核对候选片和提示词。"
                 if depends {action="先处理上游，复核通过后续跑本镜。"}
                 else if asset {action="在资产制作复核对应标准图，通过后再续跑。"}
+                else if why.contains("需先核查参考图资产"){action="先到「02 资产制作」核对点名的参考图：图不对就重绘或重新绑定，图没问题就复核并锁定；处理后再回本镜调整续跑。"}
+                else if why.contains("已暂停自动重绘") || why.contains("停止重做"){action="自动重绘已暂停：在「03 分镜与拍摄」修改首帧描述、参考图或站位，必要时按动作拆镜后再续跑。"}
                 else if r.job != nil {action="先核对原任务回执与下载状态，避免重复提交。"}
                 else if why.contains("中间帧未通过"){action="核对中间帧的动作时刻、站位和道具归属，再修复本镜。"}
                 else if why.contains("首帧未通过"){action="先核对首帧的参考图和站位，再修复首帧。"}
@@ -214,15 +259,362 @@ struct ShotConcern:Identifiable {
                     if let cause=report.rootCause,!cause.clean.isEmpty {detail.append("原因 · "+cause)}
                     if !report.correction.clean.isEmpty {action="建议修改 · "+report.correction}
                 }
-                let row=Self(part:chapter.id,id:r.id,location:"第 \(e+1) 集第 \(i+1) 镜 · "+r.scene,reason:detail.filter{!$0.isEmpty}.joined(separator:"\n"),action:action,waiting:depends)
+                let row=Self(part:chapter.id,id:r.id,location:"第 \(e+1) 集第 \(i+1) 镜 · "+r.scene,reason:detail.filter{!$0.isEmpty}.joined(separator:"\n"),action:action,waiting:depends,assets:namedAssets(why,book))
                 if depends {waiting.append(row)}else{roots.append(row)}
             }
         }
         return roots+waiting
     }
+    // 只解析硬闸门文案里点名的参考图：“需先核查参考图资产（甲、乙）”。
+    static func namedAssets(_ reason:String,_ book:Drama)->[UUID] {
+        guard let start=reason.range(of:"需先核查参考图资产（") else{return []}
+        let tail=reason[start.upperBound...]
+        guard let end=tail.firstIndex(of:"）") else{return []}
+        let names=tail[..<end].split(separator:"、").map{String($0).trimmingCharacters(in:.whitespaces)}
+        var ids=[UUID]()
+        for name in names {
+            if let a=book.art.first(where:{$0.name==name}),!ids.contains(a.id){ids.append(a.id)}
+        }
+        return ids
+    }
+    // 一键复核处理有图、未锁定且没有有效待核对任务的点名资产；未提交的残留任务可一并解除后复核。
+    static func lockableAssets(_ ids:[UUID],_ book:Drama,jobs:[Project]=Project.read())->[ArtItem] {
+        ids.compactMap{id in book.art.first{$0.id==id}}.filter{!$0.locked && $0.kind != "声线" && $0.image != nil && ($0.pendingImage == nil || $0.unsubmittedStandardJob(jobs) != nil)}
+    }
     static func summary(_ rows:[Self])->String {
         let wait=rows.filter(\.waiting).count
         return "\(rows.count) 镜需检查 · 直接问题 \(rows.count-wait) · 等待前置 \(wait)"
+    }
+}
+
+struct AssetRepairOutcome {
+    var locked=[String](),repaired=[String](),failed=[String]()
+}
+
+@MainActor extension Director {
+    // 仅解除从未取得回执、也未开始的标准图任务；已有回执的任务必须先去任务中心核对。
+    func discardUnsubmittedPending(_ id:UUID) throws -> String {
+        guard let k=book.art.firstIndex(where:{$0.id==id}),let pending=book.art[k].pendingImage,
+              let job=book.art[k].unsubmittedStandardJob(Project.read()) else {
+            throw Issue("该任务已有云端回执或结果，请先在任务中心核对，不能直接解除。")
+        }
+        var task=job
+        task.status="未提交 · 已解除资产占用"
+        try? task.save()
+        book.art[k].pendingImage=nil
+        try save()
+        return "已解除未提交任务 · "+book.art[k].name
+    }
+    // 复核点名资产：通过即锁定；未通过把质检原因写入提示词自动重绘并复核，仍失败则保留待处理。
+    func autoRepairAndLock(_ s:Studio,ids:[UUID]) async throws -> AssetRepairOutcome {
+        var out=AssetRepairOutcome()
+        for id in ids {
+            guard let initial=book.art.first(where:{$0.id==id}),!initial.locked,initial.kind != "声线",initial.image != nil else{continue}
+            if initial.pendingImage != nil {
+                if initial.unsubmittedStandardJob(Project.read()) != nil {
+                    do { message=try discardUnsubmittedPending(id) }
+                    catch { out.failed.append(initial.name+"："+error.localizedDescription);continue }
+                } else {
+                    out.failed.append(initial.name+"：存在待核对标准图任务，请先到任务中心核对回执")
+                    continue
+                }
+            }
+            guard let a=book.art.first(where:{$0.id==id}),!a.locked,a.kind != "声线",a.image != nil,a.pendingImage == nil else{continue}
+            do {
+                _=try await inspectPicture(s,a,style:book.style,force:true)
+                guard let k=book.art.firstIndex(where:{$0.id==id}) else{continue}
+                book.art[k].locked=true
+                try save()
+                out.locked.append(a.name)
+            }catch let blocked as PictureBlocked {
+                guard blocked.result.verdict=="fail" else{out.failed.append(a.name+"："+blocked.result.label);continue}
+                message="自动修复 · "+a.name+" · "+blocked.result.reason
+                do {
+                    try await standard(s,id:id,fix:blocked.result.repairInstruction)
+                    guard let k=book.art.firstIndex(where:{$0.id==id}),let check=book.lastCheck(id),check.file==book.art[k].image,check.admitted else{
+                        out.failed.append(a.name+"：重绘后仍未通过");continue
+                    }
+                    book.art[k].locked=true
+                    try save()
+                    out.repaired.append(a.name)
+                }catch {
+                    out.failed.append(a.name+"："+error.localizedDescription)
+                }
+            }catch {
+                out.failed.append(a.name+"："+error.localizedDescription)
+            }
+        }
+        return out
+    }
+}
+
+struct BulkAssetReviewButton:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    let ids:[UUID]
+    var label:String? = nil
+    let enabled:Bool
+    @State private var confirm=false
+    private var active:Bool {enabled && !s.busy && !d.automated && !s.directing && !ids.isEmpty}
+    var body:some View {
+        Button(label ?? "一键复核并锁定 · \(ids.count) 项"){confirm=true}
+            .controlSize(.small).disabled(!active)
+            .help("逐项复核点名参考图，通过后锁定；未通过会把质检原因写入提示词自动重绘并复核一次")
+            .alert("复核并自动修复点名资产？",isPresented:$confirm){
+                Button("取消",role:.cancel){}
+                Button("开始复核"){
+                    let list=ids
+                    s.perform(stage:"一键复核并锁定"){
+                        d.stop=false
+                        let out=try await d.autoRepairAndLock(s,ids:list)
+                        let locked=out.locked+out.repaired
+                        if !locked.isEmpty {
+                            d.message="已复核并锁定 \(locked.count) 项："+locked.joined(separator:"、")+(out.repaired.isEmpty ? "":"（自动修复 \(out.repaired.count) 项）")
+                        }
+                        if !out.failed.isEmpty {
+                            let done=locked.isEmpty ? "":"已锁定 "+locked.joined(separator:"、")+"；"
+                            throw Issue(String(done.prefix(180))+"未通过 "+out.failed.joined(separator:"；"))
+                        }
+                    }
+                }
+            }message:{
+                Text("逐项复核 \(ids.count) 项点名参考图：通过的立即锁定；未通过的将把质检原因自动写入提示词重新生成并复核，仍不通过则保留待处理。可能启动优云并产生费用。")
+            }
+    }
+}
+
+struct PendingStandardBanner:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    let item:ArtItem
+    private var unsubmitted:Bool {item.unsubmittedStandardJob(Project.read()) != nil}
+    private var title:String {unsubmitted ? "标准图任务尚未提交":"标准图任务待核对"}
+    private var detail:String {
+        let why=unsubmitted ? "该任务未取得云端回执，未提交生成，提示词暂时锁定。解除后可修改提示词并重新生成。":"该任务可能已有云端回执或结果，提示词暂时锁定。请先到任务中心核对，避免重复扣费。"
+        guard let id=item.pendingImage,let task=Project.read().first(where:{$0.id==id}) else{return why}
+        return why+" 当前状态："+task.status
+    }
+    var body:some View {
+        if item.pendingImage != nil {
+            VStack(alignment:.leading,spacing:6){
+                HStack{
+                    Label(title,systemImage:"clock.badge.exclamationmark")
+                        .font(.callout.bold()).foregroundStyle(.orange)
+                    Spacer()
+                    if unsubmitted {
+                        Button("解除未提交任务"){discard()}.controlSize(.small).disabled(s.busy || d.automated)
+                            .help("该任务没有云端回执。解除后资产可继续修改提示词和重新生成，原任务记录保留。")
+                    }else{
+                        Button("任务中心"){s.tab=1}.controlSize(.small)
+                    }
+                }
+                Text(detail)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            }.padding(10).background(.orange.opacity(0.10),in:RoundedRectangle(cornerRadius:9))
+        }
+    }
+    private func discard(){
+        do { d.message=try d.discardUnsubmittedPending(item.id) }
+        catch { d.failure=error.localizedDescription }
+    }
+}
+
+struct AssetQuickActions:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    let assetID:UUID
+    let enabled:Bool
+    @State private var confirm=false
+    private var item:ArtItem? {d.book.art.first{$0.id==assetID}}
+    private var active:Bool {enabled && !s.busy && !d.automated && !s.directing}
+    var body:some View {
+        if let a=item {
+            HStack(spacing:6){
+                if a.locked {
+                    Button("解锁"){unlock(a)}.controlSize(.small).disabled(!active)
+                        .help("解锁后才能重绘或重新绑定")
+                }else{
+                    if a.kind != "声线" {
+                        Button("修改提示词"){editPrompt(a)}.controlSize(.small).disabled(!active)
+                            .help("打开该资产的设定与绘图提示词；未提交的残留任务会先解除占用")
+                        if a.pendingImage != nil && a.unsubmittedStandardJob(Project.read()) != nil {
+                            Button("解除未提交任务"){discard(a)}.controlSize(.small).disabled(!active)
+                                .help("该任务没有云端回执，解除后可修改提示词或重新生成")
+                        }
+                        Button(d.book.regenerationLabel(a)){confirm=true}.controlSize(.small).disabled(!active)
+                            .help("生成或重绘该资产的标准图，可能启动优云并计费；未提交任务会重新生成")
+                        Button("重新绑定…"){rebind(a)}.controlSize(.small).disabled(!active)
+                            .help("从本机选择图片并做绑定前质检")
+                    }
+                    if a.image != nil && a.kind != "声线" {
+                        Button("复核并锁定"){review(a)}.controlSize(.small).disabled(!active)
+                            .help("复核当前图，通过后锁定该资产；未通过会把质检原因写入提示词自动重绘并复核一次")
+                    }
+                }
+            }
+            .alert("生成并绑定资产标准图？",isPresented:$confirm){
+                Button("取消",role:.cancel){}
+                Button("确认继续"){generate(a)}
+            }message:{
+                Text("「\(a.name)」将生成或核对 1 张标准图，可能启动优云并计费。新图更新共享绑定，原文件保留。")
+            }
+        }
+    }
+    private func editPrompt(_ a:ArtItem){
+        if a.unsubmittedStandardJob(Project.read()) != nil {
+            do { d.message=try d.discardUnsubmittedPending(a.id) }
+            catch { d.failure=error.localizedDescription;return }
+        }
+        d.openPromptAsset=a.id
+    }
+    private func discard(_ a:ArtItem){
+        do { d.message=try d.discardUnsubmittedPending(a.id) }
+        catch { d.failure=error.localizedDescription }
+    }
+    private func generate(_ a:ArtItem){
+        let id=a.id
+        s.perform(stage:"标准图生成",production:true){
+            d.stop=false;d.boundNotice=nil
+            try await d.standard(s,id:id)
+            d.boundNotice=BoundAssetNotice(d.book,id)
+            try await d.withViews(10){try await d.completeViews(s,id)}
+        }
+    }
+    private func rebind(_ a:ArtItem){
+        let panel=NSOpenPanel();panel.allowedContentTypes=[.png,.jpeg]
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        let id=a.id
+        s.perform(stage:"绑定前质检"){
+            d.stop=false
+            try await d.bindChecked(s,id:id,url:url)
+        }
+    }
+    private func review(_ a:ArtItem){
+        let id=a.id
+        s.perform(stage:"复核并自动修复"){
+            d.stop=false
+            let out=try await d.autoRepairAndLock(s,ids:[id])
+            let done=out.locked+out.repaired
+            d.message=done.isEmpty ? "":("已复核并锁定 "+done.joined(separator:"、")+(out.repaired.isEmpty ? "":"（自动修复 "+out.repaired.joined(separator:"、")+"）"))
+            if let why=out.failed.first {throw Issue(why)}
+        }
+    }
+    private func unlock(_ a:ArtItem){
+        guard let k=d.book.art.firstIndex(where:{$0.id==a.id}) else{return}
+        d.book.art[k].locked=false
+        do{try d.save()}catch{d.failure=error.localizedDescription}
+    }
+}
+
+struct ConcernRow:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    let row:ShotConcern
+    let compact:Bool
+    let canLocate:Bool
+    let locateShot:()->Void
+    let locateAsset:(UUID)->Void
+    private var book:Drama {d.book}
+    private var canAct:Bool {canLocate && !s.busy && !d.automated && !s.directing}
+    var body:some View {
+        VStack(alignment:.leading,spacing:9){
+            HStack(alignment:.firstTextBaseline){
+                Text(row.location).font(.headline)
+                Spacer()
+                Button("定位分镜",action:locateShot).disabled(!canLocate)
+                    .help("定位到本镜；拍摄期间可查看原因，批次结束或暂停后可定位")
+            }
+            if compact {
+                Text(row.reason).lineLimit(3).textSelection(.enabled).help(row.reason)
+            }else{
+                Text(row.reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            }
+            Text(row.action).foregroundStyle(iris).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            if !row.assets.isEmpty {
+                HStack(alignment:.firstTextBaseline,spacing:8){
+                    Text("点名参考图").font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength:8)
+                    let pending=ShotConcern.lockableAssets(row.assets,book)
+                    if !pending.isEmpty {
+                        BulkAssetReviewButton(d:d,s:s,ids:pending.map(\.id),enabled:canLocate)
+                    }
+                }
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:210,maximum:330),alignment:.leading)],alignment:.leading,spacing:8){
+                    ForEach(row.assets,id:\.self){id in
+                        if let a=book.art.first(where:{$0.id==id}) {
+                            VStack(alignment:.leading,spacing:4){
+                                Button{locateAsset(id)}label:{
+                                    Label("定位资产 · "+a.name+(a.locked ? " · 已锁定":""),systemImage:a.locked ? "lock.fill":"photo").lineLimit(1)
+                                }.disabled(!canLocate)
+                                .help("打开「02 资产制作」并编辑该资产：可复核当前图、锁定、重绘或重新绑定。")
+                                AssetQuickActions(d:d,s:s,assetID:id,enabled:canLocate)
+                            }
+                        }
+                    }
+                }
+            }
+        }.padding(14).frame(maxWidth:.infinity,alignment:.leading).background(surface,in:RoundedRectangle(cornerRadius:12))
+    }
+}
+
+struct PendingConcernsPanel:View {
+    @ObservedObject var director:Director
+    @ObservedObject var studio:Studio
+    let rows:[ShotConcern]
+    @State private var open=true
+    private var canLocate:Bool {!(studio.directing || director.automated)}
+    private var groupSummary:String {
+        ShotConcern.grouped(rows).map{$0.group.rawValue+" "+String($0.rows.count)}.joined(separator:" · ")
+    }
+    private func shotIndex(_ row:ShotConcern)->(Int,Int)? {
+        guard let e=director.book.parts.firstIndex(where:{$0.id==row.part}),
+              let i=director.book.parts[e].shots.firstIndex(where:{$0.id==row.id}) else{return nil}
+        return (e,i)
+    }
+    private func locateShot(_ row:ShotConcern){
+        guard let (e,i)=shotIndex(row) else{return}
+        director.episode=e;director.focus=i;director.step=2;director.locateAsset=nil
+        studio.tab=5
+    }
+    private func locateAsset(_ id:UUID,row:ShotConcern){
+        guard let (e,i)=shotIndex(row) else{return}
+        director.episode=e;director.focus=i;director.locateAsset=id;director.step=1
+        studio.tab=5
+    }
+    var body:some View {
+        if !rows.isEmpty {
+            VStack(alignment:.leading,spacing:0){
+                Button{withAnimation(.easeInOut(duration:0.15)){open.toggle()}}label:{
+                    HStack(spacing:10){
+                        Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text("问题待处理").font(.headline)
+                        Text("· \(rows.count) 镜").foregroundStyle(.orange).bold()
+                        Text(groupSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(groupSummary)
+                        Spacer(minLength:8)
+                        Text(open ? "收起":"展开处理").font(.callout).foregroundStyle(iris)
+                        Image(systemName:open ? "chevron.up":"chevron.down").font(.caption).foregroundStyle(.secondary)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if open {
+                    Divider().padding(.vertical,8)
+                    ScrollView{
+                        LazyVStack(alignment:.leading,spacing:14){
+                            ForEach(ShotConcern.grouped(rows)){section in
+                                VStack(alignment:.leading,spacing:8){
+                                    Text(section.group.rawValue+" · "+String(section.rows.count)).font(.headline)
+                                    Text(ShotConcern.groupHint(section.group)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                                    ForEach(section.rows){row in
+                                        ConcernRow(d:director,s:studio,row:row,compact:true,canLocate:canLocate,
+                                                   locateShot:{locateShot(row)},
+                                                   locateAsset:{id in locateAsset(id,row:row)})
+                                    }
+                                }
+                            }
+                        }
+                    }.frame(maxHeight:320)
+                }
+            }.padding(12).background(soft,in:RoundedRectangle(cornerRadius:12))
+        }
     }
 }
 
@@ -231,6 +623,14 @@ struct ShotConcernButton:View {
     @ObservedObject var studio:Studio
     let rows:[ShotConcern]
     @State private var open=false
+    private var canLocate:Bool {!(studio.directing || director.automated)}
+    private func locate(_ row:ShotConcern,asset:UUID?=nil){
+        guard let e=director.book.parts.firstIndex(where:{$0.id==row.part}),
+              let i=director.book.parts[e].shots.firstIndex(where:{$0.id==row.id}) else{return}
+        director.episode=e;director.focus=i
+        if let asset {director.locateAsset=asset;director.step=1}else{director.locateAsset=nil;director.step=2}
+        open=false;studio.tab=5
+    }
     var body:some View {
         Button{open=true}label:{
             Label(ShotConcern.summary(rows)+" · 查看原因",systemImage:"exclamationmark.triangle.fill")
@@ -244,23 +644,20 @@ struct ShotConcernButton:View {
                 }
                 Text("先处理直接问题。等待接镜的片段无需单独重绘。").foregroundStyle(.secondary)
                 ScrollView{
-                    LazyVStack(alignment:.leading,spacing:12){
-                        ForEach(rows){row in
-                            VStack(alignment:.leading,spacing:9){
-                                HStack{
-                                    Text(row.location).font(.headline)
+                    LazyVStack(alignment:.leading,spacing:14){
+                        ForEach(ShotConcern.grouped(rows)){section in
+                            VStack(alignment:.leading,spacing:8){
+                                HStack(alignment:.firstTextBaseline){
+                                    Text(section.group.rawValue+" · "+String(section.rows.count)).font(.headline)
                                     Spacer()
-                                    Button("定位分镜"){
-                                        guard let e=director.book.parts.firstIndex(where:{$0.id==row.part}),
-                                              let i=director.book.parts[e].shots.firstIndex(where:{$0.id==row.id}) else{return}
-                                        director.episode=e;director.focus=i;director.step=2;director.locateAsset=nil
-                                        open=false;studio.tab=5
-                                    }.disabled(studio.directing || director.automated)
-                                    .help("拍摄期间可查看原因，批次结束或暂停后可定位")
                                 }
-                                Text(row.reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-                                Text(row.action).foregroundStyle(iris).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-                            }.padding(14).frame(maxWidth:.infinity,alignment:.leading).background(surface,in:RoundedRectangle(cornerRadius:12))
+                                Text(ShotConcern.groupHint(section.group)).font(.callout).foregroundStyle(.secondary)
+                                ForEach(section.rows){row in
+                                    ConcernRow(d:director,s:studio,row:row,compact:false,canLocate:canLocate,
+                                               locateShot:{locate(row)},
+                                               locateAsset:{id in locate(row,asset:id)})
+                                }
+                            }
                         }
                     }
                 }

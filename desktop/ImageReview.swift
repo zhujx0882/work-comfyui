@@ -2,6 +2,31 @@ import AppKit
 import ImageIO
 import CryptoKit
 
+// 全局通用修复要求：从质检原因提取可正向送绘的片段，过滤否定词，避免把错误内容重新写进画面。
+enum RepairNote {
+    static let negative=["移除","多余","多出","超出","额外","不要","去掉","排除","禁止","避免","不应","删除","取消","缺少","没有","未","实际为","实际是","而是","而非","不是","不符","错误","缺失","乱码","伪文字","伪字","无法","不能","异常","变形","溢出","模糊","扭曲"]
+    static let cues=["保持","应","需","要求","确保","改为","使用","呈现","居中","完整","清晰","一致","正确"]
+    static func positive(_ reason:String)->String {
+        let clean=reason.components(separatedBy:CharacterSet(charactersIn:"，,。；;\n"))
+            .map{String($0).clean}
+            .filter{!$0.isEmpty && !negative.contains(where:$0.contains)}
+        // 只保留明确的正向要求，不能把“实际为老式CRT/缺少控件/乱码”等缺陷描述写回提示词。
+        let preferred=clean.filter{part in cues.contains(where:part.contains)}
+        return String(preferred.joined(separator:"；").prefix(220))
+    }
+    static func structure(_ reason:String)->[String] {
+        var rules=[String]()
+        if reason.contains("类别错误") {rules.append("按设定类别重绘正确物体")}
+        if reason.contains("结构错误") || reason.contains("缺少") || reason.contains("缺件") {rules.append("按设定补齐全部指定部件和控件，控件用无字几何图形表示")}
+        if reason.contains("乱码") || reason.contains("伪文字") || reason.contains("伪字") {rules.append("所有表面保持无字，不出现任何文字、字母、数字或伪字符")}
+        return rules
+    }
+    static func instruction(_ reason:String,extra:String="")->String {
+        let requirements=([positive(reason)]+structure(reason)).filter{!$0.isEmpty}.joined(separator:"；")
+        return [extra,requirements.isEmpty ? "":"质检复核要求："+requirements].filter{!$0.isEmpty}.joined(separator:" ")
+    }
+}
+
 struct PictureResult:Codable,Equatable {
     var verdict:String,reason:String,issues:[String],identityScore:Int?
     static let threshold=85
@@ -19,6 +44,7 @@ struct PictureResult:Codable,Equatable {
     ]
     var approved:Bool {verdict=="pass" && issues.isEmpty && (identityScore ?? 100)>=Self.threshold}
     var fix:String {issues.compactMap{Self.fixes[$0]}.joined(separator:" ")}
+    var repairInstruction:String {RepairNote.instruction(reason,extra:fix)}
     var label:String {
         (approved ? "质检通过":verdict=="fail" ? "质检未通过":"待复核")+(identityScore.map{" · 身份 \($0)/100"} ?? "")+" · "+reason
     }
@@ -401,7 +427,7 @@ struct AssetAuditReport {
                 guard !stop,!s.pause,!Task.isCancelled else{halted=true;return}
                 do {
                     message="修复 \(n+1)/\(plan.items.count) · "+label
-                    try await standard(s,id:a.id,inBatch:true,fix:block.result.fix)
+                    try await standard(s,id:a.id,inBatch:true,fix:block.result.repairInstruction)
                     guard !stop,!s.pause,!Task.isCancelled,book.id==plan.id else{halted=true;return}
                     s.tab=tab
                     guard let current=book.art.first(where:{$0.id==a.id}),current.standardJob != a.standardJob,
@@ -716,8 +742,9 @@ extension Drama {
                 shots.append("第"+String(e+1)+"集第"+String(i+1)+"镜 "+String(r.framePrompt.prefix(420)))
             }
         }
+        let latest=lastCheck(a.id)?.result.reason ?? ""
         return ["用户短句":String(request.prefix(2000)),"当前资产":String(a.line.prefix(1200)),"画风":style,
-                "当前问题":a.imageIssue ?? lastCheck(a.id)?.result.reason ?? "","近期失败":failures,"关联分镜":shots,
+                "当前问题":a.imageIssue ?? latest,"近期失败":failures,"通用修复要求":RepairNote.instruction(latest.isEmpty ? (a.imageIssue ?? "") : latest),"关联分镜":shots,
                 "验收要点":a.reviewLine+a.quantityCheck+(a.propStructure?.check ?? ""),
                 "上次送绘":last,"当前拟送绘":finalArtText(a)]
     }
@@ -821,6 +848,7 @@ extension Client {
             input["当前拟送绘"]=next
             input["当前问题"]=evidence.reviews[0].result.reason
             input["近期失败"]=evidence.reviews.map{$0.result.reason}
+            input["通用修复要求"]=RepairNote.instruction(evidence.reviews[0].result.reason)
             if let guide {input["目标视角"]=guide.recipe.title}
             let advice=try await service.planRemedy(evidence,input:input,model:model)
             try Task.checkCancellation()

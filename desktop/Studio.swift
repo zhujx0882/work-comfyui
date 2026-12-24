@@ -247,7 +247,7 @@ extension Project {
                 try Vault.put(Self.sshItem,String(decoding:data,as:UTF8.self))
                 UserDefaults.standard.set(h.binding,forKey:"savedHost")
                 hasSSH=true
-            }catch{stateText="已连接，但钥匙串写入失败，未保存新密码。"}
+            }catch{stateText="已连接，但本机保存失败，未保存新密码。"}
         }
         address=Self.loop
         try await Task.sleep(nanoseconds:200_000_000)

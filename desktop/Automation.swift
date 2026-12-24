@@ -51,7 +51,7 @@ struct StageTimes:Codable {
         try Vault.put(Self.sshItem,"")
         loginSecret="";hasSSH=false;rememberSSH=false
         UserDefaults.standard.removeObject(forKey:"savedHost")
-        stateText="已移除钥匙串中的 SSH 密码"
+        stateText="已移除本机保存的 SSH 密码"
     }
     var verifiedHost:Bool {
         guard let h=try? PinnedHost(sshCommand,hostKey) else{return false}

@@ -55,8 +55,29 @@ struct StudioSections:View {
     }
 }
 
+// 同一 Bundle 只应由一个实例管理云机与工程库；只提示，不自动结束已有实例。
+enum SingleInstance {
+    static let bundle="studio.zhijia.yun"
+    static func duplicates(current:Int32,others:[(pid:Int32,bundle:String?)])->[Int32] {
+        others.filter{$0.bundle==bundle && $0.pid != current}.map(\.pid).sorted()
+    }
+    static func warning(duplicates:[Int32])->String? {
+        guard !duplicates.isEmpty else{return nil}
+        return "检测到另一个智驾实例正在运行（PID "+duplicates.map(String.init).joined(separator:"、")+"）。两个实例同时管理云机和工程库可能导致重复提交，请只保留一个。"
+    }
+    @MainActor static func liveDuplicates()->[Int32] {
+        #if TESTING
+        return []
+        #else
+        let running=NSWorkspace.shared.runningApplications.map{($0.processIdentifier,$0.bundleIdentifier)}
+        return duplicates(current:ProcessInfo.processInfo.processIdentifier,others:running)
+        #endif
+    }
+}
+
 struct Root:View {
     @State private var settingsPage=0
+    @State private var duplicateNotice=""
     static let logo:Image = {
         guard let url=Bundle.main.url(forResource:"StudioMark",withExtension:"png"),
               let icon=NSImage(contentsOf:url) else {return Image(systemName:"play.square.fill")}
@@ -212,6 +233,7 @@ struct Root:View {
         #if !TESTING
         .onAppear{
             if !inspecting && !started {
+                if CommandLine.arguments.count==1,let notice=SingleInstance.warning(duplicates:SingleInstance.liveDuplicates()) {duplicateNotice=notice}
                 started=true;director.restorePosition();s.load()
                 if CommandLine.arguments.dropFirst().elementsEqual(["--evaluate-blocking"]) {
                     Task {await s.evaluateBlocking()}
@@ -238,6 +260,10 @@ struct Root:View {
         }
         #endif
         .onChange(of:s.error){_,v in if !v.isEmpty {showError=true}}
+        .alert("检测到另一个智驾实例",isPresented:Binding(get:{!duplicateNotice.isEmpty},set:{if !$0{duplicateNotice=""}})){
+            Button("退出本实例",role:.destructive){NSApp.terminate(nil)}
+            Button("继续使用",role:.cancel){duplicateNotice=""}
+        }message:{Text(duplicateNotice)}
         .alert("清除本机保存的 SSH、优云和写作凭据？",isPresented:$forget){
             Button("取消",role:.cancel){}
             Button("清除",role:.destructive){do{try s.forget()}catch{s.error=error.localizedDescription}}
@@ -338,7 +364,7 @@ struct Root:View {
                             Spacer()
                             if s.hasSSH {Button("忘记密码"){do{try s.forgetLogin()}catch{s.error=error.localizedDescription}}}
                         }
-                        note("只保存到本机钥匙串，地址和主机公钥必须同时匹配。已绑定优云时可直接使用「优云实例」里的「仅连接」。")
+                        note("只保存到本机受保护凭据文件（仅当前用户可读），地址和主机公钥必须同时匹配。已绑定优云时可直接使用「优云实例」里的「仅连接」。")
                         HStack{
                             Button("打开隧道并检查环境"){s.perform{try await s.openTunnel()}}.solid().disabled(!s.canConnect)
                             if s.tunnel != nil {Button("断开隧道"){s.disconnect()}}

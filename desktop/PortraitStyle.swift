@@ -112,7 +112,9 @@ extension Drama {
         return !check.context.contains("\n目标画风（独立核对） "+target.text+"\n")
     }
     func regenerationLabel(_ a:ArtItem)->String {
-        if a.pendingImage != nil {return "核对并继续"}
+        if a.pendingImage != nil {
+            return a.unsubmittedStandardJob(Project.read()) != nil ? (a.image == nil ? "生成标准图":"重新生成标准图"):"核对并继续"
+        }
         if a.needsStandard {return "生成标准图"}
         return preRepairPortrait(a)==nil ? "重新生成":"按原画风重绘"
     }

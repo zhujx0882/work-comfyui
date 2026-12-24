@@ -4,11 +4,16 @@ cd "$(dirname "$0")"
 out="$PWD/dist/智驾AI.app"
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources" dist/Studio.iconset
 export MACOSX_DEPLOYMENT_TARGET=15.0
-sources=(Engine.swift ScreenReplay.swift ScienceKit.swift Science.swift SciencePlay.swift Evolution.swift EvolutionLab.swift EvolutionView.swift H3Writing.swift H3Acceleration.swift DirectNetwork.swift NetworkMeter.swift Production.swift Quality.swift ImageReview.swift PortraitStyle.swift PortraitSet.swift RepairStages.swift ShotRouting.swift SmartDispatch.swift DirectorRouting.swift ReferenceStudio.swift ReferencePanel.swift ShotEnd.swift Wardrobe.swift MaskPainter.swift Tone.swift TaskCenter.swift ShotProgress.swift ProjectResources.swift AutoFilm.swift ShotDoctor.swift Recovery.swift FilmWriting.swift ContinuityPlan.swift JoinReview.swift PromptInspector.swift PromptDelivery.swift CloudMirror.swift SceneEdit.swift Cinema.swift Looks.swift Workspace.swift FilmTools.swift Voices.swift VoiceLibrary.swift Series.swift DirectorView.swift CaptionGuard.swift EditingRoom.swift Mix.swift ShotEditor.swift WorkflowInfo.swift Creation.swift Publishing.swift PostStatus.swift Imitation.swift WriterModels.swift Tunnel.swift Storage.swift CloudArchive.swift Cloud.swift Maintenance.swift IdleGuard.swift Idle.swift Automation.swift Studio.swift PowerPanel.swift FilmPanel.swift PostBrowser.swift PostCenter.swift Gallery.swift AssetPreview.swift GalleryEdit.swift App.swift)
+sources=(Engine.swift ScreenReplay.swift ScienceKit.swift Science.swift SciencePlay.swift Evolution.swift EvolutionLab.swift EvolutionView.swift H3Writing.swift H3Acceleration.swift DirectNetwork.swift NetworkMeter.swift Production.swift Quality.swift ImageReview.swift PortraitStyle.swift PortraitSet.swift RepairStages.swift ShotRouting.swift SmartDispatch.swift DirectorRouting.swift ReferenceStudio.swift ReferencePanel.swift ShotEnd.swift Wardrobe.swift MaskPainter.swift Tone.swift TaskCenter.swift ShotProgress.swift ProjectResources.swift AutoFilm.swift ShotDoctor.swift Recovery.swift FilmWriting.swift ContinuityPlan.swift JoinReview.swift PromptInspector.swift PromptDelivery.swift CloudMirror.swift SceneEdit.swift Cinema.swift Looks.swift Workspace.swift FilmTools.swift Voices.swift VoiceLibrary.swift Series.swift DirectorView.swift CaptionGuard.swift EditingRoom.swift Mix.swift ShotEditor.swift WorkflowInfo.swift Creation.swift Publishing.swift PostStatus.swift Imitation.swift WriterModels.swift Tunnel.swift Storage.swift CloudArchive.swift Cloud.swift Maintenance.swift IdleGuard.swift Idle.swift Automation.swift Studio.swift PowerPanel.swift FilmPanel.swift PostBrowser.swift PostCenter.swift Gallery.swift GalleryShots.swift AssetPreview.swift GalleryEdit.swift PipelineAudit.swift ShotPlanning.swift RepairLadder.swift ShotGraph.swift DeliveryGate.swift LearningLoop.swift App.swift)
 # Keep the same signed executable for repeat installs, including local ad hoc builds.
-identity="${ZHJ_SIGN_IDENTITY:--}"
+# 优先使用环境变量 ZHJ_SIGN_IDENTITY，其次读取 desktop/signing-identity（本机 40 位指纹，不是私钥）。
+identity="${ZHJ_SIGN_IDENTITY:-}"
+if [[ -z "$identity" && -f "$PWD/signing-identity" ]]; then
+  identity="$(tr -d '[:space:]' < "$PWD/signing-identity")"
+fi
+identity="${identity:--}"
 if [[ "$identity" != "-" && ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
-  echo "ZHJ_SIGN_IDENTITY 需填写代码签名证书的 40 位指纹" >&2
+  echo "ZHJ_SIGN_IDENTITY 或 signing-identity 需填写代码签名证书的 40 位指纹" >&2
   exit 1
 fi
 stamp=dist/desktop-build.sha256
@@ -44,8 +49,8 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Zhijia</string>
 <key>CFBundleIconFile</key><string>StudioPlay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>4.49.44</string>
-<key>CFBundleVersion</key><string>175</string>
+<key>CFBundleShortVersionString</key><string>4.50.8</string>
+<key>CFBundleVersion</key><string>185</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>

@@ -35,10 +35,14 @@ enum TaskEntry:Identifiable {
             return f.done ? .finished:(f.alive ? .running:.attention)
         }
     }
+    var confirmedFailure:Bool {
+        if case .job(let p,_)=self {return !p.completed && p.receipt != nil && p.receipt==p.confirmedFailure}
+        return false
+    }
     var badge:String {
         if phase == .attention {
             switch self {
-            case .job(let p,_):return p.receipt != nil ? "待核对":"未完成"
+            case .job(let p,_):return confirmedFailure ? "明确失败":(p.receipt != nil ? "待核对":"未完成")
             case .batch(_,let stale):return stale ? "未更新":"待核对"
             }
         }
@@ -130,7 +134,7 @@ extension TaskEntry {
         }
     }
     var hasPendingReceipt:Bool {
-        if case .job(let p,_)=self {return !p.completed && p.receipt != nil}
+        if case .job(let p,_)=self {return !p.completed && p.receipt != nil && p.receipt != p.confirmedFailure}
         return false
     }
 }

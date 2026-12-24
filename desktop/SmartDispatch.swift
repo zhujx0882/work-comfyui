@@ -578,7 +578,7 @@ struct StillRequest {
         var input:Obj=["目标帧":instant,"帧类型":draw.rawValue,"定格依据":moment,"画面起点":intro,
                        "前一段":cues.last(where:{$0.span.upperBound<=instant})?.text ?? "",
                        "名称必须覆盖":required.sorted(),"候选库":rows,"场景":r.scene,"画风":book.captureLook(e,i),
-                       "本轮修正":r.qcRepair?.remedy?.still ?? r.qcRepair?.advice ?? r.repair ?? ""]
+                       "本轮修正":[r.qcRepair?.remedy?.still,r.qcRepair?.advice,r.repair,r.qcRepair.flatMap{$0.qcReason.map{RepairNote.instruction($0)}}].compactMap{$0}.filter{!$0.isEmpty}.joined(separator:"\n")]
         if allowed.contains(where:{$0.kind=="道具"}) {
             input["道具状态规则"]=PropSurface.shared
             input["表面与内容"]=allowed.filter{!$0.surfaceRule.isEmpty}.map{$0.name+" · "+($0.boundVolume && !page.isEmpty ? page:$0.surfaceRule)}
@@ -605,6 +605,7 @@ struct StillRequest {
             input["仅文字约束的冲突参考"]=conflicts.map(\.name)
             input["同风格经验"]=Evo.repairEvidence(book,original,stage:stage)
         }
+        input["本地定格草案"]=ShotPlanning.stagingPlan(book,e,i)
         data=input
     }
 

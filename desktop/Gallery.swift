@@ -312,14 +312,16 @@ struct Gallery:View {
     @State private var episode:UUID?
     @State private var standalone=false
     @State private var flat=false
+    @State private var showFiles=false
     private var folder:GalleryFolder? {folders.first{$0.id==project}}
     private var chapter:GalleryFolder? {folder?.children.first{$0.id==episode}}
     private var independent:Set<String> {
         Set(entries.map(\.id)).subtracting(folders.flatMap(\.ids))
     }
     private var root:Bool {folder==nil && !standalone && !flat}
+    private var episodeShots:Bool {chapter != nil && !flat && !standalone && !showFiles}
     private func reset(){
-        filter=0;flat=false;standalone=false;project=nil;episode=nil;query=""
+        filter=0;flat=false;standalone=false;project=nil;episode=nil;query="";showFiles=false
     }
     private func tile(_ title:String,_ ids:Set<String>,_ prefix:String,go:@escaping ()->Void)->some View {
         let works=entries.filter{ids.contains($0.id)}
@@ -335,9 +337,12 @@ struct Gallery:View {
                 Button{reset()}label:{Label("剧集文件夹",systemImage:"folder")}.foregroundStyle(iris)
                 if let folder {
                     Image(systemName:"chevron.right").foregroundStyle(.secondary)
-                    Button(folder.title){episode=nil;query=""}.foregroundStyle(iris).lineLimit(1)
+                    Button(folder.title){episode=nil;query="";showFiles=false}.foregroundStyle(iris).lineLimit(1)
                     if let chapter {Text(" /  "+chapter.title).lineLimit(1)}
                     Spacer()
+                    if chapter != nil && !flat && !standalone {
+                        Button(showFiles ? "按镜头版本":"全部素材"){showFiles.toggle();query=""}.foregroundStyle(iris)
+                    }
                     Button("修改与重拍 ↗"){
                         if let book=director.resourceBooks.first(where:{$0.id==folder.id}) {
                             director.resources=ResourceLink(book,book.parts.firstIndex{$0.id==episode} ?? 0)
@@ -352,11 +357,11 @@ struct Gallery:View {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:295),spacing:12)],spacing:12){
                     if let folder {
                         ForEach(folder.children){child in
-                            tile(child.title,child.ids,""){episode=child.id;query="";filter=0}
+                            tile(child.title,child.ids,""){episode=child.id;query="";filter=0;showFiles=false}
                         }
                     }else{
                         ForEach(folders.filter{query.clean.isEmpty || $0.title.localizedCaseInsensitiveContains(query.clean) || $0.children.contains(where:{$0.title.localizedCaseInsensitiveContains(query.clean)})}){item in
-                            tile(item.title,item.ids,"\(item.children.count) \(item.unit) · "){project=item.id;query="";filter=0}
+                            tile(item.title,item.ids,"\(item.children.count) \(item.unit) · "){project=item.id;query="";filter=0;showFiles=false}
                         }
                         if !independent.isEmpty && query.clean.isEmpty {
                             tile("独立作品",independent,""){standalone=true;filter=0}
@@ -374,12 +379,13 @@ struct Gallery:View {
     }
     var body:some View {
         let rows=rows
+        let shotsView=episodeShots
         let list = !root || !query.clean.isEmpty || folders.isEmpty && independent.isEmpty
         VStack(alignment:.leading,spacing:16){
             HStack{
                 Button("作品复盘"){Evo.open(studio,"",2)}
-                TextField(root ? "搜索作品名、剧集或创作需求":"在当前目录搜索作品或创作需求",text:$query).textFieldStyle(.roundedBorder)
-                if list {
+                TextField(root ? "搜索作品名、剧集或创作需求":shotsView ? "搜索本集镜号、场景或提示词":"在当前目录搜索作品或创作需求",text:$query).textFieldStyle(.roundedBorder)
+                if list && !shotsView {
                     Picker("类型",selection:$filter){
                         Text("全部").tag(0);Text("视频").tag(1);Text("图片").tag(2)
                     }.pickerStyle(.segmented).labelsHidden().frame(width:208)
@@ -387,7 +393,9 @@ struct Gallery:View {
                 Button {revision+=1} label:{Image(systemName:"arrow.clockwise")}.help("重新读取本机作品")
             }.controlSize(.large)
             directory
-            if list {
+            if shotsView,let project,let episode {
+                GalleryEpisodeShots(director:director,studio:studio,project:project,chapter:episode,query:query){revision+=1}
+            } else if list {
             Text("\(rows.count) 组作品  ·  点击封面查看素材和发布选项").font(.callout).foregroundStyle(.secondary)
             if root && folders.contains(where:{$0.title.localizedCaseInsensitiveContains(query.clean) || $0.children.contains(where:{$0.title.localizedCaseInsensitiveContains(query.clean)})}) && rows.isEmpty {EmptyView()}
             else if loading && rows.isEmpty {ProgressView()}

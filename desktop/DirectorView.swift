@@ -349,6 +349,7 @@ struct DirectorView:View {
     var body:some View {
         VStack(alignment:.leading,spacing:10){
             header
+            PendingConcernsPanel(director:d,studio:s,rows:ShotConcern.collect(d.book))
             if !s.busy,let receipt=d.boundNotice,receipt.current(d.book),let file=receipt.item.image {
                 HStack(spacing:12) {
                     VStack(alignment:.leading,spacing:4) {
@@ -396,9 +397,16 @@ struct DirectorView:View {
             confirm=true
         }
         .onChange(of:d.locateAsset,initial:true){_,id in
-            guard let id,d.step==1 else{return}
+            guard let id else{return}
+            d.step=1
             showLibrary=true;todoOnly=false;artQuery="";kind="全部";artPending=false
             editAsset=id;finderJump=UUID();d.locateAsset=nil
+        }
+        .onChange(of:d.openPromptAsset,initial:true){_,id in
+            guard let id else{return}
+            d.step=1
+            showLibrary=true;todoOnly=false;artQuery="";kind="全部";artPending=false
+            editAsset=id;promptAsset=id;finderJump=UUID();d.openPromptAsset=nil
         }
         .sheet(isPresented:$sciencePanel){SciencePanel(d:d,s:s)}
         .alert("制作所选科普分集？",isPresented:$scienceConfirm){
@@ -818,6 +826,13 @@ struct DirectorView:View {
             }
         }
     }
+    private var reviewIDs:[UUID] {
+        var seen=Set<UUID>(),out=[UUID]()
+        for id in ShotConcern.collect(d.book).flatMap(\.assets) where seen.insert(id).inserted {
+            if ShotConcern.lockableAssets([id],d.book).isEmpty == false {out.append(id)}
+        }
+        return out
+    }
     var assets:some View {
         let library=showLibrary || part.shots.isEmpty
         let index=part.shots.indices.contains(d.focus) ? d.focus:0
@@ -837,6 +852,9 @@ struct DirectorView:View {
                     d.message=try d.book.castEnsemble(replaceAutomatic:true)
                     try d.save()
                 }}.help("按全剧角色重新分配自动音色，保留手动指定和已锁定音色。只改设置，需更新配音后重新合成。")
+                if !reviewIDs.isEmpty {
+                    BulkAssetReviewButton(d:d,s:s,ids:reviewIDs,label:"一键复核并锁定点名资产 · \(reviewIDs.count) 项",enabled:!working)
+                }
                 Button("新增资产"){let item=ArtItem();showLibrary=true;d.book.art.insert(item,at:0);editAsset=item.id}
                 Button("DeepSeek 提取"){s.perform(stage:"资产提取"){try await d.extract(s)}}
                 }
@@ -883,6 +901,7 @@ struct DirectorView:View {
                         }
                         Button("完成"){promptAsset=nil}.keyboardShortcut(.cancelAction)
                     }
+                    PendingStandardBanner(d:d,s:s,item:a)
                     Text("全剧共用 · "+String(uses(a))+" 镜引用。修改资产设定会影响引用镜头的待拍状态。").font(.callout)
                     ScrollView {
                         AssetPrompts(item:$d.book.art[k],book:d.book,jobs:s.jobs).disabled(working)
@@ -905,6 +924,7 @@ struct DirectorView:View {
                             d.book.art.append(next);showLibrary=true;editAsset=next.id
                         }
                     }
+                    PendingStandardBanner(d:d,s:s,item:item)
                     if ["角色","声线"].contains(item.kind) {
                         VoiceSelector(item:$item,d:d,s:s)
                     }
@@ -1321,6 +1341,19 @@ private struct PictureReviewRow:View {
                         let report=try await d.inspectPicture(s,item,style:d.book.style,force:true)
                         d.message=report.label
                     }
+                }
+                if !item.locked && item.kind != "声线" {
+                    Button("复核并锁定"){
+                        let id=item.id
+                        s.perform(stage:"图片复核并锁定"){
+                            d.stop=false
+                            let report=try await d.inspectPicture(s,item,style:d.book.style,force:true)
+                            guard let k=d.book.art.firstIndex(where:{$0.id==id}) else{throw Issue("资产已变更")}
+                            d.book.art[k].locked=true
+                            try d.save()
+                            d.message="\(item.name) · \(report.label) · 已锁定"
+                        }
+                    }.help("复核当前图，通过后锁定该资产")
                 }
             }
         }.font(.callout)

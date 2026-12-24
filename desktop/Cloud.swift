@@ -147,6 +147,9 @@ struct CloudAPI {
             if action == .balance {
                 throw Issue("优云余额查询未获确认（\(body["RetCode"] as? Int ?? -1)），请核对账户查询权限。")
             }
+            if action == .start,body["RetCode"] as? Int==226604 {
+                throw Issue("优云 StartCompShareInstance 返回 226604（当前资源暂时不足），未启动实例。可稍后重试，或在控制台手动开机后点「连接并继续」。")
+            }
             throw Issue("优云 \(action.rawValue) 返回 \(body["RetCode"] as? Int ?? -1)，请核对密钥、权限及实例状态。")
         }
         guard body["Action"] as? String==action.rawValue+"Response" else{throw Issue("优云响应与请求不匹配。")}

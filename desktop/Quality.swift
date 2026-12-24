@@ -54,6 +54,7 @@ struct QualityRepair:Codable,Equatable {
     let priorSteps:Int?
     let board:Bool
     let advice:String
+    var qcReason:String?
     var remedy:ShotRemedy?
     var patch:ShotPatch?
     var rejectedStage:ShotDispatch.Draw?
@@ -85,6 +86,7 @@ struct QualityRepair:Codable,Equatable {
         let issues=report.defects
         guard !issues.isEmpty else{return nil}
         self.remedy=report.remedy
+        self.qcReason=report.reason
         self.policy=report.repairPolicy
         self.defects=issues;self.attempt=attempt;self.priorSteps=steps;self.board=board
         // Do not put the names of rejected extras or props back in the positive prompt.
@@ -144,6 +146,8 @@ struct QualityRepair:Codable,Equatable {
             if still {rules.append(remedy.still)}
             else if !remedy.motion.isEmpty {rules.append(remedy.motion)}
         }else if !advice.isEmpty && splitAt==nil && (still == board) {rules.append(advice)}
+        let generic=RepairNote.instruction(qcReason ?? "")
+        if !generic.isEmpty {rules.append(generic)}
         return rules.joined(separator:"\n")
     }
 }
@@ -1712,6 +1716,32 @@ struct ShotPatch:Codable,Equatable {
 }
 struct ShotAudit:Codable,Equatable {
     let job:UUID,stage:String,round:Int,method:String,passed:Bool,defects:[String],reason:String,change:String
+    // 只取当前任务链：同阶段最近一次从 round 0 开始的连续记录，避免跨批次累计。
+    static func chain(_ audits:[ShotAudit]?,stage:String)->[ShotAudit] {
+        let rows=(audits ?? []).filter{$0.stage==stage}
+        guard let start=rows.lastIndex(where:{$0.round==0}) else{return rows}
+        return Array(rows[start...])
+    }
+    // 同一引导帧阶段连续两次失败且缺陷有交集时熔断，避免继续消耗第三次重绘。
+    static func boardStalled(_ audits:[ShotAudit]?,stage:String,report:Inspection,attempts:Int)->Bool {
+        guard attempts>=2,!report.defects.isEmpty else{return false}
+        let labels=Set(report.defects.map(\.label))
+        let recent=chain(audits,stage:stage).filter{!$0.passed}.suffix(2)
+        return recent.count==2 && recent.allSatisfy{!labels.isDisjoint(with:$0.defects)}
+    }
+}
+// 一份无效的修复回复只允许纠正一次，避免一次格式偏差就永久暂停镜头。
+enum RemedyRetry {
+    static let fixHint="上次 remedy 未通过格式和范围校验。tactic 必须与缺陷匹配且不能为 patch，still 必填，视频还需 motion，各不超过 180 字，不含禁用词、链接或指令。请只返回 JSON 对象 {\"remedy\":{\"tactic\":\"...\",\"still\":\"...\",\"motion\":\"...\"}}，保留前面相同的输入。"
+    static func usable(_ result:Obj,report:Inspection,board:Bool)->ShotRemedy? {
+        guard let fix=ShotRemedy.read(result["remedy"],report:report,board:board),fix.tactic != "patch" else{return nil}
+        return fix
+    }
+    static func correctionInput(_ input:Obj)->Obj {
+        var next=input
+        next["格式纠正"]=fixHint
+        return next
+    }
 }
 
 // Keep surface markings separate from real objects and time-dependent contents.

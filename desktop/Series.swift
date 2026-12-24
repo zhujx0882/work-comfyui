@@ -28,6 +28,14 @@ struct ArtItem:Identifiable,Codable,Equatable {
     var pace:Int?,volume:Double?,ttsModel:String?,ttsID:String?,external:Bool?
     var line:String {"\(kind) \(name) · \(detail)"}
 }
+extension ArtItem {
+    // 仅当标准图任务从未取得云端回执且未开始时，才允许安全解除，避免回执不明时重复提交。
+    func unsubmittedStandardJob(_ jobs:[Project])->Project? {
+        guard let id=pendingImage,let p=jobs.first(where:{$0.id==id}),
+              p.png==true,p.shots.count==1,!p.completed,p.receipt==nil,p.cursor==0 else{return nil}
+        return p
+    }
+}
 struct Take:Identifiable,Codable,Equatable {
     var id=UUID()
     var url:URL
@@ -320,6 +328,7 @@ extension Project {
     @Published var editBlockedAsset:UUID?
     @Published var resumeBlockedAsset:UUID?
     @Published var locateAsset:UUID?
+    @Published var openPromptAsset:UUID?
     @Published var auditReport:AssetAuditReport?
     @Published var reviewPropID:UUID?
     @Published var boundNotice:BoundAssetNotice?
@@ -529,8 +538,10 @@ extension Project {
             book.parts[e].seconds=p.seconds
             book.parts[e].writing=report.summary.isEmpty ? nil:report
             book.parts[e].shots=reels
-            if book.sceneLock==true {for i in reels.indices {book.parts[e].shots[i].tightDub=true}}
-            let pending=reels.indices.map{(e,$0)}
+            let gateNotes=ShotPlanning.applyGate(&book,e)
+            for note in gateNotes {Recovery.shared.note("第 \(e+1) 集","可拍性预检",String(note.prefix(200)))}
+            if book.sceneLock==true {for i in book.parts[e].shots.indices {book.parts[e].shots[i].tightDub=true}}
+            let pending=book.parts[e].shots.indices.map{(e,$0)}
             if book.smartDispatch {book.schedulePending(pending)}
             else {book.bridgePending(pending)}
             if book.parts[e].ending.clean.isEmpty {book.parts[e].ending=reels.last?.exitText ?? ""}
@@ -693,7 +704,8 @@ extension Director {
         return p
     }
     func run(_ s:Studio,rows:[(Int,Int)]?=nil,cuts:EpisodeQueue?=nil,single:Bool=false)async throws {
-        let batch=rows ?? jobs
+        let graph=ShotGraph.order(book,rows:rows ?? jobs)
+        let batch=graph.ordered
         if single {guard batch.count==1,cuts==nil else{throw Issue("单镜拍摄范围异常")}}
         else if !automated {book.prepareBookLeaves();book.schedulePending(batch)}
         try save()
@@ -729,6 +741,7 @@ extension Director {
         let repairLimit=confirmedRepairs ?? options.repairs
         var last:Project?,problems=0
         var held=Set<UUID>(),deferred=[String]()
+        var failureStreak=0,lastFailureGroup:ShotConcern.Group?
         func holdShot(_ e:Int,_ i:Int,_ reason:String)throws {
             let row=book.parts[e].shots[i]
             held.insert(row.id)
@@ -872,6 +885,9 @@ extension Director {
                         let stage=refused.middle ? "中间帧":refused.ending ? "尾帧":"首帧"
                         guard refused.report.verdict=="fail",Recovery.shared.enabled,repairLimit>0,refused.report.repairPolicy != "manual" else{throw refused}
                         guard repairs<repairLimit else{throw Issue.shot(stage+"已达质检重做上限（"+String(repairLimit)+" 次） · "+refused.report.reason)}
+                        if ShotAudit.boardStalled(book.parts[e].shots[i].repairAudit,stage:stage,report:refused.report,attempts:repairs) {
+                            throw Issue.shot(stage+"同类问题连续 2 次未通过（"+refused.report.defects.map(\.label).joined(separator:"、")+"），已暂停自动重绘，请先调整参考图、站位或拆分动作。 · "+refused.report.reason)
+                        }
                         try checkRepairBudget(e,1)
                         let advice=try await repairAdvice(s,e,i,refused.report,job:p,stage:stage,previous:p.qcRepair,used:repairs,limit:repairLimit)
                         if var fix=QualityRepair(advice,attempt:repairs+1,steps:nil,board:true) {
@@ -978,6 +994,7 @@ extension Director {
                 if repairs>0 || retries>0 {
                     Recovery.shared.note("第 \(e+1) 集第 \(i+1) 镜","片段已保存并通过所选检查","已恢复",max(repairs,retries))
                 }
+                failureStreak=0;lastFailureGroup=nil
                 productionLine.mark(trackingID,.done)
                 s.shotBatch?.finish(true,elapsed:Date().timeIntervalSince(rowStart))
             }catch{
@@ -1002,6 +1019,18 @@ extension Director {
                     message="第 \(e+1) 集第 \(i+1) 镜 · "+error.localizedDescription
                     throw HeldCapture(reason:message)
                 }
+                if local,automated,batch.count>1 {
+                    let group=ShotConcern.classify(error.localizedDescription,waiting:false)
+                    if lastFailureGroup==group {failureStreak+=1}else{lastFailureGroup=group;failureStreak=1}
+                    if RepairLadder.pauseBatch(consecutive:failureStreak) {
+                        stop=true
+                        message="连续 \(failureStreak) 镜同类失败（\(group.rawValue)），已暂停自动批次，请先检查参考图或分镜。"
+                        s.status=message
+                        Recovery.shared.note("第 \(e+1) 集","批次熔断",group.rawValue,failureStreak)
+                        break repairLoop
+                    }
+                }
+                if !local {failureStreak=0;lastFailureGroup=nil}
                 if local,batch.count>1,book.parts[e].shots[i].job==nil {
                     try holdShot(e,i,"暂缓质检 · "+error.localizedDescription)
                     break repairLoop
@@ -1192,7 +1221,7 @@ extension Director {
                         let reserved=min(left-1,knownRepairs.intersection(remaining).count)
                         redrawAllowance=left-1-reserved
                         defer {redrawAllowance=(redrawAllowance ?? 0)+reserved}
-                        try await standard(s,id:a.id,inBatch:true,fix:block.result.fix)
+                        try await standard(s,id:a.id,inBatch:true,fix:block.result.repairInstruction)
                         if let k=book.art.firstIndex(where:{$0.id==a.id}),book.art[k].pendingImage==nil,book.art[k].standardJob != a.standardJob {
                             Recovery.shared.note("标准图修复","按固定造型重绘并复核","已通过")
                         }
@@ -1292,7 +1321,13 @@ extension Director {
         }
     }
     private func generateStandard(_ s:Studio,id:UUID,index:Int,inBatch:Bool,retryFailed:Bool,fix:String?,propLevel:Int?)async throws {
-        let original=book.art[index]
+        // A pending task that never acquired a receipt (for example cloud preflight failed) must not freeze the asset.
+        var original=book.art[index]
+        if original.unsubmittedStandardJob(Project.read()) != nil {
+            book.art[index].pendingImage=nil
+            try save()
+            original=book.art[index]
+        }
         guard !original.name.clean.isEmpty || !original.detail.clean.isEmpty,s.ready || s.managed || original.pendingImage != nil else{throw Issue("请填写资产并连接云端")}
         if original.pendingImage==nil {
             try original.validateChinese()
@@ -1327,9 +1362,18 @@ extension Director {
         var remedy:AssetRemedy?
         if confirmed==nil,a.pendingImage==nil,book.retry,Recovery.shared.enabled,
            (fix != nil || (inBatch && a.imageIssue != nil)),book.lastCheck(a.id)?.result.verdict=="fail" {
-            let plan=try await planAssetRepair(s,a,next:text)
-            remedy=plan
-            text=book.finalArtText(a,fix:correction,level:level,automatic:plan)
+            do {
+                let plan=try await planAssetRepair(s,a,next:text)
+                remedy=plan
+                text=book.finalArtText(a,fix:correction,level:level,automatic:plan)
+            }catch is CancellationError {throw CancellationError()}
+            catch let issue as Issue where issue.text.contains("同一设定已尝试") || issue.text.contains("未得到新的修复策略") || issue.text.contains("建议已包含在当前提示词中") {
+                // DeepSeek 修复员多次未通过：改用质检原因生成的通用修复要求继续重绘，避免原地卡死。
+                let note=RepairNote.instruction(book.lastCheck(a.id)?.result.reason ?? a.imageIssue ?? "")
+                let generic=[correction,note.isEmpty ? nil:note].compactMap{$0}.joined(separator:" ")
+                remedy=nil
+                text=book.finalArtText(a,fix:generic.isEmpty ? nil:generic,level:level)
+            }
         }
         guard a.pendingImage != nil || !text.clean.isEmpty else{throw Issue.asset("请填写「"+a.name+"」的标准图提示词或恢复自动生成。")}
         var p=Project(address:s.ready ? s.client?.root.absoluteString ?? "":Studio.loop,shots:[text],width:book.width,mode:"文生图")
@@ -1364,6 +1408,11 @@ extension Director {
             defer {s.directing=previous}
             do {try await s.launch(p)}
             catch let issue as Issue {
+                if let latest=Project.read().first(where:{$0.id==p.id}),latest.receipt==nil,!latest.completed,latest.cursor==0,
+                   book.id==project,book.art.indices.contains(index),book.art[index].id==id,book.art[index].pendingImage==p.id {
+                    book.art[index].pendingImage=nil
+                    try? save()
+                }
                 guard retryFailed,!stop,!s.pause,issue.text.hasPrefix("云端明确返回了失败"),
                       var failed=Project.read().first(where:{$0.id==p.id}),
                       let receipt=failed.receipt,failed.confirmedFailure==receipt else{throw issue}
@@ -1416,7 +1465,7 @@ extension Director {
                 if let left=redrawAllowance {redrawAllowance=left-1}
                 s.active=nil
                 message=(alternate ? "画风仍不符 · 切换平涂构图与 DPM++ 2M · ":"图片质检未通过 · 调整绘图提示词 · ")+a.name
-                try await standard(s,id:id,inBatch:inBatch,fix:block.result.fix,propLevel:stage+1)
+                try await standard(s,id:id,inBatch:inBatch,fix:block.result.repairInstruction,propLevel:stage+1)
             }
         } else {throw Issue("未找到下载的标准图，已保留任务，请核对云端结果。")}
     }

@@ -130,6 +130,7 @@ struct Inspection:Codable,Equatable {
     var rootCause:String?
     var strategy:String?
     var remedy:ShotRemedy?
+    var splitRequested:Bool?
     var approved:Bool {verdict=="pass" && (identityScore ?? 100)>=PictureResult.threshold}
 }
 extension Chapter {
@@ -807,6 +808,11 @@ extension Client {
         if stopping == .video {
             try save();step=2;message="本批视频已就绪，请核对选片。未生成配音、配乐或导出。"
             return
+        }
+        let gate=DeliveryGate.report(book,scope:scope,jobs:Project.read())
+        guard gate.passed else{
+            let first=gate.failedItems.first.map{$0.label+" · "+$0.detail} ?? gate.summary
+            throw Issue("交付验收未通过 · "+first+(gate.exceptions.isEmpty ? "":" · 例外 "+String(gate.exceptions.count)+" 项"))
         }
         for e in scope {try await autoEdit(e,s)}
         try await soundtrack(settings,socket:s.tunnel?.socket,studio:s)
