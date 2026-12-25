@@ -38,7 +38,7 @@ enum StillFormat:String,CaseIterable,Codable {
     var width:Int {size.0}
     var height:Int {size.1}
     var label:String {(self == .square ? "1K ":"")+"\(rawValue) · \(width) × \(height)"}
-    func graph(_ prompt:String,seed:Int,alternateProp:Bool=false)->Obj {
+    func graph(_ prompt:String,seed:Int,alternateProp:Bool=false,steps:Int=8)->Obj {
         var g=Obj()
         func add(_ id:String,_ type:String,_ inputs:Obj){g[id]=["class_type":type,"inputs":inputs] as Obj}
         func link(_ id:String)->[Any]{[id,0]}
@@ -50,7 +50,7 @@ enum StillFormat:String,CaseIterable,Codable {
         add("6","RandomNoise",["noise_seed":seed])
         add("7","BasicGuider",["model":link("1"),"conditioning":link("4")])
         add("8","KSamplerSelect",["sampler_name":alternateProp ? "dpmpp_2m":"euler"])
-        add("9","Flux2Scheduler",["width":width,"height":height,"steps":8])
+        add("9","Flux2Scheduler",["width":width,"height":height,"steps":min(30,max(8,steps))])
         add("10","SamplerCustomAdvanced",["noise":link("6"),"guider":link("7"),"sampler":link("8"),"sigmas":link("9"),"latent_image":link("5")])
         add("11","VAEDecode",["samples":link("10"),"vae":link("3")])
         add("12","SaveImage",["images":link("11"),"filename_prefix":"Zhijia/Still_\(seed)"])

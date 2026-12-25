@@ -400,7 +400,8 @@ struct IdleWatch {
             guard current(watch),localQuiet else{return nil}
             if let token=job.videoToken,Tunnel.owned(file,token:token)==nil{return nil}
             let board=job.drawingFrame
-            let target=board ? job.board(job.cursor):job.clip(job.cursor)
+            let candidate=board && (job.stillSeeds?.count ?? 0)>1
+            let target=candidate ? job.stillCandidate(job.stillDone ?? 0):board ? job.board(job.cursor):job.clip(job.cursor)
             let temp=job.folder.appendingPathComponent(".idle-"+UUID().uuidString).appendingPathExtension(target.pathExtension)
             defer{try? FileManager.default.removeItem(at:temp)}
             idleNote="正在找回 "+job.prefix+" · 下载校验中"
@@ -427,10 +428,17 @@ struct IdleWatch {
                         receiptNote=job.prefix+" · 本地已有不同片段，请人工核对";throw Issue("片段待人工核对")
                     }
                 }else{try FileManager.default.moveItem(at:temp,to:target)}
-                if board {job.boardReady=true}
+                if candidate {
+                    // 多候选只找回当前这一张；全部到齐才择优写入分镜图，否则留给下次继续提交下一张。
+                    job.stillDone=(job.stillDone ?? 0)+1
+                    if let seeds=job.stillSeeds,(job.stillDone ?? 0)>=seeds.count {
+                        try job.pickStillCandidate(into:job.board(job.cursor));job.boardReady=true
+                    }
+                }
+                else if board {job.boardReady=true}
                 else {
                     job.cursor+=1;job.videoToken=nil;job.cleanupRequested=nil
-                    if job.usesBoards {job.boardReady=nil;job.remoteImage=nil}
+                    if job.usesBoards {job.boardReady=nil;job.remoteImage=nil;job.stillSeeds=nil;job.stillDone=nil}
                 }
                 job.receipt=nil;job.confirmedFailure=nil
                 job.status="已找回并校验 · 等待继续或合成"

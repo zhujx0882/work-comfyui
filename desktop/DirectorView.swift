@@ -1127,6 +1127,64 @@ struct CaptureNotes:View {
     }
 }
 
+// 人工验收：选一个已下载的候选版本，预览确认后验收；验收后该镜不再进入拍摄、修复与一键续拍。
+struct ManualAcceptance:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    @Binding var r:Reel
+    @State private var pick:UUID?
+    @State private var preview:ExhibitAsset?
+    @State private var confirm=false
+    private var idle:Bool {r.job==nil && !s.busy && !d.automated && !s.directing}
+    private var playable:[(Int,Take)] {
+        r.takes.enumerated().map{($0.offset+1,$0.element)}.filter{FileManager.default.fileExists(atPath:$0.1.url.path)}
+    }
+    private var target:(Int,Take)? {
+        let id=pick ?? r.choice ?? playable.last?.1.id
+        return playable.first{$0.1.id==id}
+    }
+    var body:some View {
+        if r.manuallyAccepted,let m=r.media {
+            HStack(alignment:.firstTextBaseline){
+                Label("人工验收 · 版本 \((r.takes.firstIndex{$0.id==m.id} ?? 0)+1) · 不再复拍",systemImage:"checkmark.seal.fill").foregroundStyle(.green)
+                Spacer()
+                Button("预览"){preview=ExhibitAsset(url:m.url,label:"人工验收版本")}
+                Button("撤销验收"){r.revokeManualAcceptance()}.disabled(!idle)
+                    .help("撤销后按当前质检与修复设置处理本镜，可能重新拍摄。")
+            }
+            .sheet(item:$preview){item in player(item)}
+        }else if !playable.isEmpty {
+            HStack(alignment:.firstTextBaseline){
+                Picker("候选",selection:Binding(get:{target?.1.id},set:{pick=$0})){
+                    ForEach(playable,id:\.1.id){n,t in
+                        Text("版本 \(n)"+(t.inspection.map{$0.approved ? " · 质检通过":" · 质检未通过"} ?? "")).tag(Optional(t.id))
+                    }
+                }.frame(maxWidth:240)
+                Button("预览"){if let t=target {preview=ExhibitAsset(url:t.1.url,label:"版本 \(t.0)")}}.disabled(target==nil)
+                Button("人工验收"){confirm=true}.disabled(!idle || target==nil)
+                    .help("确认该版本可用：选为本镜成片，之后批次、一键修复和设定变化都不再复拍。换选其他版本或撤销即可解除。")
+            }
+            .sheet(item:$preview){item in player(item)}
+            .alert("人工验收版本 \(target?.0 ?? 0)？",isPresented:$confirm){
+                Button("取消",role:.cancel){}
+                Button("验收，不再复拍"){
+                    guard let (n,t)=target else{return}
+                    if r.choice != t.id {r.chooseTake(t.id)}
+                    r.acceptManually(n)
+                }
+            }message:{
+                Text("该版本将作为本镜成片，跳过视觉质检结论，之后不会再自动复拍或修复。依赖本镜尾帧的下游镜头会按这个版本续拍。")
+            }
+        }
+    }
+    private func player(_ item:ExhibitAsset)->some View {
+        VStack(alignment:.leading,spacing:12){
+            HStack{Text(item.label).bold();Spacer();Button("关闭"){preview=nil}.keyboardShortcut(.cancelAction)}
+            if item.video {GalleryPlayer(url:item.url,playOnOpen:true)}else{GalleryImage(file:item,pixels:1440)}
+        }.padding(16).frame(width:860,height:560).background(graphite).preferredColorScheme(.dark)
+    }
+}
+
 struct ReelPanel:View {
     @ObservedObject var d:Director
     @ObservedObject var s:Studio
@@ -1148,6 +1206,15 @@ struct ReelPanel:View {
                     ShotPromptInspector(d:d,s:s,r:$r,e:e,i:i)
                 }
             }
+            if let saved=r.rewrite {
+                HStack(alignment:.firstTextBaseline){
+                    Text("已自动精简分镜 · "+saved.reason).font(.callout).foregroundStyle(iris).lineLimit(2).help(saved.original)
+                    Spacer()
+                    Button("恢复原分镜"){r.restoreRewrite()}.disabled(r.job != nil || s.busy || d.automated)
+                        .help("换回精简前的提示词与历史质检记录；不会删除已拍候选片。")
+                }
+            }
+            ManualAcceptance(d:d,s:s,r:$r)
             if r.voice==nil,let hint=r.screenCue(in:d.book.parts[e].script) {Text(hint).font(.callout).foregroundStyle(.orange)}
             if let risk=r.speechRisk,r.voice==nil {Text(risk).font(.callout).foregroundStyle(.orange)}
             if r.keepTail != nil {
@@ -1209,7 +1276,6 @@ struct ReelPanel:View {
                         Text("修复建议 · "+fix.label+" · "+fix.suggestion).font(.callout).foregroundStyle(iris)
                     }else {Text("证据不足或原因不明确，建议手动复核。").font(.callout)}
                     HStack{
-                        Button("人工认可"){r.manualOK=r.choice}
                         if fix != nil {
                             Button("按意见重做"){
                                 do {

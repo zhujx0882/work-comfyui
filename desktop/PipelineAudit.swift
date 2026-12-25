@@ -166,7 +166,7 @@ extension PipelineAudit {
         var out = [String]()
         out.append("质检失败回放 · 作品《" + book.title + "》 · 只读（不提交任务、不改工程）")
         var decisions = 0, withNext = 0, changed = 0, same = 0
-        var hardHits = 0, assetHits = 0, splitHits = 0, manualHits = 0, stopHits = 0, oldStopped = 0
+        var hardHits = 0, assetHits = 0, splitHits = 0, manualHits = 0, stopHits = 0, oldStopped = 0, simplifyHits = 0
         var allAudits = [ShotAudit]()
         var riskShots = 0, splitShots = 0, failedShots = 0
         var rows = [ReplayShot]()
@@ -188,10 +188,16 @@ extension PipelineAudit {
                     let previous = LearningLoop.tacticKey(audit.method).map { Set([$0]) } ?? []
                     let suspects = RepairLadder.suspectAssets(book, e, i, defects:report.defects)
                     for a in suspects { suspectNames.insert(a.kind + " " + a.name) }
-                    let splitAvailable = RepairLadder.splitAvailable(r)
-                    let decision = RepairLadder.decide(report:report, stage:audit.stage, board:audit.stage != "视频",
+                    let board = audit.stage != "视频"
+                    let splitAvailable = !board && book.smartDispatch && RepairLadder.splitAvailable(r)
+                    // 回放假定本镜尚未精简过（历史记录发生时还没有精简分镜）。
+                    var unrewritten = r; unrewritten.rewrite = nil; unrewritten.job = nil
+                    let decision = RepairLadder.decide(report:report, stage:audit.stage, board:board,
                         audits:prefix, used:audit.round, limit:limit, previousTactics:previous,
                         suspectAssets:suspects.map(\.id), splitAvailable:splitAvailable,
+                        failures:prefix.filter { !$0.passed }.count,
+                        simplifyAvailable:ShotSimplify.available(unrewritten, enabled:true),
+                        feasibility:feasibility,
                         bonus:LearningLoop.bonus(audits:prefix))
                     decisions += 1
                     // 旧流程在这轮失败后是否真的又提交了一轮（同阶段、轮次 +1）。
@@ -202,8 +208,11 @@ extension PipelineAudit {
                     var verdict = "旧流程已停止"
                     if let next {
                         withNext += 1
-                        if hard {
-                            hardHits += 1; verdict = "硬拦截·同类连续2次"
+                        if hard && board {
+                            // 引导帧同一问题熔断：现在先精简分镜，再停。
+                            simplifyHits += 1; verdict = "改为精简分镜"
+                        } else if hard {
+                            hardHits += 1; verdict = "硬拦截·同一问题连续2次"
                         } else {
                             switch decision.action {
                             case .remedy(let tactic):
@@ -212,6 +221,7 @@ extension PipelineAudit {
                                 else { changed += 1; verdict = "换策略" }
                             case .checkAsset: assetHits += 1; verdict = "强制拦截·先查参考图"
                             case .split: splitHits += 1; verdict = "强制拦截·改拆镜"
+                            case .simplify: simplifyHits += 1; verdict = "改为精简分镜"
                             case .manual: manualHits += 1; verdict = "强制拦截·转人工"
                             case .stop: stopHits += 1; verdict = "硬拦截·达到上限"
                             }
@@ -229,8 +239,8 @@ extension PipelineAudit {
             }
         }
         out.append("真实失败镜头 \(failedShots) 个 · 失败审计 \(decisions) 轮 · 审计总计 \(allAudits.count) 轮")
-        let enforced = hardHits + assetHits + splitHits + manualHits + stopHits
-        out.append("旧流程继续提交 \(withNext) 轮：4.50.1 后将沿用 \(same) · 换策略 \(changed) · 提交前拦截 \(enforced)（同类2次 \(hardHits) / 先查参考图 \(assetHits) / 拆镜 \(splitHits) / 转人工 \(manualHits) / 上限 \(stopHits)） · 旧流程自行停止 \(oldStopped)")
+        let enforced = hardHits + assetHits + splitHits + manualHits + stopHits + simplifyHits
+        out.append("旧流程继续提交 \(withNext) 轮：当前规则将沿用 \(same) · 换策略 \(changed) · 提交前改道 \(enforced)（同一问题2次 \(hardHits) / 先查参考图 \(assetHits) / 拆镜 \(splitHits) / 精简分镜 \(simplifyHits) / 转人工 \(manualHits) / 上限 \(stopHits)） · 旧流程自行停止 \(oldStopped)")
         out.append("拍前可拍性预检：\(failedShots) 个失败镜头中 \(riskShots) 个可提前提示风险，\(splitShots) 个可自动拆镜")
         out.append("本工程策略成功率：" + LearningLoop.summary(audits:allAudits))
         for row in rows {

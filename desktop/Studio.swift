@@ -624,7 +624,7 @@ extension Project {
         defer {phaseStart=nil}
         p.stages=times.summary
         try checkpoint(p)
-        while p.cursor<p.shots.count {
+        outer: while p.cursor<p.shots.count {
             let index=p.cursor+1
             let board=p.drawingFrame
             let stage=board ? (p.drawsMiddle ? "中间站位帧":p.drawsEnd ? "目标尾帧":"分镜图"):p.png==true ? "图片":"视频"
@@ -853,6 +853,23 @@ extension Project {
                         }
                         if offline>0 {Recovery.shared.note(label+" · "+String(id.prefix(8)),"原回执文件已核验","已恢复",offline)}
                         if board {
+                            // 多候选：每张先存为“候选-N”，最后一张到齐后本地择优写入分镜图，只送一张去质检。
+                            if let seeds=p.stillSeeds,seeds.count>1 {
+                                let done=p.stillDone ?? 0
+                                let slot=p.stillCandidate(done)
+                                if FileManager.default.fileExists(atPath:slot.path) {try FileManager.default.removeItem(at:slot)}
+                                try FileManager.default.moveItem(at:temp,to:slot)
+                                times.end(label+" 候选 \(done+1)/\(seeds.count) 下载校验",from:download)
+                                p.stillDone=done+1;p.receipt=nil
+                                if done+1<seeds.count && !pause {
+                                    p.stages=times.summary;p.status=label+" 候选 \(done+1)/\(seeds.count) 已保存";try checkpoint(p)
+                                    continue outer
+                                }
+                                try p.pickStillCandidate(into:target)
+                                p.stages=times.summary;p.boardReady=true
+                                p.status=label+"已保存 · "+(p.stillPick ?? "");try checkpoint(p)
+                                break
+                            }
                             if FileManager.default.fileExists(atPath:target.path) {
                                 _=try FileManager.default.replaceItemAt(target,withItemAt:temp)
                             }else{try FileManager.default.moveItem(at:temp,to:target)}
@@ -868,7 +885,7 @@ extension Project {
                         } else {try FileManager.default.moveItem(at:temp,to:target)}
                         times.end("第 \(index) 镜下载校验",from:download)
                         p.stages=times.summary
-                        if p.usesBoards {p.boardReady=nil;p.remoteImage=nil}
+                        if p.usesBoards {p.boardReady=nil;p.remoteImage=nil;p.stillSeeds=nil;p.stillDone=nil}
                         let downloaded=p.clip(p.cursor)
                         let cleanupToken=p.cleanupToken()
                         p.cursor+=1;p.receipt=nil;p.videoToken=nil;p.cleanupRequested=nil;p.confirmedFailure=nil;p.skipReusedShots();p.status="已保存 \(p.cursor) / \(p.shots.count) 镜";try checkpoint(p)

@@ -290,10 +290,15 @@ struct ShotConcern:Identifiable {
     }
     // 集中处理计划：先点名参考图，再按依赖顺序续拍所有待处理镜头（含等待接镜的依赖镜头）。
     static func repairPlan(_ rows:[Self],_ book:Drama)->RepairPlan {
-        var assets=[UUID](),seen=Set<UUID>()
+        var assets=[UUID](),seen=Set<UUID>(),hits=[UUID:Int]()
         for row in rows {
-            for id in row.assets where seen.insert(id).inserted {assets.append(id)}
+            for id in row.assets {
+                hits[id,default:0]+=1
+                if seen.insert(id).inserted {assets.append(id)}
+            }
         }
+        // 4.50.12：被多个镜头点名的共用资产先修，一次可放行多镜；同票数保持原顺序。
+        assets=assets.enumerated().sorted{(hits[$0.element] ?? 0,-$0.offset)>(hits[$1.element] ?? 0,-$1.offset)}.map(\.element)
         let qc:Set<Group>=[.blockedManual,.frame,.video,.preflight,.repair]
         let needed=rows.contains{qc.contains($0.group)}
         let ids=Set(rows.map(\.id))
@@ -640,6 +645,10 @@ struct ConcernRow:View {
                 Text(row.reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
             }
             Text(row.action).foregroundStyle(iris).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            if canLocate,let e=book.parts.firstIndex(where:{$0.id==row.part}),
+               let i=book.parts[e].shots.firstIndex(where:{$0.id==row.id}),!book.parts[e].shots[i].takes.isEmpty {
+                ManualAcceptance(d:d,s:s,r:$d.book.parts[e].shots[i])
+            }
             if !row.assets.isEmpty {
                 HStack(alignment:.firstTextBaseline,spacing:8){
                     Text("点名参考图").font(.caption).foregroundStyle(.secondary)

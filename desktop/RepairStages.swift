@@ -333,9 +333,14 @@ extension Director {
         var input=book.repairBrief(e,i,report:report,stage:stage,sent:text)
         let audits=r.repairAudit ?? []
         let suspects=RepairLadder.suspectAssets(book,e,i,defects:report.defects)
+        // 拆镜只在视频修复里执行；引导帧阶段传入可拆会被硬闸门拦成人工，改走精简分镜。
+        let splitApplies = !board && book.smartDispatch && RepairLadder.splitAvailable(r)
         let ladder=RepairLadder.decide(report:report,stage:stage,board:board,audits:audits,used:used,limit:limit,
             previousTactics:Set([previous?.remedy?.tactic].compactMap{$0}),suspectAssets:suspects.map(\.id),
-            splitAvailable:RepairLadder.splitAvailable(r),
+            splitAvailable:splitApplies,
+            failures:audits.filter{!$0.passed}.count,
+            simplifyAvailable:ShotSimplify.available(r,enabled:book.retry),
+            feasibility:ShotPlanning.review(book,e,i),
             bonus:LearningLoop.bonus(audits:audits))
         input["修复阶梯"]=ladder.label
         input["建议策略顺序"]=LearningLoop.guidance(audits:audits,defects:report.defects,board:board)
@@ -344,7 +349,6 @@ extension Director {
             input["资产处理约束"]="先核查这些参考图是否与设定一致；系统生成且未锁定的参考图可列入调整，锁定或手工图不得改动。"
         }
         // 4.50.1：阶梯结论先过硬闸门；只有明确可执行的策略或拆镜才继续提交。
-        let splitApplies = !board && book.smartDispatch && RepairLadder.splitAvailable(r)
         switch RepairLadder.enforce(ladder,suspectNames:suspects.map(\.name),splitApplies:splitApplies) {
         case .remedy(let tactic):
             input["本轮优先策略"]=RepairLadder.tacticLabel(tactic)
@@ -352,6 +356,8 @@ extension Director {
             var updated=report
             updated.splitRequested=true
             return updated
+        case .simplify(let why):
+            throw ShotSimplifyRequested(reason:why,feasibility:ShotPlanning.review(book,e,i))
         case .block(let why):
             throw Issue.shot(why)
         }
@@ -387,4 +393,11 @@ extension Drama {
                 "通用修复要求":RepairNote.instruction(report.reason,extra:report.correction),
                 "缺陷":report.defects.map(\.rawValue),"修正建议":report.correction,"历史":past,"画风":look(r)]
     }
+}
+
+// 修复阶梯判定需要精简分镜：由拍摄循环捕获，改写成功后本镜从头重拍。
+struct ShotSimplifyRequested:LocalizedError {
+    let reason:String
+    let feasibility:ShotFeasibility
+    var errorDescription:String? {"建议精简分镜 · "+reason}
 }

@@ -1078,6 +1078,12 @@ import AppKit
             precondition((try? PinnedHost(invalid,publicLine))==nil)
         }
         precondition((try? PinnedHost("ssh -p 22 root@example.org","ssh-ed25519 invalid"))==nil)
+        // The remaining suite needs the mock server started by smoke.mjs (node), which passes its URL as the first argument.
+        guard CommandLine.arguments.count>1 else{
+            print("SKIP mock-server suite: run through test.sh (node smoke.mjs) to supply the mock server URL")
+            try? FileManager.default.removeItem(at:Project.library) // exit() skips the defer above
+            exit(2)
+        }
         let addr=CommandLine.arguments[1],c=try Client(addr,"mock")
         do {_=try await c.get("redirect");fatalError("redirect accepted")}catch{}
         let cat=try await c.catalog(Catalog.h3)
@@ -1459,6 +1465,41 @@ private func testFlowEditions()throws {
     let locked=ShotPatch(source:UUID(),hash:"test",box:[300,300,400,400],originalLayout:ready.layout)
     precondition(locked.aligns(with:ready.layout) && !locked.aligns(with:nil) && !locked.aligns(with:StillLayout(frame:1,composition:"中景",people:[person],objects:[item],priority:[])))
     precondition(ready.inputs==["/b.png","/a.png"] && ready.text?.contains("画面左")==true)
+    // F2.2 提示词：画风在前，人数/件数正面陈述，左右手换成画面方位，排除项不再写名称。
+    let fresh=ready.text ?? ""
+    precondition(fresh.components(separatedBy:"\n")[1]=="手绘" && fresh.contains("画面中只有甲这1个人") && fresh.contains("可见物件只有：木枪1件") && !fresh.contains("左右手按角色自身方向"))
+    precondition(fresh.contains("一只握枪") || fresh.contains("一只手握枪"))
+    let facingCam=StillLayout.Person(name:"甲",zone:"左",pose:"面向镜头站立",hands:"右手握枪，左手自然垂下",outfit:"黑衣")
+    let camText=try request.bind(StillLayout(frame:0,composition:"中景",people:[facingCam],objects:[item],priority:[]),to:opening,anchor:nil,style:"手绘",exclusions:"本项目画面避免出现：文字").text ?? ""
+    precondition(camText.contains("画面左侧的手握枪，画面右侧的手自然垂下") && !camText.contains("文字") && camText.contains("其余表面为干净的素色材质"))
+    let oldText=try request.bind(StillLayout(frame:0,composition:"中景",people:[facingCam],objects:[item],priority:[]),to:opening,anchor:nil,style:"手绘",exclusions:"本项目画面避免出现：文字",legacy:true).text ?? ""
+    precondition(oldText.contains("左右手按角色自身方向") && oldText.contains("右手握枪") && oldText.contains("本项目画面避免出现：文字"))
+    precondition(StillHands.screen("左手持杯",pose:"背对镜头")=="画面左侧的手持杯" && StillHands.screen("左手持杯",pose:"面向画面右")=="远离镜头的手持杯")
+    precondition(StillHands.screen("左手持杯，右手空手",pose:"站立")=="一只手持杯，另一只手空手" && StillHands.screen("双手抱胸",pose:"站立")=="双手抱胸")
+    precondition(StillHands.positiveExclusions("")==nil)
+    let s20=StillFormat.wide2.graph("x",seed:1,steps:20),s99=StillFormat.wide2.graph("x",seed:1,steps:99),s1=StillFormat.wide2.graph("x",seed:1,steps:1)
+    func steps(_ g:Obj)->Int? {((g["9"] as? Obj)?["inputs"] as? Obj)?["steps"] as? Int}
+    precondition(steps(s20)==20 && steps(s99)==30 && steps(s1)==8 && steps(StillFormat.wide2.graph("x",seed:1))==8)
+    let seeds=StillCandidates.seeds(12345,3)
+    precondition(seeds.count==3 && seeds[0]==12345 && Set(seeds).count==3 && seeds.allSatisfy{(1...2147483647).contains($0)} && StillCandidates.seeds(12345,3)==seeds)
+    let sharp=StillCandidates.Score(people:1,faces:1,sharpness:0.3,expected:1),wrong=StillCandidates.Score(people:2,faces:2,sharpness:0.9,expected:1)
+    precondition(StillCandidates.best([wrong,sharp])==1 && StillCandidates.best([nil,nil])==0 && StillCandidates.best([nil,wrong])==1)
+    let candidatePrefs=UserDefaults(suiteName:"still-candidates-"+UUID().uuidString)!
+    precondition(StillCandidates.count(candidatePrefs)==2);candidatePrefs.set(9,forKey:StillCandidates.key);precondition(StillCandidates.count(candidatePrefs)==3)
+    var multi=Project(address:"local",shots:["x"],width:1280,seconds:5,mode:"参考图视频")
+    multi.dispatchInfo=ready;multi.videoSeed=777
+    multi.planStillCandidates(2)
+    precondition(multi.stillSeeds==StillCandidates.seeds(777,2) && multi.stillDone==0)
+    func seedOf(_ g:Obj)->Int? {((g["6"] as? Obj)?["inputs"] as? Obj)?["noise_seed"] as? Int}
+    precondition(seedOf(multi.boardGraph())==777)
+    multi.stillDone=1;precondition(seedOf(multi.boardGraph())==multi.stillSeeds?[1])
+    var single=multi;single.stillSeeds=nil;single.planStillCandidates(1);precondition(single.stillSeeds==nil)
+    let pictureData=try Data(contentsOf:URL(fileURLWithPath:"Assets/Studio.png"))
+    try FileManager.default.createDirectory(at:multi.folder,withIntermediateDirectories:true)
+    for k in 0..<2 {try pictureData.write(to:multi.stillCandidate(k))}
+    try multi.pickStillCandidate(into:multi.board(0))
+    precondition(FileManager.default.fileExists(atPath:multi.board(0).path) && multi.stillPick?.hasPrefix("选用候选")==true && multi.stillSeeds!.contains(multi.videoSeed!))
+    print("PASS F2.2 still prompt rewrite, legacy prompt, step clamp and candidate seeds")
     precondition((try? build(1,[person],[]))==nil && (try? build(0,[person,person],[]))==nil)
     precondition((try? build(0,[],[]))==nil && (try? build(0,[person],["乙"]))==nil)
     var fix=QualityRepair(Inspection(verdict:"fail",reason:"道具",correction:"",issues:["prop"]),attempt:1,steps:nil,board:true)!

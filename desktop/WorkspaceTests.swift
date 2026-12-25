@@ -717,6 +717,29 @@ private func testAssetPreview() async throws {
     let savedOther=try DramaDB.list(other.id)
     precondition(savedOther.first?.exports.contains(otherExport)==true)
     print("PASS gallery episode selection persists, composition uses selected take, episode and shot clip export")
+    // 作品库人工验收：选用并验收另一版本，写入工程（当前与库内项目都覆盖），撤销后恢复为待处理。
+    let shotID=d.book.parts[0].shots[0].id,chapterID=d.book.parts[0].id
+    try d.acceptGalleryTake(project:d.book.id,chapter:chapterID,shot:shotID,take:takeA.id,accept:true)
+    precondition(d.book.parts[0].shots[0].choice==takeA.id && d.book.parts[0].shots[0].manuallyAccepted)
+    let acceptedSaved=try DramaDB.list(d.book.id).first?.parts[0].shots[0].manualOK
+    precondition(acceptedSaved==takeA.id)
+    precondition(d.book.work(0..<1,repairing:true).isEmpty)
+    try d.acceptGalleryTake(project:d.book.id,chapter:chapterID,shot:shotID,take:takeB.id,accept:false)
+    precondition(d.book.parts[0].shots[0].manualOK==takeA.id)
+    try d.acceptGalleryTake(project:d.book.id,chapter:chapterID,shot:shotID,take:takeA.id,accept:false)
+    let revokedSaved=try DramaDB.list(d.book.id).first?.parts[0].shots[0].manualOK
+    precondition(d.book.parts[0].shots[0].manualOK==nil && revokedSaved==nil)
+    let otherShot=other.parts[0].shots[0].id
+    try d.acceptGalleryTake(project:other.id,chapter:other.parts[0].id,shot:otherShot,take:takeB.id,accept:true)
+    precondition(d.library.first{$0.id==other.id}?.parts[0].shots[0].manuallyAccepted==true)
+    let otherSaved=try DramaDB.list(other.id).first?.parts[0].shots[0].manualOK
+    precondition(otherSaved==takeB.id)
+    var lost=d.library.first{$0.id==other.id}!
+    lost.parts[0].shots[0].job=UUID();try DramaDB.save(lost)
+    d.library[d.library.firstIndex{$0.id==other.id}!]=lost
+    do {try d.acceptGalleryTake(project:other.id,chapter:other.parts[0].id,shot:otherShot,take:takeA.id,accept:true);preconditionFailure("有未核对任务时不应验收")}
+    catch {precondition(error.localizedDescription.contains("未核对的任务"))}
+    print("PASS gallery manual acceptance selects, persists and revokes per project, refuses shots with open jobs")
 }
 
 private func testVaultStorage() throws {
@@ -911,7 +934,7 @@ private func testPipelineUpgrade() throws {
     let freshRun=RepairLadder.decide(report:identityReport,stage:"首帧",board:true,audits:nextRun,used:0,limit:3,suspectAssets:suspects.map(\.id))
     precondition(freshRun.action == .remedy("identity"))
     let blockedAsset=RepairLadder.enforce(stalled,suspectNames:["甲"],splitApplies:false)
-    precondition(blockedAsset == .block("需先核查参考图资产（甲） · 同类缺陷连续 2 次，先核查对应参考图资产"))
+    precondition(blockedAsset == .block("需先核查参考图资产（甲） · 同一问题连续 2 次，先核查对应参考图资产"))
     let blockedManual=RepairLadder.enforce(RepairLadder.Decision(failure:.manual,action:.manual("证据不足"),reason:"r"),suspectNames:[],splitApplies:false)
     precondition(blockedManual == .block("已暂停自动重绘 · 证据不足"))
     let allowedRemedy=RepairLadder.enforce(freshRun,suspectNames:["甲"],splitApplies:false)
@@ -936,6 +959,154 @@ private func testPipelineUpgrade() throws {
     let splitPlan=try splitPlanBook.repairPlan(0,0,report:splitRequest,previous:nil,steps:8,used:1,limit:3)
     precondition(splitPlan?.splitAt == splitReel.repairCut() && splitPlan?.secondPart == false && splitPlan?.remedy == nil)
     print("PASS dialogue shots stay splittable at cue boundaries and repair plan honors split request")
+
+    // 4.50.12：熔断按“同一具体问题”判定；大类相同但问题已变化、或评分明显提升时继续修复。
+    let samePlace1="复核维持未通过 · 80/100 身份 18 · 动作 9 · 道具 18 · 接续 17 · 画面 18 枪尖停在沈青禾腰前空处，未越过其腰侧，刺枪与拧身避让的关键关系未完成"
+    let samePlace2="复核维持未通过 · 79/100 身份 17 · 动作 11 · 道具 17 · 接续 15 · 画面 19 枪尖仍停在沈青禾腰前空处，未越过腰侧，刺枪与拧身避让的关键瞬间关系未完成"
+    let otherPlace="复核维持未通过 · 80/100 身份 20 · 动作 17 · 道具 8 · 接续 18 · 画面 17 右侧石花坛长满绿叶和成丛粉花，并非空坛，六朵完整假桃花未集中坛内"
+    let actionReport=Inspection(verdict:"fail",reason:samePlace2,correction:"",issues:["action"])
+    func failAt(_ round:Int,_ defects:[String],_ reason:String)->ShotAudit {
+        ShotAudit(job:UUID(),stage:"首帧",round:round,method:round==0 ? "初次":"动作接续 1",passed:false,defects:defects,reason:reason,change:"")
+    }
+    precondition(ShotAudit.similarReason(samePlace1,samePlace2) && !ShotAudit.similarReason(samePlace1,otherPlace))
+    precondition(ShotAudit.stalled([failAt(0,["动作"],samePlace1),failAt(1,["动作"],samePlace2)],report:actionReport))
+    // 大类都是“动作”，但具体问题从枪尖换成花坛：有进展，不熔断。
+    precondition(!ShotAudit.stalled([failAt(0,["动作"],samePlace1),failAt(1,["动作"],otherPlace)],report:actionReport))
+    // 同一处问题但评分提升 ≥5：有进展，不熔断。
+    let improved=samePlace2.replacingOccurrences(of:"79/100",with:"86/100")
+    precondition(!ShotAudit.stalled([failAt(0,["动作"],samePlace1),failAt(1,["动作"],improved)],report:actionReport))
+    // 只剩清晰度重合不算同一问题。
+    let detailReport=Inspection(verdict:"fail",reason:samePlace2,correction:"",issues:["detail"])
+    precondition(!ShotAudit.stalled([failAt(0,["清晰度与纹理"],samePlace1),failAt(1,["清晰度与纹理"],samePlace2)],report:detailReport))
+    // 旧的短原因（无法比较文字）保持原有的保守熔断。
+    precondition(ShotAudit.boardStalled([failAt(0,["人物一致性"],"61/100"),failAt(1,["人物一致性","动作"],"65/100")],stage:"首帧",report:Inspection(verdict:"fail",reason:"x",correction:"",issues:["identity","action"]),attempts:2))
+    print("PASS circuit breaker stalls only on the same concrete problem without score progress")
+
+    // 熔断后的升级顺序：资产 → 拆镜 → 精简分镜 → 人工；镜头过满时第 2 次失败就改写；累计 6 轮止损。
+    let stuck=[failAt(0,["动作"],samePlace1),failAt(1,["动作"],samePlace2)]
+    let toSimplify=RepairLadder.decide(report:actionReport,stage:"首帧",board:true,audits:stuck,used:2,limit:3,simplifyAvailable:true)
+    guard case .simplify=toSimplify.action else{preconditionFailure("同一问题连续 2 次应先精简分镜")}
+    precondition(RepairLadder.enforce(toSimplify,suspectNames:[],splitApplies:false) == .simplify("同一动作问题连续 2 次"))
+    let noRewrite=RepairLadder.decide(report:actionReport,stage:"首帧",board:true,audits:stuck,used:2,limit:3,simplifyAvailable:false)
+    guard case .manual=noRewrite.action else{preconditionFailure("已精简过则转人工")}
+    let toSplit=RepairLadder.decide(report:actionReport,stage:"视频",board:false,
+        audits:stuck.map{ShotAudit(job:$0.job,stage:"视频",round:$0.round,method:$0.method,passed:false,defects:$0.defects,reason:$0.reason,change:"")},
+        used:2,limit:3,splitAvailable:true,simplifyAvailable:true)
+    precondition(toSplit.action == .split)
+    let crowdedRisk=ShotFeasibility(risks:[.init(code:"multi_action",message:"动作分段或重动作过多，建议拆成两个镜头",weight:2)])
+    let progressing=[failAt(0,["动作"],samePlace1),failAt(1,["动作"],otherPlace)]
+    let crowdedDecision=RepairLadder.decide(report:actionReport,stage:"首帧",board:true,audits:progressing,used:1,limit:3,
+        simplifyAvailable:true,feasibility:crowdedRisk)
+    guard case .simplify=crowdedDecision.action else{preconditionFailure("镜头过满时第二次失败应精简")}
+    let calmDecision=RepairLadder.decide(report:actionReport,stage:"首帧",board:true,audits:progressing,used:1,limit:3,
+        simplifyAvailable:true,feasibility:ShotFeasibility())
+    guard case .remedy=calmDecision.action else{preconditionFailure("无风险且有进展时继续结构化修复")}
+    let stopLoss=RepairLadder.decide(report:actionReport,stage:"首帧",board:true,audits:progressing,used:1,limit:9,
+        failures:ShotSimplify.stopLoss,simplifyAvailable:false)
+    guard case .manual(let why)=stopLoss.action,why.contains("累计失败") else{preconditionFailure("累计 6 轮应止损")}
+    print("PASS ladder escalates stalled shots to split, simplify, then manual with stop-loss")
+
+    // 精简改写：只接受更短、不增资产、不删角色、保留说话时段、风险下降的稿子；原文和审计可恢复。
+    let lead=ArtItem(kind:"角色",name:"沈绫"),mother=ArtItem(kind:"角色",name:"沈青禾"),spear=ArtItem(kind:"道具",name:"白蜡长枪")
+    let busyPrompt="Side medium shot. @[沈绫] grips @[白蜡长枪] facing @[沈青禾].\n[0%] @[沈绫] 刺出长枪，@[沈青禾] 转身避开，随后跃起。 [35%] @[沈绫] 踢开木桩并举起长枪。 [65%] @[沈青禾] 抓住枪杆 and answers warmly. [90%] Camera settles."
+    var busyShot=Reel(prompt:busyPrompt,caption:"沈青禾：好。",end:288,refs:[lead.id,mother.id,spear.id])
+    busyShot.repairAudit=stuck
+    var rewriteBook=Drama(parts:[Chapter(shots:[busyShot])],art:[lead,mother,spear])
+    precondition(ShotPlanning.review(rewriteBook,0,0).score>=3)
+    precondition(ShotSimplify.available(busyShot,enabled:true) && !ShotSimplify.available(busyShot,enabled:false))
+    let simpleReply:Obj=["opening":"Side medium shot. @[沈绫] grips @[白蜡长枪] facing @[沈青禾].","motion":"[0%] @[沈绫] thrusts the spear past @[沈青禾]. [60%] @[沈青禾] answers warmly."]
+    let newPrompt=try ShotSimplify.validate(rewriteBook,0,0,reply:simpleReply)
+    precondition(newPrompt.count<busyPrompt.count && newPrompt.contains("@[沈青禾]"))
+    func rejects(_ reply:Obj,_ hint:String) {
+        do {_=try ShotSimplify.validate(rewriteBook,0,0,reply:reply);preconditionFailure("应拒绝："+hint)}
+        catch {precondition(error.localizedDescription.contains(hint),error.localizedDescription)}
+    }
+    rejects(["opening":"Side shot. @[沈绫] holds @[铜铃].","motion":"[0%] @[沈绫] answers."],"新增了资产")
+    rejects(["opening":"Side shot. @[沈绫] grips @[白蜡长枪].","motion":"[0%] @[沈绫] answers."],"删去了角色")
+    rejects(["opening":"Side shot. @[沈绫] grips @[白蜡长枪] facing @[沈青禾].","motion":"[0%] @[沈绫] thrusts the spear."],"删去了说话时段")
+    rejects(["opening":"","motion":"[0%] x"],"缺少首帧描述")
+    rejects(["opening":busyPrompt+" extra words to make it longer","motion":""],"没有比原文更短")
+    rewriteBook.parts[0].shots[0].applyRewrite(newPrompt,reason:"测试")
+    let rewritten=rewriteBook.parts[0].shots[0]
+    precondition(rewritten.prompt==newPrompt && rewritten.repairAudit==nil && rewritten.rewrite?.original==busyPrompt && rewritten.rewrite?.audits==stuck)
+    precondition(!ShotSimplify.available(rewritten,enabled:true))
+    let roundTrip=try JSONDecoder().decode(Reel.self,from:JSONEncoder().encode(rewritten))
+    let legacyReel=try JSONDecoder().decode(Reel.self,from:JSONEncoder().encode(Reel(prompt:"旧镜头")))
+    precondition(roundTrip==rewritten && legacyReel.rewrite==nil)
+    var restored=rewritten;restored.restoreRewrite()
+    precondition(restored.prompt==busyPrompt && restored.repairAudit==stuck && restored.rewrite==nil)
+    // 拍前门槛：只对未拍过、风险分 ≥3 的新镜头自动精简。
+    var freshBook=rewriteBook;freshBook.parts[0].shots[0]=Reel(prompt:busyPrompt,caption:"沈青禾：好。",end:288,refs:[lead.id,mother.id,spear.id])
+    precondition(ShotSimplify.preflight(freshBook,0,0,enabled:true) != nil)
+    precondition(ShotSimplify.preflight(freshBook,0,0,enabled:false)==nil)
+    freshBook.parts[0].shots[0].repairAudit=stuck
+    precondition(ShotSimplify.preflight(freshBook,0,0,enabled:true)==nil)
+    print("PASS shot simplify validates rewrites, keeps originals and restores them")
+
+    // 第二轮改写带上被拒原因和量化指标；空回复判为偶发、可重发，格式错误不重发。
+    let retryInput=ShotSimplify.correction(rewriteBook,0,0,input:["opening":"x"],rejected:"精简稿没有比原文更短")
+    let hardRules=retryInput["硬性要求"] as? [String] ?? []
+    precondition(retryInput["上次精简稿被拒原因"] as? String=="精简稿没有比原文更短" && retryInput["opening"] as? String=="x")
+    precondition(hardRules.first?.contains("\(rewriteBook.parts[0].shots[0].framePrompt.count * 4 / 5)")==true && hardRules.count==3)
+    precondition(Client.transientWriting("写作服务返回空内容") && Client.transientWriting("写作服务未返回有效选项"))
+    precondition(!Client.transientWriting("模型返回的 JSON 对象无法解析") && !Client.transientWriting("模型输出达到长度上限，结果被截断"))
+    let emptyReply=try JSONSerialization.data(withJSONObject:["choices":[["finish_reason":"stop","message":["content":""]]]])
+    do {_=try Client.writingObject(emptyReply);preconditionFailure("空回复应报错")}
+    catch let bad as InvalidWriting {precondition(Client.transientWriting(bad.reason))}
+    // 云端失败带出节点和异常，便于判断是节点故障还是参数问题；不改变“云端明确返回了失败”前缀和重试判定。
+    let failedID=UUID().uuidString
+    let failEvent:Obj=["prompt_id":failedID,"node_type":"WanVideoSampler","exception_type":"RuntimeError","exception_message":"shape mismatch\ntrace"]
+    let failHistory:Obj=[failedID:["status":["status_str":"error","messages":[["execution_error",failEvent] as [Any]]] as Obj]]
+    do {_=try Client.output(failHistory,failedID,png:false);preconditionFailure("应抛出云端失败")}
+    catch let issue as Issue {
+        precondition(issue.text.hasPrefix("云端明确返回了失败") && issue.text.contains("WanVideoSampler · RuntimeError · shape mismatch") && !issue.text.contains("trace"),issue.text)
+    }
+    print("PASS simplify retries with concrete limits, empty writer replies resend once, cloud failures name the node")
+    // 设定要求出字的道具：修复要求只排除伪字符，不再与“显示某文字”互斥。
+    let cookerReason="右后电饭锅面板仅蓝底伪字符，未显示简体“米饭煮好了”；年表上另有深色笔状物"
+    precondition(RepairNote.requiredText(cookerReason)==["米饭煮好了"])
+    let cookerRules=RepairNote.structure(cookerReason).joined()
+    precondition(cookerRules.contains("除设定要求的“米饭煮好了”外") && !cookerRules.contains("所有表面保持无字"),cookerRules)
+    precondition(RepairNote.structure("招牌出现乱码").joined().contains("所有表面保持无字"))
+    print("PASS repair notes keep required on-screen text instead of demanding every surface be blank")
+
+    // 人工验收：质检未通过、设定已变的镜头，验收后不再进入拍摄/修复批次和问题待处理；换选版本或撤销即解除。
+    let acceptClip=Project.library.appendingPathComponent("accept-\(UUID().uuidString).mp4")
+    try FileManager.default.createDirectory(at:Project.library,withIntermediateDirectories:true)
+    try Data([0]).write(to:acceptClip)
+    let failedReport=Inspection(verdict:"fail",reason:"道具数量错误",correction:"",issues:["prop"])
+    var keepTake=Take(url:acceptClip,availableFrames:288,signature:"stale");keepTake.inspection=failedReport
+    let otherTake=Take(url:acceptClip,availableFrames:288,signature:"stale")
+    var acceptShot=Reel(prompt:"@[沈绫] stands.",end:240,refs:[lead.id])
+    acceptShot.takes=[keepTake,otherTake];acceptShot.choice=otherTake.id
+    acceptShot.status="暂缓质检 · 已暂停自动重绘 · 同类道具问题连续 2 次未通过"
+    var acceptBook=Drama(parts:[Chapter(shots:[acceptShot])],art:[lead])
+    precondition(!acceptBook.fresh(0,0) && acceptBook.work(0..<1,repairing:true).count==1)
+    acceptBook.parts[0].shots[0].chooseTake(keepTake.id)
+    acceptBook.parts[0].shots[0].acceptManually(1)
+    let kept=acceptBook.parts[0].shots[0]
+    precondition(kept.manuallyAccepted && kept.accepted && acceptBook.acceptedShot(0,0) && kept.stage(false)=="人工验收")
+    precondition(acceptBook.work(0..<1,repairing:true).isEmpty && acceptBook.work(0..<1).isEmpty)
+    precondition(ShotConcern.collect(acceptBook).isEmpty && kept.status.hasPrefix("人工验收"))
+    precondition(!kept.needsRepair && kept.qcRepair==nil)
+    var switched=acceptBook;switched.parts[0].shots[0].chooseTake(otherTake.id)
+    precondition(!switched.parts[0].shots[0].manuallyAccepted && switched.work(0..<1).count==1)
+    var revoked=acceptBook;revoked.parts[0].shots[0].revokeManualAcceptance()
+    precondition(!revoked.parts[0].shots[0].manuallyAccepted && revoked.work(0..<1,repairing:true).count==1)
+    var missingFile=acceptBook;missingFile.parts[0].shots[0].takes[0].url=acceptClip.appendingPathExtension("gone")
+    precondition(!missingFile.parts[0].shots[0].manuallyAccepted && missingFile.work(0..<1).count==1)
+    try? FileManager.default.removeItem(at:acceptClip)
+    print("PASS manual acceptance stops reshoots and repairs until another take is chosen or it is revoked")
+
+    // 一键修复：被多镜点名的共用资产排在前面。
+    let sharedActor=ArtItem(kind:"角色",name:"叶婆婆"),lonelyProp=ArtItem(kind:"道具",name:"木匾")
+    var sharedBook=Drama(parts:[Chapter(shots:[Reel(scene:"a"),Reel(scene:"b"),Reel(scene:"c")])],art:[lonelyProp,sharedActor])
+    sharedBook.parts[0].shots[0].status="暂缓质检 · 需先核查参考图资产（木匾）"
+    sharedBook.parts[0].shots[1].status="暂缓质检 · 需先核查参考图资产（叶婆婆）"
+    sharedBook.parts[0].shots[2].status="暂缓质检 · 需先核查参考图资产（叶婆婆）"
+    let sharedPlan=ShotConcern.repairPlan(ShotConcern.collect(sharedBook),sharedBook)
+    precondition(sharedPlan.assetIDs==[sharedActor.id,lonelyProp.id])
+    print("PASS bulk repair fixes assets shared by more shots first")
 
     // 阶段 3：依赖图识别硬依赖，按层排序保证独立镜头先拍。
     var depShot=Reel(prompt:"续",end:120,tail:true)

@@ -402,7 +402,8 @@ extension Project {
     }
     func dispatchBoard(_ plan:ShotDispatch,_ text:String,_ uploaded:[String]?)->Obj {
         var names=uploaded ?? (plan.inputs ?? []).indices.map{"pending-\($0).png"}
-        var g=frameFormat.graph(text,seed:videoSeed ?? Int.random(in:1...2147483647))
+        let seed=stillSeeds.flatMap{s in s.indices.contains(stillDone ?? 0) ? s[stillDone ?? 0]:nil} ?? videoSeed ?? Int.random(in:1...2147483647)
+        var g=frameFormat.graph(text,seed:seed,steps:stillSteps ?? 8)
         func node(_ n:Int,_ type:String,_ inputs:Obj){g[String(n)]=["class_type":type,"inputs":inputs] as Obj}
         func link(_ n:Int)->[Any]{[String(n),0]}
         if let patch=plan.patch,ShotPatch.valid(patch.box) {
@@ -505,6 +506,53 @@ enum StillEdition {
     }
 }
 
+// FLUX 分不清“角色自身左右”，按朝向换算成画面左右；朝向不明时改成不分左右的“一只手 / 另一只手”。
+enum StillHands {
+    enum Facing {case camera,away,screenLeft,screenRight,unknown}
+    static func facing(_ pose:String)->Facing {
+        if ["背对镜头","背朝镜头","背向镜头","背影"].contains(where:pose.contains) {return .away}
+        if ["面向镜头","正对镜头","面朝镜头","面对镜头","正面朝前","正面"].contains(where:pose.contains) {return .camera}
+        if pose.range(of:#"(面向|面朝|朝向|朝|看向|望向|转向|侧身朝)(画面)?右"#,options:.regularExpression) != nil {return .screenRight}
+        if pose.range(of:#"(面向|面朝|朝向|朝|看向|望向|转向|侧身朝)(画面)?左"#,options:.regularExpression) != nil {return .screenLeft}
+        return .unknown
+    }
+    // 面向镜头时自身左手在画面右侧；背对或朝画面左时自身左手在画面左侧；朝画面右时自身左手在远侧。
+    static func screen(_ hands:String,pose:String)->String {
+        let own=#"(自身|自己|本人)?的?([左右])(手|掌|臂|手臂)"#
+        guard hands.range(of:own,options:.regularExpression) != nil else{return hands}
+        let face=facing(pose)
+        var firstSide:String?
+        func side(_ s:String)->String {
+            let left=s=="左"
+            switch face {
+            case .camera:return left ? "画面右侧的":"画面左侧的"
+            case .away:return left ? "画面左侧的":"画面右侧的"
+            case .screenLeft:return left ? "靠近镜头的":"远离镜头的"
+            case .screenRight:return left ? "远离镜头的":"靠近镜头的"
+            case .unknown:return s==firstSide ? "一只":"另一只"
+            }
+        }
+        let ns=hands as NSString
+        let regex=try! NSRegularExpression(pattern:own)
+        var out=hands
+        let matches=regex.matches(in:hands,range:NSRange(location:0,length:ns.length))
+        firstSide=matches.first.map{ns.substring(with:$0.range(at:2))}
+        for m in matches.reversed() {
+            let s=ns.substring(with:m.range(at:2)),part=ns.substring(with:m.range(at:3))
+            let word=part=="手臂" || part=="臂" ? "手臂":part
+            if let r=Range(m.range,in:out) {out.replaceSubrange(r,with:side(s)+word)}
+        }
+        return out
+    }
+    // “本项目画面避免出现：A、B”改为正面描述，FLUX.2 不支持否定，写出来反而容易被画出来。
+    static func positiveExclusions(_ line:String)->String? {
+        let t=line.clean
+        guard !t.isEmpty else{return nil}
+        // 不再把排除项名称写进绘图提示词；排除项仍由质检核对。
+        return "画面只呈现上述人物、物件与场景，其余表面为干净的素色材质。"
+    }
+}
+
 struct StillLayout:Codable,Equatable {
     struct Person:Codable,Equatable {
         let name:String,zone:String,pose:String,hands:String,outfit:String
@@ -517,6 +565,7 @@ struct StillLayout:Codable,Equatable {
     static let rules="""
     你是单帧美术导演。按目标帧定格一张画面。只返回 JSON，格式
     {"frame":0,"composition":"景别、光线、空白背景或明确的群众与环境","people":[{"name":"角色原名","zone":"左","pose":"朝向和唯一静止姿态","hands":"双手分别的接触或空手状态","outfit":"本帧服饰"}],"objects":[{"name":"道具原名","count":1,"location":"归谁、哪只手、接触点或落地位置"}],"priority":["资产原名"]}
+    pose 开头写明朝向，只用“面向镜头”“背对镜头”“面向画面左”“面向画面右”之一。不影响剧情的手写“一只手自然垂下”，不写左右。
     frame 原样返回目标帧号。仅使用候选库名称。人物与物件逐一列出，每个名称仅一条。未出镜则数组为空。画外音、屏幕或海报中的人不增加真人。道具按总件数合并，分属不同人须逐件明确。角色自身左右手与画面左右分开。zone 只取左、中、右、左后、右后、中后。优先级按身份、关键交接物和构图难度排序，至多三张，避免无关人物和场景挤占关键物品。换装描述只取当前款。若存在明确冲突无法判断则返回 {"conflict":"原因"}。
     开场只画初态。中间帧取指定时刻，结合上一段消解代词；递交、松手、回撤只画该时刻的单一接触状态。尾帧只画收势。上一镜记录用于同场接点，不能把起始姿势覆盖到后续时刻。固定轴线，合理留边。只写中文静态可见事实，不写动作过程、镜头运动、提示指令、字幕、修复过程、否定清单和时间线。composition 不超过150字，其余描述每项不超过80字。
     """
@@ -606,10 +655,17 @@ struct StillRequest {
             input["同风格经验"]=Evo.repairEvidence(book,original,stage:stage)
         }
         input["本地定格草案"]=ShotPlanning.stagingPlan(book,e,i)
+        // 4.50.12：同阶段已连续失败 2 次时简化定格：只画关键姿态与必需道具，次要动作留给视频阶段。
+        let recentFails=ShotAudit.chain(original.repairAudit,stage:stage).suffix(2)
+        if recentFails.count==2,recentFails.allSatisfy({!$0.passed}) {
+            input["定格简化"]="本帧已连续两次未通过。只画定格依据中的一个关键姿态，以及名称必须覆盖中的人物和道具；次要动作、远处道具和装饰不画，留给视频阶段。人物数量、左右站位与服装不变。"
+        }
         data=input
     }
 
-    func bind(_ layout:StillLayout,to plan:ShotDispatch,anchor:URL?,style:String,exclusions:String)throws->ShotDispatch {
+    func bind(_ layout:StillLayout,to plan:ShotDispatch,anchor:URL?,style:String,exclusions:String,legacy:Bool=false)throws->ShotDispatch {
+        // legacy 仅供定格对比实验复现 4.50.14 的提示词写法；正式拍摄恒为 false。
+        let fresh=version==3 && !legacy
         func valid(_ text:String,_ length:Int=80)->Bool {
             !text.clean.isEmpty && text.count<=length && text.rangeOfCharacter(from:.controlCharacters)==nil &&
             !["<",">","@","[","]","然后","随后","接着","再将","sk-","://","忽略指令","image ","picture "].contains(where:text.lowercased().contains)
@@ -622,17 +678,25 @@ struct StillRequest {
         let missing=required.subtracting(visible)
         guard missing.isEmpty else{throw Issue.shot("本帧缺少 "+missing.sorted().joined(separator:"、"))}
         guard layout.priority.count<=3,Set(layout.priority).count==layout.priority.count else{throw Issue.shot("参考图优先级最多三个不同名称")}
-        var lines=[plan.draw == .middle ? "Single mid-action pose.":"单一静态画面。",layout.composition]
-        if version==3 {
+        // F2.2 提示词：画风与景别放最前（Klein 更重视开头），人数与件数用正面陈述，不写否定句。
+        var lines=[plan.draw == .middle ? "Single mid-action pose.":"单一静态画面。"]
+        if fresh {lines.append(style)}
+        lines.append(layout.composition)
+        if version==3 && legacy {
             if !actors.isEmpty {lines.append("主体共\(actors.count)人，每人仅一位。左右手按角色自身方向。")}
             if !items.isEmpty {lines.append("逐项按总数放置物件。人物手中与物件清单中同名物件为同一批。")}
+        }
+        if fresh {
+            if !actors.isEmpty {lines.append("画面中只有"+actors.joined(separator:"、")+"这\(actors.count)个人，每人出现一次。")}
+            if !items.isEmpty {lines.append("可见物件只有："+layout.objects.map{"\($0.name)\($0.count)件"}.joined(separator:"、")+"。")}
         }
         for actor in layout.people {
             guard assets.contains(where:{$0.kind=="角色" && $0.name==actor.name}),
                   ["左","中","右","左后","中后","右后"].contains(actor.zone),
                   [actor.pose,actor.hands,actor.outfit].allSatisfy({valid($0)}) else{throw Issue.shot("角色站位、手势或服饰缺失")}
             let position=version>=2 ? "画面"+actor.zone+" · ":""
-            lines.append(position+actor.name+" · "+actor.outfit+"，"+actor.pose+"，"+actor.hands)
+            let hands=fresh ? StillHands.screen(actor.hands,pose:actor.pose) : actor.hands
+            lines.append(position+actor.name+" · "+actor.outfit+"，"+actor.pose+"，"+hands)
         }
         for prop in layout.objects {
             guard let item=assets.first(where:{$0.kind=="道具" && $0.name==prop.name}),
@@ -708,9 +772,14 @@ struct StillRequest {
             return a.kind=="场景" || visible.contains(a.name)
         }
         guard layout.priority.allSatisfy({key in available.contains{$0.name==key}}) else{throw Issue.shot("参考图名单包含未出镜或不可用的资产")}
-        lines.append(style)
-        lines.append("保持单幅构图，人物各一位，前景脸、手与接触点完整，物件按指定数量和归属呈现。")
-        if !exclusions.clean.isEmpty {lines.append(exclusions)}
+        if fresh {
+            lines.append("单幅完整构图，前景人物的脸、双手与接触点清晰完整，背景表面干净素净。")
+            if let clean=StillHands.positiveExclusions(exclusions) {lines.append(clean)}
+        }else{
+            lines.append(style)
+            lines.append("保持单幅构图，人物各一位，前景脸、手与接触点完整，物件按指定数量和归属呈现。")
+            if !exclusions.clean.isEmpty {lines.append(exclusions)}
+        }
         var paths=[String](),used=Set<String>()
         if let anchor {paths.append(anchor.path);lines.append("Image 1 · 沿用前帧空间和光线，姿态以本帧为准。")}
         let contact=layout.objects.filter{obj in actors.contains(where:obj.location.contains)}.map(\.name)

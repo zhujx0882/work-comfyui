@@ -146,12 +146,29 @@ extension Chapter {
 extension Reel {
     func stage(_ fresh:Bool)->String{
         if job != nil{return "待核对"}
+        if manuallyAccepted{return "人工验收"}
         if !fresh{return choice != nil ? "设定有变":"待生成"}
         if accepted{return "已验收"}
         return media?.inspection==nil ? "已就绪":"需复核"
     }
     var exitText:String {[handoff,continuity?.line ?? ""].filter{!$0.isEmpty}.joined(separator:"\n")}
     var accepted:Bool {guard let media else{return false};return manualOK==media.id || media.inspection?.approved==true}
+    // 人工验收：用户确认当前选中版本可用，之后批次、修复和设定变化都不再复拍；换选其他版本即自动解除。
+    var manuallyAccepted:Bool {
+        guard let media,manualOK==media.id,end<=usableFrames else{return false}
+        return FileManager.default.fileExists(atPath:media.url.path)
+    }
+    mutating func acceptManually(_ number:Int) {
+        guard let choice else{return}
+        manualOK=choice
+        qcRepair=nil;repair=nil;repairStart=nil;blockedRepairChoice=nil
+        status="人工验收 · 版本 \(number) · 不再复拍"
+    }
+    mutating func revokeManualAcceptance() {
+        guard manualOK != nil else{return}
+        manualOK=nil
+        status="已撤销人工验收 · "+(media?.inspection?.reason ?? "待复核")
+    }
     static func retime(_ shots:inout [Reel],frames:Int){
         guard !shots.isEmpty else{return}
         var left=frames

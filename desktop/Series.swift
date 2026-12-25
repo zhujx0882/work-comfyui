@@ -78,6 +78,7 @@ struct Reel:Identifiable,Codable,Equatable {
     var takes=[Take](),choice:UUID?,job:UUID?,attempts=0,status=""
     var lineMoods:[String:String]?
     var editPiece:EditPiece?
+    var rewrite:ShotRewrite?
     var frames:Int {end-start}
     var media:Take? {takes.first{$0.id==choice}}
 }
@@ -228,6 +229,8 @@ struct Drama:Identifiable,Codable,Equatable {
             for i in parts[e].shots.indices {
                 let shot=parts[e].shots[i]
                 guard shot.included else{continue}
+                // 人工验收的镜头不再进入任何拍摄或修复批次；下游尾帧联动仍按它的选片计算。
+                if shot.job==nil && shot.manuallyAccepted {affected=false;continue}
                 affected=shot.job != nil || (shot.tail && affected && (shot.keepTail==nil || shot.keepTail != shot.choice)) || !fresh(e,i) || (repairing && shot.needsRepair)
                 if affected || (repairing && shot.needsSplitReview) {rows.append((e,i))}
             }
@@ -689,6 +692,7 @@ extension Director {
             p.dispatchInfo?.optionalGuide=false
         }
         p.videoSeed=Int.random(in:1...2147483647)
+        p.planStillCandidates(StillCandidates.count())
         p.directorKey=key
         p.creationGoal=book.title+" · "+book.parts[e].name+" · 镜头 \(parent+1)"
         if let plan=r.qcRepair,plan.splitAt != nil {p.creationGoal=(p.creationGoal ?? "")+" · "+plan.heading}
@@ -740,7 +744,7 @@ extension Director {
         var routeFailures=SamplingFailures()
         let repairLimit=confirmedRepairs ?? options.repairs
         var last:Project?,problems=0
-        var held=Set<UUID>(),deferred=[String](),fallbacks=[String]()
+        var held=Set<UUID>(),deferred=[String](),fallbacks=[String](),simplified=[String]()
         var failureStreak=0,lastFailureGroup:ShotConcern.Group?,streakNoted=false
         func holdShot(_ e:Int,_ i:Int,_ reason:String)throws {
             let row=book.parts[e].shots[i]
@@ -791,6 +795,18 @@ extension Director {
                 s.shotBatch?.problemIDs.insert(book.parts[e].shots[i].id)
                 s.shotBatch?.finish(false,elapsed:0)
                 held.insert(current.id);book.parts[e].shots[i].status=reason;problems+=1;try save();continue
+            }
+            // 4.50.12：拍前预检风险高（多动作叠对白、道具过多等）的新镜头，首次提交前先精简一次。
+            // 精简失败不阻塞，按原分镜继续拍；只花一次写作模型调用，不占视频额度。
+            if reviewing,Recovery.shared.enabled,let risk=ShotSimplify.preflight(book,e,i,enabled:book.retry) {
+                do {
+                    let note=try await simplifyShot(s,e,i,feasibility:risk,why:"拍前预检 · "+risk.summary)
+                    simplified.append("第 \(e+1) 集第 \(i+1) 镜（"+note+"）")
+                }catch is CancellationError {break}
+                catch {
+                    Recovery.shared.note("第 \(e+1) 集第 \(i+1) 镜","拍前精简未完成","按原分镜拍摄 · "+String(error.localizedDescription.prefix(80)))
+                }
+                current=book.parts[e].shots[i]
             }
             s.nextInputs=[]
             if n+1<batch.count {
@@ -900,7 +916,11 @@ extension Director {
                         guard refused.report.verdict=="fail",Recovery.shared.enabled,repairLimit>0,refused.report.repairPolicy != "manual" else{throw refused}
                         guard repairs<repairLimit else{throw Issue.shot(stage+"已达质检重做上限（"+String(repairLimit)+" 次） · "+refused.report.reason)}
                         if ShotAudit.boardStalled(book.parts[e].shots[i].repairAudit,stage:stage,report:refused.report,attempts:repairs) {
-                            throw Issue.shot(stage+"同类问题连续 2 次未通过（"+refused.report.defects.map(\.label).joined(separator:"、")+"），已暂停自动重绘，请先调整参考图、站位或拆分动作。 · "+refused.report.reason)
+                            let same=refused.report.defects.map(\.label).joined(separator:"、")
+                            if ShotSimplify.available(book.parts[e].shots[i],enabled:book.retry) {
+                                throw ShotSimplifyRequested(reason:stage+"同一"+same+"问题连续 2 次",feasibility:ShotPlanning.review(book,e,i))
+                            }
+                            throw Issue.shot(stage+"同一问题连续 2 次未通过（"+same+"），已暂停自动重绘，请先调整参考图、站位或拆分动作。 · "+refused.report.reason)
                         }
                         try checkRepairBudget(e,1)
                         let advice=try await repairAdvice(s,e,i,refused.report,job:p,stage:stage,previous:p.qcRepair,used:repairs,limit:repairLimit)
@@ -1011,6 +1031,33 @@ extension Director {
                 failureStreak=0;lastFailureGroup=nil;streakNoted=false
                 productionLine.mark(trackingID,.done)
                 s.shotBatch?.finish(true,elapsed:Date().timeIntervalSince(rowStart))
+            }catch let request as ShotSimplifyRequested {
+                // 4.50.12：同一问题反复失败或镜头过满时，先精简分镜再从头拍，而不是停下等人工。
+                s.active=nil
+                do {
+                    guard !stop,!s.pause else{throw CancellationError()}
+                    try checkRepairBudget(e,1)
+                    let note=try await simplifyShot(s,e,i,feasibility:request.feasibility,why:request.reason)
+                    simplified.append("第 \(e+1) 集第 \(i+1) 镜（"+note+"）")
+                    // 精简后本镜重新提交一次；已用的修复次数不清零，不超出用户确认的修复上限。
+                    productionLine.mark(trackingID,.active,note)
+                    message=note
+                    continue repairLoop
+                }catch is CancellationError {
+                    break repairLoop
+                }catch{
+                    let why="已暂停自动重绘 · "+request.reason+" · 精简分镜未完成："+error.localizedDescription
+                    productionLine.mark(trackingID,.blocked,why)
+                    s.shotBatch?.problemIDs.insert(book.parts[e].shots[i].id)
+                    s.shotBatch?.finish(false,elapsed:0)
+                    problems+=1
+                    if single {
+                        try holdShot(e,i,"暂缓质检 · "+why)
+                        throw HeldCapture(reason:"第 \(e+1) 集第 \(i+1) 镜 · "+why)
+                    }
+                    try holdShot(e,i,"暂缓质检 · "+why)
+                    break repairLoop
+                }
             }catch{
                 productionLine.mark(trackingID,.blocked,error.localizedDescription)
                 s.shotBatch?.problemIDs.insert(book.parts[e].shots[i].id)
@@ -1075,6 +1122,7 @@ extension Director {
         if let first=issues.first {message+=" · "+first.location+" · "+String(first.reason.prefix(90))}
         if !assetFailures.isEmpty {message+=" · 待处理资产 "+book.art.filter{assetFailures[$0.id] != nil}.map(\.name).joined(separator:"、")}
         if !fallbacks.isEmpty {message+=" · 上游未通过降级独立开拍 \(fallbacks.count) 镜"}
+        if !simplified.isEmpty {message+=" · 自动精简分镜 \(simplified.count) 镜"}
         let unresolved=s.hasUnsettledOutput
         if let last,!pending,!unresolved {message+=" · "+(await s.finishPower(last))}
         else if s.lease != nil {

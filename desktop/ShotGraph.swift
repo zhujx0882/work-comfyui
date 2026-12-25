@@ -62,7 +62,7 @@ enum ShotGraph {
             guard let (e, i) = hardDependency(book, row.0, row.1) else { continue }
             let dep = book.parts[e].shots[i]
             if dep.job != nil { out[key] = "等待第 " + String(e + 1) + " 集第 " + String(i + 1) + " 镜回执" }
-            else if !book.acceptedShot(e, i) || !book.fresh(e, i) { out[key] = "等待第 " + String(e + 1) + " 集第 " + String(i + 1) + " 镜通过" }
+            else if !book.acceptedShot(e, i) || (!book.fresh(e, i) && !dep.manuallyAccepted) { out[key] = "等待第 " + String(e + 1) + " 集第 " + String(i + 1) + " 镜通过" }
         }
         return out
     }

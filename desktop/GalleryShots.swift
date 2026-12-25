@@ -102,6 +102,24 @@ enum ShotClipExport {
         target.parts[e].shots[i].chooseTake(take)
         try persistGallery(target)
     }
+    // 作品库人工验收：选用该版本并标记验收，之后不再复拍；accept=false 时撤销。
+    func acceptGalleryTake(project:UUID,chapter:UUID,shot:UUID,take:UUID,accept:Bool)throws {
+        guard !automated else{throw Issue("自动化运行中，请暂停后再验收。")}
+        guard var target=galleryBook(project),
+              let e=target.parts.firstIndex(where:{$0.id==chapter}),
+              let i=target.parts[e].shots.firstIndex(where:{$0.id==shot}) else{throw Issue("镜头已变化，请刷新作品库。")}
+        guard target.parts[e].shots[i].job==nil else{throw Issue("本镜还有未核对的任务，请先到任务中心核对。")}
+        guard let n=target.parts[e].shots[i].takes.firstIndex(where:{$0.id==take}) else{throw Issue("版本已不存在，请刷新作品库。")}
+        if accept {
+            guard FileManager.default.fileExists(atPath:target.parts[e].shots[i].takes[n].url.path) else{throw Issue("该版本文件缺失，不能验收。")}
+            if target.parts[e].shots[i].choice != take {target.parts[e].shots[i].chooseTake(take)}
+            target.parts[e].shots[i].acceptManually(n+1)
+        }else{
+            guard target.parts[e].shots[i].manualOK==take else{return}
+            target.parts[e].shots[i].revokeManualAcceptance()
+        }
+        try persistGallery(target)
+    }
     func composeGalleryEpisode(project:UUID,chapter:UUID,burn:Bool=true)async throws->URL {
         guard let source=galleryBook(project),let e=source.parts.firstIndex(where:{$0.id==chapter}) else{throw Issue("分集已变化，请刷新作品库。")}
         let snapshot=source
@@ -130,6 +148,7 @@ struct GalleryEpisodeShots:View {
     @State private var message=""
     @State private var error=""
     @State private var burn=true
+    @State private var pendingAccept:(Reel,Take)?
 
     private var book:Drama? {director.resourceBooks.first{$0.id==project}}
     private var part:Chapter? {book?.parts.first{$0.id==chapter}}
@@ -146,6 +165,16 @@ struct GalleryEpisodeShots:View {
                 HStack{Text(item.label).bold().lineLimit(2);Spacer();Button("关闭"){preview=nil}.keyboardShortcut(.cancelAction)}
                 if item.video {GalleryPlayer(url:item.url,playOnOpen:true)}else{GalleryImage(file:item,pixels:1440)}
             }.padding(16).frame(width:860,height:560).background(graphite).preferredColorScheme(.dark)
+        }
+        .alert("人工验收版本 \(pendingAccept.map{versionNumber($0.0,$0.1)} ?? 0)？",
+               isPresented:Binding(get:{pendingAccept != nil},set:{if !$0 {pendingAccept=nil}})){
+            Button("取消",role:.cancel){pendingAccept=nil}
+            Button("验收，不再复拍"){
+                if let (r,take)=pendingAccept {accept(r,take,true)}
+                pendingAccept=nil
+            }
+        }message:{
+            Text("该版本将作为本镜成片并用于按集合成，跳过视觉质检结论，之后不会再自动复拍或修复。依赖本镜尾帧的下游镜头会按这个版本续拍。")
         }
     }
     private func content(_ book:Drama,_ part:Chapter,_ e:Int)->some View {
@@ -206,6 +235,18 @@ struct GalleryEpisodeShots:View {
         if inspection.approved {return ("质检通过",aqua)}
         return ("需复核 · "+(inspection.reason.clean.isEmpty ? inspection.verdict:inspection.reason.clean),.orange)
     }
+    private func takeStatus(_ r:Reel,_ take:Take)->(text:String,color:Color)? {
+        if r.manualOK==take.id && r.choice==take.id {return ("人工验收 · 不再复拍",aqua)}
+        return takeStatus(take)
+    }
+    private func accept(_ r:Reel,_ take:Take,_ on:Bool) {
+        guard !busy else{return}
+        do {
+            try director.acceptGalleryTake(project:project,chapter:chapter,shot:r.id,take:take.id,accept:on)
+            message=on ? "已人工验收版本 \(versionNumber(r,take))，该镜不再复拍。":"已撤销人工验收，该镜会按质检与修复设置处理。"
+            error=""
+        }catch{self.error=error.localizedDescription}
+    }
     private func shotCard(_ book:Drama,_ part:Chapter,_ e:Int,_ i:Int,_ r:Reel)->some View {
         let selected=r.media
         return VStack(alignment:.leading,spacing:10){
@@ -214,6 +255,7 @@ struct GalleryEpisodeShots:View {
                 Text(String(format:"%.2f 秒",Double(r.frames)/24)).font(.caption).foregroundStyle(.secondary)
                 if !r.included {Text("未入选").font(.caption).foregroundStyle(.orange)}
                 Spacer()
+                if r.manuallyAccepted {Label("人工验收",systemImage:"checkmark.seal.fill").font(.caption.bold()).foregroundStyle(aqua)}
                 if let selected {Text("合成使用版本 \(versionNumber(r,selected))").font(.caption.bold()).foregroundStyle(iris)}
                 Button("导出选中片段…"){downloadShot(book,part,e,i,r)}
                     .disabled(busy || studio.busy || selected==nil)
@@ -239,7 +281,9 @@ struct GalleryEpisodeShots:View {
         let chosen=take.id==r.choice
         let file=ExhibitAsset(url:take.url,label:"\(part.name) · 第 \(i+1) 镜 · 版本 \(j+1)")
         let available=file.available
-        let status=takeStatus(take)
+        let status=takeStatus(r,take)
+        let acceptedHere=r.manualOK==take.id && chosen
+        let canAccept=available && !busy && !studio.busy && !studio.directing && !director.automated && r.job==nil
         return VStack(alignment:.leading,spacing:7){
             Button{preview=file}label:{
                 ZStack(alignment:.topTrailing){
@@ -260,6 +304,16 @@ struct GalleryEpisodeShots:View {
                 Button("预览"){preview=file}.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).disabled(!available)
             }
             if let status {Text(status.text).font(.caption2).foregroundStyle(status.color).lineLimit(1).help(status.text)}
+            if acceptedHere {
+                Button("撤销验收"){accept(r,take,false)}.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                    .disabled(!canAccept)
+                    .help("撤销后按当前质检与修复设置处理本镜，可能重新拍摄。")
+            }else{
+                Button{pendingAccept=(r,take)}label:{Label("人工验收",systemImage:"checkmark.seal")}
+                    .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(aqua)
+                    .disabled(!canAccept)
+                    .help(r.job != nil ? "本镜有未核对的任务，请先到任务中心核对。":"选用该版本作为成片，之后批次、一键修复和设定变化都不再复拍。")
+            }
         }.padding(8).frame(width:200,alignment:.leading)
             .background(chosen ? iris.opacity(0.12):graphite.opacity(0.6),in:RoundedRectangle(cornerRadius:12))
             .overlay(RoundedRectangle(cornerRadius:12).stroke(chosen ? iris:Color.white.opacity(0.08),lineWidth:chosen ? 2:1))

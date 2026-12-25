@@ -1722,12 +1722,42 @@ struct ShotAudit:Codable,Equatable {
         guard let start=rows.lastIndex(where:{$0.round==0}) else{return rows}
         return Array(rows[start...])
     }
-    // 同一引导帧阶段连续两次失败且缺陷有交集时熔断，避免继续消耗第三次重绘。
+    // 同一引导帧阶段连续两次失败且是同一个具体问题时熔断，避免继续消耗第三次重绘。
     static func boardStalled(_ audits:[ShotAudit]?,stage:String,report:Inspection,attempts:Int)->Bool {
-        guard attempts>=2,!report.defects.isEmpty else{return false}
-        let labels=Set(report.defects.map(\.label))
-        let recent=chain(audits,stage:stage).filter{!$0.passed}.suffix(2)
-        return recent.count==2 && recent.allSatisfy{!labels.isDisjoint(with:$0.defects)}
+        guard attempts>=2 else{return false}
+        return stalled(Array(chain(audits,stage:stage).filter{!$0.passed}.suffix(2)),report:report)
+    }
+    // 4.50.12：只看大类会让几乎每次第二轮失败都熔断（真实工程 109 对连续失败中 107 对命中）。
+    // 改为同时满足：缺陷大类有交集（不计清晰度）、评分没有提升 5 分以上、两次质检原因描述的是同一处问题。
+    static func stalled(_ recent:[ShotAudit],report:Inspection)->Bool {
+        guard recent.count==2 else{return false}
+        let labels=Set(report.defects.filter{$0 != .detail}.map(\.label))
+        guard !labels.isEmpty,recent.allSatisfy({!labels.isDisjoint(with:$0.defects)}) else{return false}
+        let (older,latest)=(recent[0],recent[1])
+        if let a=score(older.reason),let b=score(latest.reason),b-a>=5 {return false}
+        return similarReason(older.reason,latest.reason)
+    }
+    static func score(_ reason:String)->Int? {
+        guard let m=ShotCues.matches(#"(\d{1,3})/100"#,reason).first,let r=Range(m.range(at:1),in:reason) else{return nil}
+        return Int(reason[r])
+    }
+    // 同镜连续失败的原因文字重合度中位数约 0.43，不同镜头之间约 0.14；取 0.4 作为“同一处问题”。
+    // 原因太短无法判断时按同一问题处理，保持原有的保守熔断。
+    static func similarReason(_ a:String,_ b:String,threshold:Double=0.4)->Bool {
+        let x=reasonSignature(a),y=reasonSignature(b)
+        guard x.count>=8,y.count>=8 else{return true}
+        return Double(x.intersection(y).count)/Double(min(x.count,y.count))>=threshold
+    }
+    static func reasonSignature(_ reason:String)->Set<String> {
+        var text=reason.replacingOccurrences(of:#"复核(维持)?未通过 · \d+/100.*?画面 \d+"#,with:"",options:.regularExpression)
+        text=text.replacingOccurrences(of:#"[0-9.]+|[A-Za-z]+"#,with:"",options:.regularExpression)
+        let skip=CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).union(.symbols)
+        var chars=[Character]()
+        for scalar in text.unicodeScalars where !skip.contains(scalar) {chars.append(Character(scalar))}
+        guard chars.count>1 else{return []}
+        var grams=Set<String>()
+        for k in 0..<(chars.count-1) {grams.insert(String(chars[k])+String(chars[k+1]))}
+        return grams
     }
 }
 // 一份无效的修复回复只允许纠正一次，避免一次格式偏差就永久暂停镜头。

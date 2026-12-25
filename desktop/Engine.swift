@@ -451,6 +451,10 @@ struct Project:Codable,Identifiable {
     var middleGuide:EndGuide?
     var revision:ShotRevision?
     var boardReady:Bool?
+    // FLUX 定格多候选：计划的种子、已下载的候选数；全部完成后本地择优覆盖分镜图再送质检。
+    var stillSeeds:[Int]?,stillDone:Int?,stillPick:String?
+    // 对比实验：覆盖定格采样步数（仅实验室使用，正式拍摄为 nil，即 8 步）。
+    var stillSteps:Int?
     var adaptation:String?
     var cursor=0
     var receipt:String?
@@ -577,6 +581,11 @@ extension Client {
                 let why=detail["exception_message"] as? String ?? ""
                 if type.hasSuffix("OutOfMemoryError") || why.lowercased().contains("cuda out of memory") {
                     throw Issue("云端明确返回了失败。显存不足，需等待空闲释放模型。")
+                }
+                let node=detail["node_type"] as? String ?? ""
+                let cause=[node,type,String(why.split(separator:"\n").first ?? "").clean].filter{!$0.isEmpty}.joined(separator:" · ")
+                if !cause.isEmpty {
+                    throw Issue("云端明确返回了失败。请检查节点或显存后再重做该镜头。（"+String(cause.prefix(160))+"）")
                 }
             }
             throw Issue("云端明确返回了失败。请检查节点或显存后再重做该镜头。")

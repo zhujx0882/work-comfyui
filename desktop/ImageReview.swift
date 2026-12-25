@@ -18,8 +18,22 @@ enum RepairNote {
         var rules=[String]()
         if reason.contains("类别错误") {rules.append("按设定类别重绘正确物体")}
         if reason.contains("结构错误") || reason.contains("缺少") || reason.contains("缺件") {rules.append("按设定补齐全部指定部件和控件，控件用无字几何图形表示")}
-        if reason.contains("乱码") || reason.contains("伪文字") || reason.contains("伪字") {rules.append("所有表面保持无字，不出现任何文字、字母、数字或伪字符")}
+        if reason.contains("乱码") || reason.contains("伪文字") || reason.contains("伪字") {
+            // 质检同时点名了设定要求的文字时，不能再要求“所有表面无字”，否则两条要求互斥，定格预检会一直判冲突。
+            let required=requiredText(reason)
+            rules.append(required.isEmpty ? "所有表面保持无字，不出现任何文字、字母、数字或伪字符"
+                         : "除设定要求的“"+required.joined(separator:"”“")+"”外其余表面保持无字，不出现伪字符")
+        }
         return rules
+    }
+    static func requiredText(_ reason:String)->[String] {
+        var found=[String]()
+        for m in ShotCues.matches(#"(显示|写着|写有|印有|标有)(简体|中文|简体中文)?(文字)?[“"]([^”"\n]{1,20})[”"]"#,reason) {
+            guard let range=Range(m.range(at:4),in:reason) else{continue}
+            let text=String(reason[range])
+            if !found.contains(text) {found.append(text)}
+        }
+        return found
     }
     static func instruction(_ reason:String,extra:String="")->String {
         let requirements=([positive(reason)]+structure(reason)).filter{!$0.isEmpty}.joined(separator:"；")
