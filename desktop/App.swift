@@ -311,11 +311,11 @@ struct Root:View {
         if let rev=p.revision {
             message += rev.summary+"。剪辑后 "+(p.cuts?.cutDuration ?? String(p.totalSeconds)+" 秒")+"。仅提交剩余 "+String(p.remainingShots)+" 段，沿用其他本地片段。"
         }else if p.usesBoards {
-            message += "每镜先用 FLUX 生成一张分镜图，再用 H3 生成视频。"
+            message += "每镜先用 "+p.drawingName+" 生成一张分镜图，再用 H3 生成视频。"
         }else if let g=p.guideRecipe {
             message += "将发送所选的 "+String(g.files.count)+" 张图片及本次提示词，生成 1 张候选图。"
         }else if p.stillFormat != nil {
-            message += "使用 FLUX.2 Klein 生成 1 张图片。种子 "+String(p.videoSeed ?? 0)+"。提示词："+String((p.shots.first ?? "").prefix(160))+"。"
+            message += "使用 "+p.drawingName+" 生成 1 张图片。种子 "+String(p.videoSeed ?? 0)+"。提示词："+String((p.shots.first ?? "").prefix(160))+"。"
         }else{message += p.api != nil ? ("将发送 "+(p.shots.first ?? "")+(p.picture==nil ? "。":"及参考图。")) : (p.picture==nil ? "将发送分镜文字。":"将发送分镜和所选图片。")}
         if p.autoPost==true {message += "完成后将提示词交给 DeepSeek 并在本机准备发布包。"}
         if p.cloudID != nil && !s.ready {
@@ -463,7 +463,7 @@ private struct StudioTools:View {
                 if let seed=s.lastFluxSeed {
                     Button("复用上次种子 · \(String(seed))"){s.fluxSeedText=String(seed)}
                 }
-                note("FLUX.2 Klein · 8 步 · 单张 PNG")
+                note(QwenStill.label+" · 单张 PNG")
             }else{
                 VideoFormatPicker(width:$s.width)
                 HStack{
@@ -475,9 +475,15 @@ private struct StudioTools:View {
                 if s.mode=="文生视频" {
                     Toggle("每镜生成首帧",isOn:$s.drawBoards).onChange(of:s.drawBoards){_,_ in s.editing=false}
                 }
-                note(s.imitation || s.makeBoards ? "每镜先用 FLUX 绘制首帧，再交给 H3 生成视频。":"H3 生成视频，Mac 本地合成。")
+                note(s.imitation || s.makeBoards ? "每镜先用 "+QwenStill.label+" 绘制首帧，再交给 H3 生成视频。":"H3 生成视频，Mac 本地合成。")
             }
             Divider()
+            if s.drawing || s.imitation || s.makeBoards {
+                DisclosureGroup("负面提示词 · CFG 2"){
+                    note(QwenStill.defects)
+                    TextField("额外排除，最多 160 字",text:Binding(get:{s.stillExclusions},set:{s.stillExclusions=String($0.prefix(160))}),axis:.vertical).lineLimit(2...6)
+                }
+            }
             Toggle("完成后准备发布草稿",isOn:$s.preparePosts)
             if s.preparePosts {
                 note("仅本次打开期间生效。将分镜或提示词发给 DeepSeek 写文案。视频生成四份草稿，图片仅准备小红书图文，不会自动上传。")
@@ -563,7 +569,7 @@ private struct StudioTools:View {
                     Button("选用本地参考图…"){s.choose(false);if s.image != nil{s.mode="参考图视频";s.editing=false}}
                     Spacer()
                 }
-                note(s.makeBoards ? "每镜增加一次 FLUX 绘图，随后交给 H3。重做时可保留原首帧。":"共用设定会用于分镜和视频提示词。标准图单独生成，在生成记录中选择用作角色参考。")
+                note(s.makeBoards ? "每镜增加一次千问标准版绘图，随后交给 H3。重做时可保留原首帧。":"共用设定会用于分镜和视频提示词。标准图单独生成，在生成记录中选择用作角色参考。")
             }.padding(.top,6)
         }
     }
@@ -586,7 +592,7 @@ private struct StudioTools:View {
             if s.editing && !s.drawing && !checking {
                 VStack(alignment:.leading,spacing:12){
                     heading("分镜预览  ·  \(s.shots.count) 镜  /  \(s.seconds ?? 0) 秒")
-                    if s.imitation || s.makeBoards {note("每镜第一行用于 FLUX 首帧绘图，后续内容描述运动。完整文字和首帧一起交给 H3。")}
+                    if s.imitation || s.makeBoards {note("每镜第一行用于千问首帧绘图，后续内容描述运动。完整文字和首帧一起交给 H3。")}
                     ForEach(s.shots.indices,id:\.self){i in
                         HStack(alignment:.top){Text(String(format:"%02d",i+1)).monospacedDigit().foregroundStyle(iris);TextField("分镜描述",text:$s.shots[i],axis:.vertical).textFieldStyle(.roundedBorder).lineLimit(2...10)}
                     }
@@ -647,7 +653,7 @@ struct WriterScope: View {
             Text("智驾先生成文字，确认后再交给以下节点。切换写作模型不会更换绘图或视频模型。")
                 .foregroundStyle(.secondary)
             Grid(alignment:.leading,horizontalSpacing:18,verticalSpacing:7) {
-                GridRow {Text("文生图"); Text("#4 · FLUX 绘图提示词")}
+                GridRow {Text("文生图"); Text("#4 · 千问正向提示词    #18 · 负面提示词")}
                 GridRow {Text("图像全能 / AI 影视分镜"); Text("#986 · 正向提示词")}
                 GridRow {Text("视频模仿"); Text("替代 #1022 文案仿写、#1023 分镜设计")}
                 GridRow {Text("内置视频"); Text("#8 · H3 逐镜提示词与运镜设计")}
@@ -790,7 +796,7 @@ struct ImitationEditor:View {
             Button("取消",role:.cancel){}
             Button("开始分析与生成"){s.perform{try await s.analyzeMovie(auto:true)}}
         } message:{
-            Text("将调用 DeepSeek 分析素材，完成分镜后直接生成 \(s.count) 张 FLUX 图片和 \(s.count) 段 H3 视频，合成 \(s.seconds ?? 0) 秒。必要时启动已绑定优云，按用量计费。"+(s.autoStop && s.managed ? "本应用启动的实例下载后连续空闲 \(s.idleMinutes) 分钟再关机。":"请自行核对关机状态。"))
+            Text("将调用 DeepSeek 分析素材，完成分镜后直接生成 \(s.count) 张千问标准版图片和 \(s.count) 段 H3 视频，合成 \(s.seconds ?? 0) 秒。必要时启动已绑定优云，按用量计费。"+(s.autoStop && s.managed ? "本应用启动的实例下载后连续空闲 \(s.idleMinutes) 分钟再关机。":"请自行核对关机状态。"))
         }
     }
 }

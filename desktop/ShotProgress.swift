@@ -109,7 +109,7 @@ struct ShotBatchPanel:View {
     let batch:ShotBatch
     let live:SamplingProgress?
     let director:Director
-    let studio:Studio
+    let showIssue:(UUID)->Void
     let close:()->Void
     var body:some View {
         TimelineView(.periodic(from:.now,by:1)){context in
@@ -123,9 +123,9 @@ struct ShotBatchPanel:View {
                     if batch.ended != nil {Button(action:close){Image(systemName:"xmark")}.buttonStyle(.plain).help("收起本批结果")}
                 }
                 if batch.failed>0,batch.bookID==director.book.id {
-                    let issues=ShotConcern.collect(director.book,ids:batch.problemIDs)
+                    let issues=ShotConcern.collect(director.book).filter{batch.problemIDs.contains($0.id)}
                     if let first=issues.first {
-                        ShotConcernButton(director:director,studio:studio,rows:issues)
+                        Button("本批待处理 · \(issues.count) 镜"){showIssue(first.id)}.tint(TaskPhase.attention.color)
                         Text(first.location+" · "+first.reason).font(.callout).lineLimit(2).help(first.reason)
                     }
                 }
@@ -192,18 +192,21 @@ struct ShotGaugePanel:View {
 }
 
 struct ShotConcern:Identifiable {
+    static let pausedBeforeSubmit="分镜已变化或暂停，未提交视频。"
     enum Group:String,CaseIterable {
-        case blockedAsset="参考图待核查",blockedManual="需调整后重跑",frame="引导帧质检",video="视频质检",preflight="FLUX 定格预检",repair="修复方案",cloud="云端失败",asset="资产",other="其他问题",waiting="等待上游"
-        static let order:[Group]=[.blockedAsset,.blockedManual,.frame,.video,.preflight,.repair,.cloud,.asset,.other,.waiting]
+        case resumable="已可续拍",paused="提交前暂停",blockedAsset="参考图待核查",blockedManual="需调整后重跑",frame="引导帧质检",video="视频质检",preflight="定格预检",repair="修复方案",cloud="云端失败",asset="资产",other="其他问题",waiting="等待上游"
+        static let order:[Group]=[.resumable,.paused,.blockedAsset,.blockedManual,.frame,.video,.preflight,.repair,.cloud,.asset,.other,.waiting]
     }
     let part:UUID,id:UUID,location:String,reason:String,action:String,waiting:Bool
     var assets:[UUID]=[]
     static func classify(_ reason:String,waiting:Bool)->Group {
         if waiting {return .waiting}
+        if reason.hasPrefix(pausedBeforeSubmit) || reason==SavedBoardReview.assignedPending {return .paused}
+        if reason.hasPrefix("上游已通过，待续拍") {return .resumable}
         if reason.contains("需先核查参考图资产") {return .blockedAsset}
         if reason.contains("已暂停自动重绘") || reason.contains("停止重做") || reason.contains("建议按动作分段拆镜") {return .blockedManual}
         if reason.hasPrefix("标准图待处理") || reason.hasPrefix("等待对照图") || reason.contains("等待参考图修复") {return .asset}
-        if reason.contains("FLUX 定格预检") {return .preflight}
+        if reason.contains("定格预检") {return .preflight}
         if reason.contains("云端明确返回了失败") || reason.contains("显存不足") {return .cloud}
         if reason.contains("修复方案格式无效") || reason.contains("修复预检") {return .repair}
         if reason.contains("帧未通过") || reason.contains("帧已达质检重做上限") || reason.contains("帧同类问题") || reason.contains("引导图修复") {return .frame}
@@ -213,7 +216,7 @@ struct ShotConcern:Identifiable {
     var group:Group {Self.classify(reason,waiting:waiting)}
     static func groupHint(_ group:Group)->String {
         switch group {
-        case .blockedAsset:return "先到「02 资产制作」核对点名的参考图：图不对就重绘或重新绑定，图没问题就复核并锁定；处理后再回本镜调整并续跑。"
+        case .blockedAsset:return "先核对下方参考图。图片有误可重绘或重新绑定，确认无误后复核并锁定，再试修本镜。也可定位到资产制作页。"
         case .blockedManual:return "自动重绘已暂停：在「03 分镜与拍摄」修改首帧描述、参考图或站位，必要时按动作拆镜后再续跑。"
         case .frame:return "先用参考图、站位或动作分段解决，再重新绘制；不要原地重复重做。"
         case .video:return "核对候选片、分镜动作和接续；可拆镜或改选片，不重复抽卡。"
@@ -221,7 +224,9 @@ struct ShotConcern:Identifiable {
         case .repair:return "先看修复预检或格式提示，调整后手动“按意见重做”一次。"
         case .cloud:return "到任务中心核对云端明确失败原因（节点或显存），确认后再重做。"
         case .asset:return "在资产制作复核对应标准图，通过后上游镜头才会续拍。"
-        case .waiting:return "等待上游镜头通过后自动续拍，无需单独重绘。"
+        case .paused:return "视频尚未提交。定位后核对最新分镜、参考图和上一镜，再回任务中心试修。"
+        case .resumable:return "上游已通过，选「试修此镜」可接着拍。提交前仍会核对当前接镜。"
+        case .waiting:return "等待上游镜头通过后再续拍，无需单独重绘。"
         case .other:return "在分镜与拍摄核对原因和候选片。"
         }
     }
@@ -230,36 +235,57 @@ struct ShotConcern:Identifiable {
         var id:String {group.rawValue}
     }
     static func grouped(_ rows:[ShotConcern])->[Grouped] {
-        Group.order.compactMap{group in
-            let list=rows.filter{$0.group==group}
-            return list.isEmpty ? nil:Grouped(group:group,rows:list)
+        let byGroup=Dictionary(grouping:rows,by:\.group)
+        return Group.order.compactMap{group in
+            byGroup[group].map{Grouped(group:group,rows:$0)}
         }
     }
     static func collect(_ book:Drama,ids:Set<UUID>?=nil)->[Self] {
         var roots=[Self](),waiting=[Self]()
         for (e,chapter) in book.parts.enumerated(){
             for (i,r) in chapter.shots.enumerated() where r.included {
-                let why=r.status
+                // The saved message is a snapshot. Only release a waiting shot against
+                // the exact predecessor, after its chosen take and join are verified.
+                var ready=false
+                if r.job==nil,r.status.hasPrefix("等待接镜"),let (n,j)=book.previousIndex(e,i),
+                   r.status.hasPrefix("等待接镜 · 第 \(n+1) 集第 \(j+1) 镜通过后续拍") {
+                    ready=book.pictureConfirmed(n,j)
+                        && book.waitingForShot(e,i,held:[])==nil
+                }
+                let assigned=SavedBoardReview.pendingAssignedFrame(r)
+                let why=ready ? "上游已通过，待续拍 · "+r.scene:(assigned ? SavedBoardReview.assignedPending:r.status)
                 let depends=why.hasPrefix("等待接镜") || why.hasPrefix("等待对照图")
                 let asset=why.hasPrefix("标准图待处理") || why.hasPrefix("等待对照图")
-                let heldStatus=why.hasPrefix("暂缓质检") || why.hasPrefix("暂缓处理")
+                let paused=r.job==nil && why==pausedBeforeSubmit
+                let heldStatus=assigned || why.hasPrefix("暂缓质检") || why.hasPrefix("暂缓处理")
                 if let ids {guard ids.contains(r.id) else{continue}}
-                else {guard !r.accepted,(r.job==nil ? (depends || asset || heldStatus || r.media?.inspection?.approved==false):heldStatus) else{continue}}
+                else {guard !r.accepted,(r.job==nil ? (ready || paused || depends || asset || heldStatus || r.media?.inspection?.approved==false):heldStatus) else{continue}}
                 let report=r.media?.inspection
                 var detail=[why]
                 var action="请在分镜与拍摄核对候选片和提示词。"
-                if depends {action=book.waitingFallback(e,i) ? "上游通过后自动续拍；若上游暂缓，本镜会改为参考图独立开拍。" : "先处理上游，复核通过后续跑本镜。"}
+                if ready {action=Self.groupHint(.resumable)}
+                else if assigned {action=SavedBoardReview.assignedAdvice}
+                else if paused {
+                    action=Self.groupHint(.paused)
+                    if let last=r.takes.last?.inspection,last.verdict=="fail",!last.reason.clean.isEmpty {
+                        detail.append("上次候选片未通过 · "+last.reason)
+                    }
+                }
+                else if depends {action=book.waitingFallback(e,i) ? "上游通过后自动续拍；若上游暂缓，本镜会改为参考图独立开拍。" : "先处理上游，复核通过后续跑本镜。"}
                 else if asset {action="在资产制作复核对应标准图，通过后再续跑。"}
-                else if why.contains("需先核查参考图资产"){action="先到「02 资产制作」核对点名的参考图：图不对就重绘或重新绑定，图没问题就复核并锁定；处理后再回本镜调整续跑。"}
+                else if why.contains("需先核查参考图资产"){action=Self.groupHint(.blockedAsset)}
                 else if why.contains("已暂停自动重绘") || why.contains("停止重做"){action="自动重绘已暂停：在「03 分镜与拍摄」修改首帧描述、参考图或站位，必要时按动作拆镜后再续跑。"}
+                else if SavedBoardReview.candidate(r) {action="质检未收到有效回复。点「试修此镜」，如显示「续检」可从已保存首帧继续，否则请核对原任务回执。"}
                 else if r.job != nil {action="先核对原任务回执与下载状态，避免重复提交。"}
                 else if why.contains("暂缓处理"){action="本批其余可执行镜头已先跑完：核对本镜原因后修复或续跑，不要重复提交。"}
                 else if why.contains("中间帧未通过"){action="核对中间帧的动作时刻、站位和道具归属，再修复本镜。"}
                 else if why.contains("首帧未通过"){action="先核对首帧的参考图和站位，再修复首帧。"}
+                else if let conflict=r.liveDisplayConflict {action=conflict}
                 else if let report,!report.approved {
                     if !report.reason.clean.isEmpty && !why.contains(report.reason){detail.append("候选片质检 · "+report.reason)}
                     if let cause=report.rootCause,!cause.clean.isEmpty {detail.append("原因 · "+cause)}
-                    if !report.correction.clean.isEmpty {action="建议修改 · "+report.correction}
+                    if let advice=report.stagingAdvice {action=advice}
+                    else if !report.correction.clean.isEmpty {action="建议修改 · "+report.correction}
                 }
                 let row=Self(part:chapter.id,id:r.id,location:"第 \(e+1) 集第 \(i+1) 镜 · "+r.scene,reason:detail.filter{!$0.isEmpty}.joined(separator:"\n"),action:action,waiting:depends,assets:namedAssets(why,book))
                 if depends {waiting.append(row)}else{roots.append(row)}
@@ -299,7 +325,7 @@ struct ShotConcern:Identifiable {
         }
         // 4.50.12：被多个镜头点名的共用资产先修，一次可放行多镜；同票数保持原顺序。
         assets=assets.enumerated().sorted{(hits[$0.element] ?? 0,-$0.offset)>(hits[$1.element] ?? 0,-$1.offset)}.map(\.element)
-        let qc:Set<Group>=[.blockedManual,.frame,.video,.preflight,.repair]
+        let qc:Set<Group>=[.resumable,.blockedManual,.frame,.video,.preflight,.repair]
         let needed=rows.contains{qc.contains($0.group)}
         let ids=Set(rows.map(\.id))
         var shots=[(Int,Int)]()
@@ -502,11 +528,12 @@ struct PendingStandardBanner:View {
     @ObservedObject var d:Director
     @ObservedObject var s:Studio
     let item:ArtItem
-    private var unsubmitted:Bool {item.unsubmittedStandardJob(Project.read()) != nil}
+    // Only use the task snapshot for display. Actions re-read receipts before changing jobs.
+    private var unsubmitted:Bool {item.unsubmittedStandardJob(s.jobs) != nil}
     private var title:String {unsubmitted ? "标准图任务尚未提交":"标准图任务待核对"}
     private var detail:String {
         let why=unsubmitted ? "该任务未取得云端回执，未提交生成，提示词暂时锁定。解除后可修改提示词并重新生成。":"该任务可能已有云端回执或结果，提示词暂时锁定。请先到任务中心核对，避免重复扣费。"
-        guard let id=item.pendingImage,let task=Project.read().first(where:{$0.id==id}) else{return why}
+        guard let id=item.pendingImage,let task=s.jobs.first(where:{$0.id==id}) else{return why}
         return why+" 当前状态："+task.status
     }
     var body:some View {
@@ -544,7 +571,7 @@ struct AssetQuickActions:View {
     private var active:Bool {enabled && !s.busy && !d.automated && !s.directing}
     var body:some View {
         if let a=item {
-            HStack(spacing:6){
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:114,maximum:156),alignment:.leading)],alignment:.leading,spacing:6) {
                 if a.locked {
                     Button("解锁"){unlock(a)}.controlSize(.small).disabled(!active)
                         .help("解锁后才能重绘或重新绑定")
@@ -552,11 +579,11 @@ struct AssetQuickActions:View {
                     if a.kind != "声线" {
                         Button("修改提示词"){editPrompt(a)}.controlSize(.small).disabled(!active)
                             .help("打开该资产的设定与绘图提示词；未提交的残留任务会先解除占用")
-                        if a.pendingImage != nil && a.unsubmittedStandardJob(Project.read()) != nil {
+                        if a.pendingImage != nil && a.unsubmittedStandardJob(s.jobs) != nil {
                             Button("解除未提交任务"){discard(a)}.controlSize(.small).disabled(!active)
                                 .help("该任务没有云端回执，解除后可修改提示词或重新生成")
                         }
-                        Button(d.book.regenerationLabel(a)){confirm=true}.controlSize(.small).disabled(!active)
+                        Button(d.book.regenerationLabel(a,jobs:s.jobs)){confirm=true}.controlSize(.small).disabled(!active)
                             .help("生成或重绘该资产的标准图，可能启动优云并计费；未提交任务会重新生成")
                         Button("重新绑定…"){rebind(a)}.controlSize(.small).disabled(!active)
                             .help("从本机选择图片并做绑定前质检")
@@ -580,7 +607,8 @@ struct AssetQuickActions:View {
             do { d.message=try d.discardUnsubmittedPending(a.id) }
             catch { d.failure=error.localizedDescription;return }
         }
-        d.openPromptAsset=a.id
+        d.locateAsset=nil;d.openPromptAsset=a.id
+        s.tab=5
     }
     private func discard(_ a:ArtItem){
         do { d.message=try d.discardUnsubmittedPending(a.id) }
@@ -625,12 +653,10 @@ struct ConcernRow:View {
     @ObservedObject var d:Director
     @ObservedObject var s:Studio
     let row:ShotConcern
-    let compact:Bool
     let canLocate:Bool
     let locateShot:()->Void
     let locateAsset:(UUID)->Void
     private var book:Drama {d.book}
-    private var canAct:Bool {canLocate && !s.busy && !d.automated && !s.directing}
     var body:some View {
         VStack(alignment:.leading,spacing:9){
             HStack(alignment:.firstTextBaseline){
@@ -639,26 +665,21 @@ struct ConcernRow:View {
                 Button("定位分镜",action:locateShot).disabled(!canLocate)
                     .help("定位到本镜；拍摄期间可查看原因，批次结束或暂停后可定位")
             }
-            if compact {
-                Text(row.reason).lineLimit(3).textSelection(.enabled).help(row.reason)
-            }else{
-                Text(row.reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
-            }
-            Text(row.action).foregroundStyle(iris).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+            Text(row.reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
             if canLocate,let e=book.parts.firstIndex(where:{$0.id==row.part}),
                let i=book.parts[e].shots.firstIndex(where:{$0.id==row.id}),!book.parts[e].shots[i].takes.isEmpty {
                 ManualAcceptance(d:d,s:s,r:$d.book.parts[e].shots[i])
             }
             if !row.assets.isEmpty {
                 HStack(alignment:.firstTextBaseline,spacing:8){
-                    Text("点名参考图").font(.caption).foregroundStyle(.secondary)
+                    Text("需核对的参考图").font(.caption).foregroundStyle(.secondary)
                     Spacer(minLength:8)
-                    let pending=ShotConcern.lockableAssets(row.assets,book)
+                    let pending=ShotConcern.lockableAssets(row.assets,book,jobs:s.jobs)
                     if !pending.isEmpty {
                         BulkAssetReviewButton(d:d,s:s,ids:pending.map(\.id),enabled:canLocate)
                     }
                 }
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:210,maximum:330),alignment:.leading)],alignment:.leading,spacing:8){
+                VStack(alignment:.leading,spacing:14){
                     ForEach(row.assets,id:\.self){id in
                         if let a=book.art.first(where:{$0.id==id}) {
                             VStack(alignment:.leading,spacing:4){
@@ -676,116 +697,162 @@ struct ConcernRow:View {
     }
 }
 
-struct PendingConcernsPanel:View {
-    @ObservedObject var director:Director
-    @ObservedObject var studio:Studio
-    let rows:[ShotConcern]
-    @State private var open=true
-    private var canLocate:Bool {!(studio.directing || director.automated)}
-    private var groupSummary:String {
-        ShotConcern.grouped(rows).map{$0.group.rawValue+" "+String($0.rows.count)}.joined(separator:" · ")
-    }
-    private func shotIndex(_ row:ShotConcern)->(Int,Int)? {
-        guard let e=director.book.parts.firstIndex(where:{$0.id==row.part}),
-              let i=director.book.parts[e].shots.firstIndex(where:{$0.id==row.id}) else{return nil}
-        return (e,i)
-    }
-    private func locateShot(_ row:ShotConcern){
-        guard let (e,i)=shotIndex(row) else{return}
-        director.episode=e;director.focus=i;director.step=2;director.locateAsset=nil
-        studio.tab=5
-    }
-    private func locateAsset(_ id:UUID,row:ShotConcern){
-        guard let (e,i)=shotIndex(row) else{return}
-        director.episode=e;director.focus=i;director.locateAsset=id;director.step=1
-        studio.tab=5
-    }
-    var body:some View {
-        if !rows.isEmpty {
-            VStack(alignment:.leading,spacing:0){
-                HStack(spacing:10){
-                    Button{withAnimation(.easeInOut(duration:0.15)){open.toggle()}}label:{
-                        HStack(spacing:10){
-                            Image(systemName:"exclamationmark.triangle.fill").foregroundStyle(.orange)
-                            Text("问题待处理").font(.headline)
-                            Text("· \(rows.count) 镜").foregroundStyle(.orange).bold()
-                            Text(groupSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(groupSummary)
-                            Spacer(minLength:8)
-                            Text(open ? "收起":"展开处理").font(.callout).foregroundStyle(iris)
-                            Image(systemName:open ? "chevron.up":"chevron.down").font(.caption).foregroundStyle(.secondary)
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    BulkConcernRepairButton(d:director,s:studio,rows:rows,label:"一键修复并续拍")
-                }
-                if open {
-                    Divider().padding(.vertical,8)
-                    ScrollView{
-                        LazyVStack(alignment:.leading,spacing:14){
-                            ForEach(ShotConcern.grouped(rows)){section in
-                                VStack(alignment:.leading,spacing:8){
-                                    Text(section.group.rawValue+" · "+String(section.rows.count)).font(.headline)
-                                    Text(ShotConcern.groupHint(section.group)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                                    ForEach(section.rows){row in
-                                        ConcernRow(d:director,s:studio,row:row,compact:true,canLocate:canLocate,
-                                                   locateShot:{locateShot(row)},
-                                                   locateAsset:{id in locateAsset(id,row:row)})
-                                    }
-                                }
-                            }
-                        }
-                    }.frame(maxHeight:320)
-                }
-            }.padding(12).background(soft,in:RoundedRectangle(cornerRadius:12))
+// Advice only. No score, automatic selection, additional model call or change to queue order.
+enum TrialRoute:String {
+    case checkTiming="先排对白 · 有台词超过每秒 5.5 个汉字，建议用绑定音色核对时长，再安排停顿或拆镜。"
+    case fixOpening="先修首帧 · 按首帧退回原因核对人物、道具与位置，合格后再试。"
+    case prepareEnd="先补尾帧 · 原首帧可用，核对收势、手臂接触和视线后再试首尾帧。"
+    case paired="优先验证 · 已有首尾帧，重点复核两帧之间接触是否中断。"
+    case multiple="先拆分问题 · 逐项核对人物、道具及动作，避免原样重拍。"
+
+    static func suggest(prompt:String,evidence:String,issues:[VisualIssue],opening:Bool,ending:Bool,lines:[H3Line],unchanged:Bool)->Self? {
+        if lines.contains(where:{ line in
+            let n=line.text.unicodeScalars.filter{(0x4e00...0x9fff).contains($0.value)}.count
+            return n>=8 && line.end>line.start && Double(n)*24>5.5*Double(line.end-line.start)
+        }) {return .checkTiming}
+        if !opening && ["首帧未通过","首帧质检未通过","首帧不合格"].contains(where:evidence.contains) {return .fixOpening}
+        if opening,H3Writing.holdsEmbrace(prompt),
+           issues.contains(.action),issues.allSatisfy({$0 == .action || $0 == .continuity}),
+           ["拥抱中断","未环抱","未保持拥抱","未持续相拥","分开站立"].contains(where:evidence.contains) {
+            if !ending {return .prepareEnd}
+            return unchanged ? nil:.paired
         }
+        return issues.count>=2 ? .multiple:nil
     }
 }
 
-struct ShotConcernButton:View {
-    @ObservedObject var director:Director
-    @ObservedObject var studio:Studio
-    let rows:[ShotConcern]
-    @State private var open=false
-    private var canLocate:Bool {!(studio.directing || director.automated)}
-    private func locate(_ row:ShotConcern,asset:UUID?=nil){
-        guard let e=director.book.parts.firstIndex(where:{$0.id==row.part}),
-              let i=director.book.parts[e].shots.firstIndex(where:{$0.id==row.id}) else{return}
-        director.episode=e;director.focus=i
-        if let asset {director.locateAsset=asset;director.step=1}else{director.locateAsset=nil;director.step=2}
-        open=false;studio.tab=5
+// Snapshot the exact shots before confirmation. A later edit invalidates the order.
+struct TrialSelection:Identifiable {
+    let id=UUID()
+    struct Row:Identifiable {
+        let order:ProductionOrder
+        let position:String,reason:String
+        let count:Int
+        let unavailable:String?
+        let unchangedFailure:Bool
+        var route:TrialRoute?
+        var id:UUID {order.key}
+        var inspection:Inspection? {
+            guard case .video(let v)=order.target,let report=v.shot.media?.inspection,report.verdict=="fail" else{return nil}
+            return report
+        }
+        var guidance:String {
+            if case .video(let v)=order.target,SavedBoardReview.pendingAssignedFrame(v.shot) {return SavedBoardReview.assignedAdvice}
+            if case .video(let v)=order.target,let note=v.shot.liveDisplayConflict {return note}
+            if case .video(let v)=order.target,v.resume != nil {return "原任务只生成了候选首帧。先续检已保存的图，通过后最多拍一版，无需重新绘图。"}
+            guard let report=inspection else{return ""}
+            if let advice=report.stagingAdvice {return advice}
+            let issues=report.defects
+            var steps=[String]()
+            if issues.contains(.identity) {steps.append("核对本镜人物和服装参考，避免把旧造型带入接镜。")}
+            if issues.contains(.cast) {steps.append("先核对最宽景别的人数和背景，在本镜排除项注明多余人物。")}
+            if issues.contains(.prop) && issues.contains(.action) && !issues.contains(.cast) {
+                steps.append("先用关键帧核对动作方向、道具两端和实际接触面，再检查收势。")
+            }else if issues.contains(.prop) {steps.append("核对道具件数、持有人和原位置，防止切换景别时多出一件。")}
+            let evidence=report.reason+(report.strictReason ?? "")
+            if issues.contains(.action) && ["口型","张口","开口","闭唇"].contains(where:evidence.contains) {
+                steps.append("到精剪核对本镜口型，对照计划开口和原声变化，先看能否逐句对齐。")
+            }
+            return steps.joined()
+        }
     }
-    var body:some View {
-        Button{open=true}label:{
-            Label(ShotConcern.summary(rows)+" · 查看原因",systemImage:"exclamationmark.triangle.fill")
-        }.foregroundStyle(.orange)
-        .sheet(isPresented:$open){
-            VStack(alignment:.leading,spacing:14){
-                HStack(spacing:12){
-                    Text(ShotConcern.summary(rows)).font(.title2.bold())
-                    Spacer()
-                    BulkConcernRepairButton(d:director,s:studio,rows:rows,label:"一键修复并续拍")
-                    Button("关闭"){open=false}.keyboardShortcut(.cancelAction)
+    var rows=[Row]()
+    init(_ book:Drama,_ concerns:[ShotConcern]) {
+        let requested=ShotConcern.repairPlan(concerns,book).shots
+        let counts=ShotGraph.waitingCounts(book,rows:requested)
+        let causes=Dictionary(uniqueKeysWithValues:concerns.filter{!$0.waiting}.map{($0.id,$0)})
+        for (e,i) in ShotGraph.order(book,rows:requested).ordered {
+            let shot=book.parts[e].shots[i]
+            guard let issue=causes[shot.id] else{continue}
+            let resume=SavedBoardReview.read(book,e,i)
+            let capture=SingleCapture(book,e,i,resume:resume)
+            var disabled:String?
+            if shot.job != nil && resume==nil {disabled="先核对原任务或补检下载结果"}
+            else if shot.repairStart != nil || (shot.qcRepair != nil && resume==nil) {disabled="已有修复计划，请先续做原任务"}
+            else if shot.accepted {disabled="已验收"}
+            else if let (p,j)=book.waitingForShot(e,i,held:[]) {disabled="先核对第 \(p+1) 集第 \(j+1) 镜"}
+            else if SavedBoardReview.pendingAssignedFrame(shot),let frame=shot.firstFrame,
+                    !frame.isFileURL || (try? GuideRecipe.pixels(frame))==nil {disabled="指定首帧已失效，请重新绑定后再检查"}
+            let reason=(issue.reason.contains("重做上限") || issue.reason.contains("拆镜修复需")) ? shot.repairAudit?.last(where:{!$0.passed})?.reason ?? issue.reason:issue.reason
+            let unchanged=shot.status.contains("单版试修未通过") && shot.media?.inspection?.verdict=="fail" && book.fresh(e,i)
+            rows.append(Row(order:ProductionOrder(book,.video(capture)),position:"第 \(e+1) 集第 \(i+1) 镜",reason:reason,count:counts[shot.id] ?? 0,unavailable:disabled,unchangedFailure:unchanged))
+            if disabled==nil,resume==nil,shot.liveDisplayConflict==nil,!SavedBoardReview.pendingAssignedFrame(shot) {
+                let report=rows.last?.inspection
+                func available(_ url:URL?)->Bool {
+                    guard let url,url.isFileURL else{return false}
+                    return FileManager.default.isReadableFile(atPath:url.path)
                 }
-                Text("先处理直接问题。等待接镜的片段无需单独重绘。").foregroundStyle(.secondary)
-                ScrollView{
-                    LazyVStack(alignment:.leading,spacing:14){
-                        ForEach(ShotConcern.grouped(rows)){section in
-                            VStack(alignment:.leading,spacing:8){
-                                HStack(alignment:.firstTextBaseline){
-                                    Text(section.group.rawValue+" · "+String(section.rows.count)).font(.headline)
-                                    Spacer()
-                                }
-                                Text(ShotConcern.groupHint(section.group)).font(.callout).foregroundStyle(.secondary)
-                                ForEach(section.rows){row in
-                                    ConcernRow(d:director,s:studio,row:row,compact:false,canLocate:canLocate,
-                                               locateShot:{locate(row)},
-                                               locateAsset:{id in locate(row,asset:id)})
-                                }
+                let route=TrialRoute.suggest(prompt:shot.prompt,evidence:reason+"\n"+(report?.reason ?? ""),
+                    issues:report?.defects ?? [],opening:available(shot.firstFrame),ending:available(shot.lastFrame),
+                    lines:book.h3Lines(shot),unchanged:unchanged)
+                rows[rows.count-1].route=route
+            }
+        }
+    }
+}
+struct TrialSheet:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    let plan:TrialSelection
+    @State private var chosen=Set<UUID>()
+    private var repeating:Bool {plan.rows.contains{$0.unchangedFailure && chosen.contains($0.id)}}
+    @State private var error=""
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        VStack(alignment:.leading,spacing:14){
+            Text("试修一版").font(.title2.bold())
+            Text("只拍勾选的镜头，每镜最多提交一次视频。保留原片，不自动重拍或续拍后续镜头。优先复用已核验的多张参考图，保留指定引导帧。会调用模型并可能启动优云计费。")
+                .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            ScrollView {
+                VStack(spacing:8){
+                    ForEach(plan.rows){ row in
+                        VStack(alignment:.leading,spacing:6){
+                            HStack {
+                                Toggle(row.position,isOn:Binding(get:{chosen.contains(row.id)},set:{on in
+                                    if on {chosen.insert(row.id)} else {chosen.remove(row.id)}
+                                })).toggleStyle(.checkbox).disabled(row.unavailable != nil)
+                                Spacer()
+                                if row.count>0 {Text("后续 \(row.count) 镜等待").foregroundStyle(iris)}
+                            }.font(.headline)
+                            if let why=row.unavailable {Text(why).foregroundStyle(.orange)}
+                            if let route=row.route {
+                                Label(route.rawValue,systemImage:"scope").font(.callout.bold())
+                                    .foregroundStyle(route == .paired ? Color.mint:Color.orange)
+                                    .fixedSize(horizontal:false,vertical:true)
                             }
-                        }
+                            if row.unchangedFailure {
+                                Label("上次试修未通过，分镜设置未变。直接再拍可能重复失败。",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)
+                            }
+                            if !row.guidance.isEmpty {Text(row.guidance).font(.callout).foregroundStyle(iris)}
+                            DisclosureGroup {
+                                VStack(alignment:.leading,spacing:8) {
+                                    Text(row.reason)
+                                    if let remedy=row.inspection?.remedy {
+                                        Text("以下为质检建议，尚未应用").font(.caption.bold()).foregroundStyle(.secondary)
+                                        if !remedy.still.isEmpty {Text("起始画面 · "+remedy.still)}
+                                        if !remedy.motion.isEmpty {Text("动作与收势 · "+remedy.motion)}
+                                    }
+                                }.font(.callout).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                            } label:{Text(row.reason).lineLimit(2).font(.callout)}
+                        }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(soft,in:RoundedRectangle(cornerRadius:10))
                     }
                 }
-            }.padding(22).frame(width:min(940,(NSScreen.main?.visibleFrame.width ?? 1100)-100),height:min(720,(NSScreen.main?.visibleFrame.height ?? 850)-100))
-        }
+            }
+            if !error.isEmpty {Text(error).foregroundStyle(.orange)}
+            HStack {
+                Text("已选 \(chosen.count) 镜 · 最多 \(chosen.count) 版视频").foregroundStyle(.secondary)
+                Spacer()
+                Button("取消"){dismiss()}.keyboardShortcut(.cancelAction)
+                Button(repeating ? "含未改镜头，确认再拍":"确认试修所选镜头"){
+                    do {
+                        let batch=plan.rows.filter{chosen.contains($0.id) && $0.unavailable==nil}.map(\.order)
+                        guard !batch.isEmpty,batch.count==chosen.count else{throw Issue("请重新选择试修范围。")}
+                        try d.productionLine.enqueue(batch,d,s,oneVersion:true)
+                        dismiss()
+                    }catch {self.error=error.localizedDescription}
+                }.buttonStyle(.borderedProminent).disabled(chosen.isEmpty || s.busy || d.automated || s.directing)
+            }
+        }.padding(20).frame(width:min(810,(NSScreen.main?.visibleFrame.width ?? 1000)-80),height:min(710,(NSScreen.main?.visibleFrame.height ?? 840)-100))
     }
 }
 

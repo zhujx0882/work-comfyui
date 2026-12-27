@@ -9,7 +9,7 @@ struct VoiceOption: Identifiable {
     var short:String { name.components(separatedBy:" (")[0] }
     var label:String { short+" · "+traits+" · "+source }
 
-    static func library(_ items:[ArtItem], local:[String]=SoundStage.installed.map(\.0), allowCloud:Bool=true)->[Self] {
+    static func library(_ items:[ArtItem], local:[String]=SoundStage.mandarin, allowCloud:Bool=true)->[Self] {
         let styles=["Grandma":"年长女声","Grandpa":"年长男声","Sandy":"活力女声","Shelley":"明快女声",
                     "Flo":"成熟女声","Tingting":"自然女声","Eddy":"活力男声","Reed":"沉稳男声",
                     "Rocko":"粗犷男声"]
@@ -23,10 +23,6 @@ struct VoiceOption: Identifiable {
             for (id,description) in CloudVoice.speakers where CloudVoice.isMandarin(id) {
                 result.append(Self(name:id,traits:description,service:SpeechBridge(model:CloudVoice.model,id:id,port:0,qwen:true)))
             }
-        }
-        for item in items {
-            guard let b=item.bridge,!b.qwen,!b.model.isEmpty,!b.id.isEmpty,!result.contains(where:{$0.id==b.key}) else{continue}
-            result.append(Self(name:b.id,traits:b.model,service:b))
         }
         return result.sorted{$0.label.localizedStandardCompare($1.label) == .orderedAscending}
     }
@@ -52,14 +48,14 @@ struct VoiceOption: Identifiable {
     }
     func apply(_ actor:inout ArtItem,automatic:Bool=false){
         if let service {
-            if service.qwen && !CloudVoice.isMandarin(service.id) {return}
+            guard service.standardMandarin,service.id==name else{return}
         }else if !SoundStage.allowsStandardMandarin(name){return}
         actor.automaticVoice=automatic
         actor.external=service != nil
         actor.useQwen=service?.qwen==true
         actor.qwenSpeaker=service?.qwen==true ? name:nil
         actor.speaker=service==nil ? name:nil
-        if let service,!service.qwen {actor.ttsModel=service.model;actor.ttsID=service.id}
+        actor.ttsModel=nil;actor.ttsID=nil
     }
 }
 

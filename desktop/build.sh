@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 out="$PWD/dist/智驾AI.app"
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources" dist/Studio.iconset
 export MACOSX_DEPLOYMENT_TARGET=15.0
-sources=(Engine.swift ScreenReplay.swift ScienceKit.swift Science.swift SciencePlay.swift Evolution.swift EvolutionLab.swift EvolutionView.swift H3Writing.swift H3Acceleration.swift DirectNetwork.swift NetworkMeter.swift Production.swift Quality.swift ImageReview.swift PortraitStyle.swift PortraitSet.swift RepairStages.swift ShotRouting.swift SmartDispatch.swift StillCandidates.swift DirectorRouting.swift ReferenceStudio.swift ReferencePanel.swift ShotEnd.swift Wardrobe.swift MaskPainter.swift Tone.swift TaskCenter.swift ShotProgress.swift ProjectResources.swift AutoFilm.swift ShotDoctor.swift Recovery.swift FilmWriting.swift ContinuityPlan.swift JoinReview.swift PromptInspector.swift PromptDelivery.swift CloudMirror.swift SceneEdit.swift Cinema.swift Looks.swift Workspace.swift FilmTools.swift Voices.swift VoiceLibrary.swift Series.swift DirectorView.swift CaptionGuard.swift EditingRoom.swift Mix.swift ShotEditor.swift WorkflowInfo.swift Creation.swift Publishing.swift PostStatus.swift Imitation.swift WriterModels.swift Tunnel.swift Storage.swift CloudArchive.swift Cloud.swift Maintenance.swift IdleGuard.swift Idle.swift Automation.swift Studio.swift PowerPanel.swift FilmPanel.swift PostBrowser.swift PostCenter.swift Gallery.swift GalleryShots.swift AssetPreview.swift GalleryEdit.swift PipelineAudit.swift ShotPlanning.swift RepairLadder.swift ShotGraph.swift DeliveryGate.swift LearningLoop.swift App.swift)
+sources=(Engine.swift ScreenReplay.swift ScienceKit.swift Science.swift SciencePlay.swift Evolution.swift EvolutionLab.swift LabReport.swift EvolutionView.swift H3Writing.swift H3Acceleration.swift DirectNetwork.swift NetworkMeter.swift Production.swift Quality.swift ImageReview.swift PortraitStyle.swift PortraitSet.swift RepairStages.swift ShotRouting.swift SmartDispatch.swift StillCandidates.swift DirectorRouting.swift ReferenceStudio.swift ReferencePanel.swift ShotEnd.swift ActionEvidence.swift MotionRepair.swift Wardrobe.swift MaskPainter.swift Tone.swift TaskCenter.swift ShotProgress.swift ProjectResources.swift AutoFilm.swift ShotDoctor.swift Recovery.swift FilmWriting.swift ContinuityPlan.swift JoinReview.swift PromptInspector.swift PromptDelivery.swift CloudMirror.swift SceneEdit.swift Cinema.swift Looks.swift Workspace.swift FilmTools.swift Voices.swift VoiceLibrary.swift Series.swift DirectorView.swift CaptionGuard.swift EditingRoom.swift Mix.swift ShotEditor.swift WorkflowInfo.swift Creation.swift Publishing.swift PostStatus.swift Imitation.swift WriterModels.swift Tunnel.swift Storage.swift CloudArchive.swift Cloud.swift Maintenance.swift IdleGuard.swift Idle.swift Automation.swift Studio.swift PowerPanel.swift FilmPanel.swift PostBrowser.swift PostCenter.swift Gallery.swift GalleryShots.swift AssetPreview.swift GalleryEdit.swift PipelineAudit.swift ShotPlanning.swift RepairLadder.swift ShotGraph.swift DeliveryGate.swift LearningLoop.swift App.swift)
 # Keep the same signed executable for repeat installs, including local ad hoc builds.
 # 优先使用环境变量 ZHJ_SIGN_IDENTITY，其次读取 desktop/signing-identity（本机 40 位指纹，不是私钥）。
 identity="${ZHJ_SIGN_IDENTITY:-}"
@@ -49,8 +49,8 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
 <key>CFBundleExecutable</key><string>Zhijia</string>
 <key>CFBundleIconFile</key><string>StudioPlay</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>4.50.15</string>
-<key>CFBundleVersion</key><string>192</string>
+<key>CFBundleShortVersionString</key><string>4.50.52</string>
+<key>CFBundleVersion</key><string>230</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
@@ -59,7 +59,8 @@ cat > "$out/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 mkdir -p "$out/Contents/Resources/Qwen"
-cp Assets/Qwen/*.wav "$out/Contents/Resources/Qwen/"
+rm -f "$out/Contents/Resources/Qwen/"*.wav
+cp Assets/Qwen/{Serena,Uncle_Fu,Vivian}.wav "$out/Contents/Resources/Qwen/"
 codesign --force --sign "$identity" "$out"
 codesign --verify --strict "$out"
 printf '%s\n' "$fingerprint" > "$stamp"
@@ -76,6 +77,7 @@ if [[ "${1:-}" = "--install" ]]; then
   mkdir -p "$HOME/Applications"
   if [[ -f "$dest/Contents/Resources/Studio.icns" ]]; then mv "$dest/Contents/Resources/Studio.icns" "dist/previous-icon-$$.icns"; fi
   rm -f "$dest/Contents/Resources/h3_models.py"
+  rm -f "$dest/Contents/Resources/Qwen/"{Dylan,Eric,Aiden,Ono_Anna,Sohee,Ryan}.wav
   ditto "$out" "$dest"
   codesign --verify --strict "$dest"
   if [[ ! -e "$link" && ! -L "$link" ]]; then ln -s "$dest" "$link"; fi

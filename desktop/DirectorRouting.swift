@@ -126,6 +126,16 @@ extension Client {
         }
         return (result,diagnostics)
     }
+    // Limit parallelism to two small read-only requests. Never send the project,
+    // submit cloud work, mutate the book or advance a repair budget from here.
+    typealias RouteResult = (plans:[Int:BlockingPlan],diagnostics:[String])
+    func routeGroup(_ inputs:[BlockingInput],model:String,feedback:String)async -> RouteResult? {
+        guard !inputs.isEmpty else{return ([:],[])}
+        guard !Task.isCancelled else{return nil}
+        do {return try await analyzeBlocking(inputs,model:model,feedback:feedback)}
+        catch is InvalidWriting {return ([:],Array(repeating:"缺少有效走位表",count:inputs.count))}
+        catch {return nil}
+    }
     func proposeBlocking(_ inputs:[BlockingInput],model:String,feedback:String="")async throws->[Int:BlockingPlan] {
         try await analyzeBlocking(inputs,model:model,feedback:feedback).0
     }
@@ -157,28 +167,51 @@ extension Client {
             pending.append((e,i,r.id,input))
         }
         guard !pending.isEmpty else{return}
+        var misses=[UUID:String]()
+        func current()->Bool {
+            !stop && !s.pause && !Task.isCancelled && book.id==id && book.smartDispatch && s.model==writer.model
+        }
+        typealias Row=(Int,Int,UUID,BlockingInput)
+        func feedback(_ group:[Row])->String {
+            guard let first=group.first else{return ""}
+            let failures=group.enumerated().compactMap { n,row in
+                misses[row.2].map{"本次编号 \(n+1) 上次未通过，\($0)"}
+            }
+            let retry=failures.isEmpty ? "":failures.joined(separator:"。")+"。逐人核对原文证据、视角和区间编号，不确定时保留低置信度。"
+            return retry+Evo.instruction(.route,book,first.2.uuidString)
+        }
         for round in 0...1 {
             let jobs=pending
             pending=[]
-            for offset in stride(from:0,to:jobs.count,by:4) {
-                guard !stop,!s.pause,!Task.isCancelled,book.id==id,book.smartDispatch else{return}
-                let group=Array(jobs[offset..<min(offset+4,jobs.count)])
-                message="DeepSeek · "+(round==0 ? "分析走位与视角":"复核未通过镜头")+" \(offset+1)–\(offset+group.count)/\(jobs.count)"
-                let plans:[Int:BlockingPlan]
-                do {
-                    plans=try await service.proposeBlocking(group.map{$0.3},model:writer.model,feedback:(round==0 ? "":"上次未通过校验。逐人核对原文证据、视角、置信度与区间编号，不确定时保留低置信度。")+Evo.instruction(.route,book,group[0].2.uuidString))
-                }catch is InvalidWriting {pending+=group;continue}
-                catch {message="DeepSeek 调度不可用 · 剩余镜头沿用本地预案";return}
-                guard !stop,!s.pause,!Task.isCancelled,book.id==id,s.model==writer.model else{return}
-                for (n,row) in group.enumerated() {
-                    let (e,i,shotID,input)=row
-                    guard book.parts.indices.contains(e),book.parts[e].shots.indices.contains(i) else{continue}
-                    let r=book.parts[e].shots[i]
-                    guard r.id==shotID,r.job==nil,book.blockingInput(r)?.key==input.key,book.identity(r).map(\.id)==input.actors else{continue}
-                    if let plan=plans[n] {book.parts[e].shots[i].blocking=plan}
-                    else {pending.append(row)}
+            for offset in stride(from:0,to:jobs.count,by:8) {
+                guard current() else{return}
+                let end=min(offset+8,jobs.count),mid=min(offset+4,end)
+                let left=Array(jobs[offset..<mid]),right=Array(jobs[mid..<end])
+                message="DeepSeek · "+(round==0 ? "分析走位与视角":"复核未通过镜头")+" \(offset+1)–\(end)/\(jobs.count)"
+                let firstNote=feedback(left),secondNote=feedback(right)
+                async let first=service.routeGroup(left.map{$0.3},model:writer.model,feedback:firstNote)
+                async let second=service.routeGroup(right.map{$0.3},model:writer.model,feedback:secondNote)
+                let replies=await (first,second)
+                guard current() else{return}
+                var saved=false,unavailable=false
+                for (group,reply) in [(left,replies.0),(right,replies.1)] {
+                    guard let reply else{unavailable=true;continue}
+                    for (n,row) in group.enumerated() {
+                        let (e,i,shotID,input)=row
+                        guard book.parts.indices.contains(e),book.parts[e].shots.indices.contains(i) else{continue}
+                        let r=book.parts[e].shots[i]
+                        guard r.id==shotID,r.included,r.job==nil,book.blockingInput(r)?.key==input.key,
+                              book.identity(r).map(\.id)==input.actors else{continue}
+                        if let plan=reply.plans[n] {book.parts[e].shots[i].blocking=plan;saved=true}
+                        else if round==0 {
+                            // Only fixed, locally produced diagnostics. Never feed model output back as instructions.
+                            misses[shotID]=reply.diagnostics[n]
+                            pending.append(row)
+                        }
+                    }
                 }
-                if !plans.isEmpty {try save()}
+                if saved {try save()}
+                if unavailable {message="DeepSeek 调度不可用 · 剩余镜头沿用本地预案";return}
             }
             if pending.isEmpty {break}
         }

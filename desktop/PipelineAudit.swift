@@ -96,7 +96,7 @@ struct PipelineAudit {
                                 audits:audit.count, defects:audit.flatMap(\.defects), attempts:r.attempts))
             }
         }
-        let unfinished = jobs.filter { !$0.completed }
+        let unfinished = jobs.filter { !$0.completed && DeliveryGate.belongs($0,book) }
         let pending = unfinished.filter { $0.receipt != nil && $0.receipt != $0.confirmedFailure }
         let failed = unfinished.filter { $0.receipt != nil && $0.receipt == $0.confirmedFailure }
         let totals = defects.sorted { $0.value > $1.value || ($0.value == $1.value && $0.key < $1.key) }

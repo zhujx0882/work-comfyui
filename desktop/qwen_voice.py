@@ -69,7 +69,7 @@ def select_tempo(duration, speed, frames):
 
 
 def direction(mood):
-    base = "必须使用标准普通话，禁止任何方言、口音和外语腔调；同一角色全程保持相同音色、音域和音质，不要改变音色。"
+    base = "只按原文说中国大陆标准普通话，声调准确，吐字自然清晰，不带地方口音、方言或外语腔。不加词，不读舞台说明。同一角色保持相同音色、音域和音质。"
     return base + {
         "轻声": "轻声克制，字音清楚，保持原声线。",
         "急切": "焦急紧凑，呼吸短促，保持原声线。",
@@ -80,23 +80,27 @@ def direction(mood):
     }.get(mood, "自然清晰的中文对白，语气符合标点和句意，保持原声线。")
 
 
+MANDARIN = frozenset({"vivian", "serena", "uncle_fu"})
+
+
 def render(data, engine):
-    # 统一入参校验：只接受标准普通话 CustomVoice 音色。
-    import torch
-    import soundfile as sf
-    from qwen_tts import Qwen3TTSModel
+    # Reject stale clients before loading the model or freeing any ComfyUI memory.
     p = json.loads(data)
+    if str(p.get("voice", "")).lower() not in MANDARIN:
+        raise ValueError("voice must be standard Mandarin")
     text = p["input"].strip()
     if p["model"] != MODEL or not 0 < len(text) <= 200:
         raise ValueError("invalid model or line length")
+    import torch
+    import soundfile as sf
+    from qwen_tts import Qwen3TTSModel
     if not prepare(torch.cuda, bool(engine)):
         return b"GPU_BUSY"
     if not engine:
         engine.append(Qwen3TTSModel.from_pretrained(str(ROOT / "model"), device_map="cuda:0",
                       dtype=torch.bfloat16, attn_implementation="sdpa"))
     model = engine[0]
-    mandarin = {"vivian", "serena", "uncle_fu"}
-    if p["voice"].lower() not in mandarin or p["voice"].lower() not in [v.lower() for v in model.get_supported_speakers()]:
+    if p["voice"].lower() not in [v.lower() for v in model.get_supported_speakers()]:
         raise ValueError("voice must be standard Mandarin")
     # 降低采样随机性并固定音色指令，避免同一角色跨句音色漂移；不同版本输出不稳定时保持兼容回退。
     options = {}

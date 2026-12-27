@@ -54,11 +54,11 @@ enum Cinema {
         gen.maximumSize=CGSize(width:960,height:960)
         return gen
     }
-    static func aperture(_ image:CGImage,multiple:Bool=false)throws->Double? {
+    static func aperture(_ image:CGImage)throws->Double? {
         let request=VNDetectFaceLandmarksRequest()
         try VNImageRequestHandler(cgImage:image,options:[:]).perform([request])
         let faces=(request.results ?? []).filter{$0.confidence>0.5 && $0.boundingBox.width>0.065}
-        guard multiple ? !faces.isEmpty : faces.count==1 else{return nil}
+        guard faces.count==1 else{return nil}
         var best:Double?
         for face in faces {
             guard let lips=face.landmarks?.innerLips,lips.pointCount>=5 else{continue}
@@ -87,20 +87,22 @@ enum Cinema {
         guard let index,let first=values[index..<(index+length)].firstIndex(where:{($0 ?? 0)>floor}) else{return nil}
         return min(values.count-length,max(0,first-2))
     }
-    static func mouthValues(_ r:Reel,_ size:CGSize)async throws->[Double?] {
+    static func mouthValues(_ r:Reel,_ size:CGSize,near:[Int]?=nil)async throws->[Double?] {
         guard let url=r.media?.url else{return [Double?](repeating:nil,count:r.frames)}
         let gen=generator(url)
         var values=[Double?](repeating:nil,count:r.frames)
-        for n in stride(from:0,to:r.frames,by:2) {
+        let step=near==nil ? 2:1
+        for n in stride(from:0,to:r.frames,by:step) {
             try Task.checkCancellation()
+            if let near,!near.contains(where:{abs(n-$0)<=14}) {continue}
             let cg=try await gen.image(at:SeriesMix.time(r.start+n)).image
             let full=CGRect(x:0,y:0,width:cg.width,height:cg.height)
             let transform=r.point(r.start+n).transform(full,size)
             let visible=CGRect(origin:.zero,size:size).applying(transform.inverted()).intersection(full)
             guard let crop=cg.cropping(to:visible) else{continue}
-            let opening=try autoreleasepool{try aperture(crop,multiple:true)}
+            let opening=try autoreleasepool{try aperture(crop)}
             values[n]=opening
-            if n+1<values.count {values[n+1]=opening}
+            if step==2,n+1<values.count {values[n+1]=opening}
         }
         return values
     }
@@ -109,22 +111,6 @@ enum Cinema {
         guard dur.isFinite,dur>0,dur<=Double(r.frames)/24+0.04 else{return nil}
         let values=try await mouthValues(r,size)
         return delay(values,length:min(r.frames,Int(ceil(dur*24))))
-    }
-    // 多句对白按实际嘴部开合依次定位每句起声，避免仅按文本比例分配造成的音画错位。
-    static func syncStarts(_ r:Reel,_ lengths:[Int],_ leads:[Int],_ size:CGSize)async throws->[Int]? {
-        guard !lengths.isEmpty,lengths.count==leads.count else{return nil}
-        let values=try await mouthValues(r,size)
-        var cursor=0,starts=[Int]()
-        for (i,length) in lengths.enumerated() {
-            guard length>0,cursor<values.count,length<=values.count-cursor else{return nil}
-            let slice=Array(values[cursor...])
-            guard let offset=delay(slice,length:length) else{return nil}
-            let mouth=cursor+offset
-            let start=max(0,mouth-leads[i])
-            starts.append(start)
-            cursor=min(values.count,start+length)
-        }
-        return starts
     }
     static func luma(_ cg:CGImage)->[UInt8] {
         var bytes=[UInt8](repeating:0,count:64*36)
@@ -176,7 +162,7 @@ struct CinemaSwitches:View {
                 Toggle("按嘴部动作对齐配音",isOn:Binding(get:{book.alignSpeech==true},set:{book.alignSpeech=$0}))
                 Toggle("智能选取有效片段",isOn:Binding(get:{book.smartCut==true},set:{book.smartCut=$0}))
             }
-            Text("单人检测嘴部开合，多人按分镜说话顺序逐句对齐。保留手动延时与锁定，偏差写入剪辑决策。").font(.caption).foregroundStyle(.secondary)
+            Text("逐句对齐台词时段，单人镜头结合嘴部动作和原声微调。多人同框以台词时段或手动标记为准。偏差写入剪辑决策。").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -223,7 +209,9 @@ extension Drama {
             let people=identity(r)
             let person=r.lines?.first?.who ?? r.speakerID
             if r.dialogueDelay != nil {notes.append("沿用手动对白延时")}
-            else if people.count==1,person==people.first?.id,(r.lines?.count ?? 1)==1, !["画外","旁白","心声","独白","内心","播报"].contains(where:{r.caption.hasPrefix($0)}) {
+            else if r.lines?.isEmpty==false {
+                notes.append("混音时逐句对齐，保留原剪点")
+            }else if people.count==1,person==people.first?.id,!r.speechLines.contains(where:SpeechTiming.offscreen) {
                 do {
                     if let size=VideoFormat(rawValue:width)?.size,let offset=try await Cinema.sync(r,file,voice,size) {
                         let start=max(0,offset-SpeechTiming.lead(voice))
@@ -239,7 +227,219 @@ extension Drama {
 
 
 // All frame numbers here are local to the edited clip, at 24 fps.
+// Source-frame indices are zero based. Only the sampled pair and the actor
+// reference number come from the reviewer. All ownership stays local.
+struct SpeechWitness:Codable,Equatable {
+    let take,job,role:UUID
+    let turn:Int,reference:Int
+    let line:H3Line
+    let camera:[CameraKey]
+    var closed:Int,opened:Int
+
+    static func question(_ list:[Self])->String {
+        guard !list.isEmpty else{return ""}
+        let cues=list.map{"第\($0.turn)句 \($0.line.actor)（参考图第\($0.reference)张）计划 #\($0.line.start) 至 #\($0.line.end-1)"}
+        return """
+        另做无声口型核对。\(cues.joined(separator:"，"))。逐句跟踪角色本人，换位后仍按身份判断，听众的惊讶、笑或呼吸不算说话。明确串人或抢话在 action 中说明帧号。缺少开口证据不单独判失败。
+        可选返回 speechWitnesses 数组，每项 turn 为台词序号（从1开始），reference 为实际开口者对应的参考图序号，closed、opened 为本镜相邻两张待检帧的原始 #整数，分别见到本人闭唇和开始说话，othersSilent 为其他人均无说话动作的布尔值。只用实际抽帧，禁止照填计划帧。遮挡、切镜、身份存疑、已在说话、无相邻证据时省略该句。不要猜测声音。
+        """
+    }
+    private struct Observation:Decodable {
+        let turn,reference,closed,opened:Int
+        let othersSilent:Bool
+    }
+    static func read(_ raw:Any?,plans:[Self],frames:[Int])->[Self]? {
+        guard !plans.isEmpty,let items=raw as? [Obj],!items.isEmpty,items.count<=plans.count,
+              JSONSerialization.isValidJSONObject(items),let bytes=try? JSONSerialization.data(withJSONObject:items),
+              let rows=try? JSONDecoder().decode([Observation].self,from:bytes),
+              Set(rows.map(\.turn)).count==rows.count else{return nil}
+        let confirmed=plans.compactMap{plan -> Self? in
+            guard let row=rows.first(where:{$0.turn==plan.turn}),row.othersSilent,row.reference==plan.reference,
+                  let k=frames.firstIndex(of:row.closed),k+1<frames.count,frames[k+1]==row.opened,
+                  row.closed<plan.line.start,row.opened>=plan.line.start,row.opened<plan.line.end,
+                  (1...6).contains(row.opened-row.closed) else{return nil}
+            var match=plan
+            match.closed=row.closed;match.opened=row.opened
+            return match
+        }
+        return confirmed.isEmpty ? nil:confirmed
+    }
+    func onset(_ shot:Reel,_ dub:DubLine,actor:ArtItem,index:Int,span:Range<Int>,rise:Int?)->Int? {
+        guard let rise,rise>=0,rise<span.upperBound,
+              shot.media?.id==take,shot.media?.job==job,shot.moves==camera,
+              index+1==turn,dub.who==role,actor.id==role,actor.name==line.actor,
+              !actor.groupRole,dub.text==line.text,span.lowerBound+shot.start==line.start,
+              span.upperBound+shot.start==line.end,closed>=shot.start,opened<shot.end,
+              closed<line.start,line.start<=opened,opened<line.end,opened-closed<=6,
+              abs(rise-span.lowerBound)<=3,closed<rise+shot.start,rise+shot.start<=opened else{return nil}
+        return rise
+    }
+}
+
+extension Drama {
+    func speechChecks(_ shot:Reel,job:Project?,images:[URL])->[SpeechWitness] {
+        guard alignSpeech==true,let media=shot.media,let job,job.id==media.job,job.screenReplay==nil,
+              let sent=job.h3Writing?.dialogue,!sent.isEmpty,let plan=try? partsForSpeech(shot) else{return []}
+        let cast=identity(shot),spans=SpeechTiming.turns(shot,cast,plan.map(\.who))
+        return plan.indices.compactMap{i in
+            guard let span=spans[i],let actor=cast.first(where:{$0.id==plan[i].who}),!actor.groupRole,
+                  cast.filter({$0.name==actor.name}).count==1,let portrait=actor.image,
+                  cast.filter({$0.image==portrait}).count==1,let ref=images.firstIndex(of:portrait) else{return nil}
+            let matches=sent.filter{$0.actor==actor.name && $0.text==plan[i].text &&
+                $0.start==span.lowerBound+shot.start && $0.end==span.upperBound+shot.start}
+            guard matches.count==1,let line=matches.first else{return nil}
+            return SpeechWitness(take:media.id,job:job.id,role:actor.id,turn:i+1,reference:ref+1,
+                                 line:line,camera:shot.moves,closed:-1,opened:-1)
+        }
+    }
+}
+
 enum SpeechTiming {
+    struct Check {
+        let floor:Int,span:Range<Int>?,rise:Int?
+        // A later transient is a playback bookmark, never an alignment target.
+        var lateBookmark:Int?
+        var warning:Bool {
+            if lateBookmark != nil {return true}
+            guard let rise,let span else{return false}
+            return abs(rise-span.lowerBound)>3
+        }
+    }
+    static func check(_ spans:[Range<Int>?],_ index:Int,_ levels:[Double])->Check {
+        let span=spans[index]
+        let floor=spans.prefix(index).compactMap{$0?.upperBound}.last ?? 0
+        let start=span.flatMap{rise(levels,near:$0.lowerBound,after:floor,until:$0.upperBound)}
+        var result=Check(floor:floor,span:span,rise:start)
+        if start==nil,let span {
+            result.lateBookmark=transient(levels,from:span.lowerBound+13,
+                                          through:min(span.lowerBound+72,span.upperBound-3))
+        }
+        return result
+    }
+    // Local evidence for the edited clip only. An audio transient might be a
+    // prop or an effect. Never move a dub on the strength of audio alone.
+    static func sourceLevels(_ r:Reel)async throws->[Double] {
+        guard let url=r.media?.url,url.isFileURL,(1...14400).contains(r.frames) else{return []}
+        let asset=AVURLAsset(url:url)
+        guard let video=try await asset.loadTracks(withMediaType:.video).first,
+              let audio=try await asset.loadTracks(withMediaType:.audio).first else{return []}
+        let origin=CMTimeAdd(try await video.load(.timeRange).start,SeriesMix.time(r.start))
+        guard origin.seconds.isFinite else{return []}
+        let reader=try AVAssetReader(asset:asset)
+        reader.timeRange=CMTimeRange(start:origin,duration:SeriesMix.time(r.frames))
+        let output=AVAssetReaderTrackOutput(track:audio,outputSettings:[
+            AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMIsFloatKey:true,AVLinearPCMBitDepthKey:32,
+            AVNumberOfChannelsKey:1,AVSampleRateKey:24000])
+        guard reader.canAdd(output) else{return []}
+        reader.add(output)
+        guard reader.startReading() else{return []}
+        defer {if reader.status == .reading {reader.cancelReading()}}
+        var sums=[Double](repeating:0,count:r.frames),counts=[Int](repeating:0,count:r.frames)
+        while let buf=output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard let data=CMSampleBufferGetDataBuffer(buf) else{return []}
+            let at=CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(buf),origin).seconds
+            let n=CMBlockBufferGetDataLength(data)
+            guard at.isFinite,abs(at)<1200,n>0,n<=4_194_304,n%4==0 else{return []}
+            var pcm=[Float](repeating:0,count:n/4)
+            guard CMBlockBufferCopyDataBytes(data,atOffset:0,dataLength:n,destination:&pcm)==noErr else{return []}
+            let start=Int((at*24000).rounded())
+            for (i,x) in pcm.enumerated() where start+i>=0 && x.isFinite {
+                let frame=(start+i)/1000
+                if frame>=r.frames {break}
+                sums[frame]+=Double(x)*Double(x)
+                counts[frame]+=1
+            }
+        }
+        guard reader.status == .completed else{return []}
+        return sums.indices.map{n in
+            counts[n]<500 ? -120:10*log10(max(1e-10,sums[n]/Double(counts[n])))
+        }
+    }
+    static func rise(_ levels:[Double],near cue:Int,after floor:Int,until end:Int)->Int? {
+        transient(levels,from:max(floor+3,cue-18),through:min(end-3,cue+12))
+    }
+    private static func transient(_ levels:[Double],from first:Int,through last:Int)->Int? {
+        let lo=max(3,first),hi=min(levels.count-3,last)
+        guard lo<=hi else{return nil}
+        for n in lo...hi {
+            let quiet=levels[(n-3)..<n],loud=levels[n...n+2]
+            guard let base=quiet.max(),let first=loud.min(),!quiet.contains(-120),
+                  base < -32,first > -38,first-base>=12 else{continue}
+            return n
+        }
+        return nil
+    }
+    static func confirmedMouth(_ values:[Double?],cue:Int,rise:Int?,after floor:Int,until end:Int)->Int? {
+        guard let rise,abs(rise-cue)<=3 else{return nil}
+        let lo=max(0,floor,cue-12),hi=min(values.count,end,cue+13)
+        guard hi-lo>=10 else{return nil}
+        let seen=values[lo..<hi].compactMap{$0}
+        guard seen.count>=10,let bottom=seen.min(),let top=seen.max(),top-bottom>0.045 else{return nil}
+        let threshold=bottom+(top-bottom)*0.32
+        for n in (lo+2)..<(hi-3) {
+            guard values[(n-2)..<n].allSatisfy({($0 ?? .infinity)<=threshold}),
+                  values[n...n+3].allSatisfy({($0 ?? 0)>threshold}) else{continue}
+            return abs(n-rise)<=2 && abs(n-cue)<=3 ? n:nil
+        }
+        return nil
+    }
+    struct CueIssues {
+        var missing=[String]()
+        var short=[String]()
+        var plan=[Obj]()
+    }
+    static func voiceName(_ label:String)->String {
+        for suffix in ["画外音","画外","内心独白","心声","电话音","电话声","录音","语音留言","旁白"] {
+            for mark in ["（"+suffix+"）","("+suffix+")"] where label.hasSuffix(mark) {
+                let role=String(label.dropLast(mark.count)).clean
+                if !role.isEmpty {return role}
+            }
+        }
+        return label
+    }
+    static func offscreen(_ row:String)->Bool {
+        guard let mark=row.firstIndex(where:{$0=="：" || $0==":"}) else{return false}
+        let label=String(row[..<mark]).clean
+        return voiceName(label) != label || ["画外","旁白","心声","独白","内心","播报","解说"].contains(where:label.contains)
+    }
+    static func cueIssues(_ r:Reel,_ cast:[ArtItem])->CueIssues {
+        var result=CueIssues()
+        let rows=r.speechLines
+        guard !rows.isEmpty else{return result}
+        let people=cast.filter{$0.kind=="角色" && !$0.groupRole && r.refs.contains($0.id)}
+        // Use the same alias, costume and default-speaker resolution as synthesis.
+        // Check rows in isolation so a pending voice asset cannot hide the others.
+        let book=Drama(art:cast)
+        let roles=rows.map{row -> ArtItem? in
+            var line=r
+            line.caption=row
+            return try? book.speechRows(line).first?.0
+        }
+        let speakers=rows.indices.map{offscreen(rows[$0]) ? nil:roles[$0]?.id}
+        let spans=turns(r,people,speakers)
+        for index in rows.indices {
+            let estimate=Reel.speakingSeconds(rows[index][...])/(r.delivery(index).scale*r.lineSpeed(index))
+            let audibleOnly=offscreen(rows[index]) || roles[index]?.kind=="声线"
+            let writtenName=rows[index].firstIndex(where:{$0=="：" || $0==":"}).map{String(rows[index][..<$0]).clean}
+            var item:Obj=["line":index+1,"actor":roles[index]?.name ?? writtenName ?? "按原文核对",
+                          "delivery":r.delivery(index).rawValue,"seconds":(estimate*100).rounded()/100,
+                          "mode":audibleOnly ? "仅配音":(spans[index]==nil ? "核对出镜与开口":"本人开口")]
+            if let span=spans[index] {item["startFrame"]=span.lowerBound}
+            result.plan.append(item)
+            guard let id=speakers[index],let actor=people.first(where:{$0.id==id}) else{continue}
+            let label="第 \(index+1) 句「\(actor.name)」"
+            guard let span=spans[index] else{result.missing.append(label);continue}
+            // A voice can continue over an insert. Allow all remaining time
+            // up to the next known speaker, not just the first action beat.
+            let next=spans.dropFirst(index+1).compactMap{$0?.lowerBound}.first ?? r.frames
+            let available=Double(next-span.lowerBound)/24
+            if estimate>available+0.5 && estimate>available*1.3 {
+                result.short.append(label+String(format:" · 可用 %.2f 秒，预计需 %.2f 秒",available,estimate))
+            }
+        }
+        return result
+    }
     static func turns(_ r:Reel,_ people:[ArtItem],_ speakers:[UUID?])->[Range<Int>?] {
         var result=[Range<Int>?](repeating:nil,count:speakers.count)
         let rows=r.speechLines
@@ -248,8 +448,7 @@ enum SpeechTiming {
         let verbs = #"(?i)\b(?:speaks?|speaking|says?|answers?|repl(?:y|ies)|ask(?:s|ing)?|shouts?|whispers?|yells?|protests?|calls?(?: out)?|mouthing|talks|talking|utters|exclaims|murmurs|responds|retorts|lips (?:move|part)\b)\b|开口|说话|回答|喊道|问道|低语|说出|说道|反问|回应"#
         let ids=rows.indices.filter{i in
             guard let id=speakers[i],people.contains(where:{$0.id==id && !$0.groupRole}) else{return false}
-            let label=rows[i].components(separatedBy:CharacterSet(charactersIn:"：:"))
-            return label.count==1 || !["画外","旁白","心声","独白","内心","播报"].contains(where:label[0].contains)
+            return !offscreen(rows[i])
         }
         guard !ids.isEmpty else{return result}
         var spoken=[(Range<Int>,[String?])]()
@@ -257,7 +456,8 @@ enum SpeechTiming {
             let pieces=cue.text.components(separatedBy:CharacterSet(charactersIn:";；。.!！?？"))
             var tags=[String?]()
             for part in pieces {
-                let clean=part.replacingOccurrences(of:#"(?i)without (?:speaking|answering)|does not (?:speak|answer)|stops (?:speaking|talking)|不说话|没有开口|闭口不语"#,with:"",options:.regularExpression)
+                // A continuing or ending performance is not another line.
+                let clean=part.replacingOccurrences(of:#"(?i)without (?:speaking|answering)|(?:does not|doesn't|never|not) (?:speak(?:ing)?|answer(?:ing)?|talk(?:ing)?)\b|(?:stops?|finish(?:es|ed)?|continues?|keeps?) (?:speaking|talking|answering|saying)\b|不说话|没有开口|闭口不语|(?:停止|继续|正在)说话"#,with:"",options:.regularExpression)
                 guard !["offscreen","off-screen","voice-over","画外"].contains(where:clean.lowercased().contains),
                       let action=clean.range(of:verbs,options:.regularExpression) else{continue}
                 let before=String(clean[..<action.lowerBound])
@@ -358,32 +558,64 @@ extension Drama {
             leads.append(SpeechTiming.lead(line.file))
             lengths.append(Int(ceil(duration*24)))
         }
-        var detected:[Int]?
-        // 手动逐句标记优先；否则用实际嘴部开合定位，失败时退回分镜时间段或按句分配。
-        if !marked.contains(where:{$0 != nil}),let size=VideoFormat(rawValue:width)?.size,r.media != nil {
-            do {detected=try await Cinema.syncStarts(r,lengths,leads,size)}
-            catch is CancellationError {throw CancellationError()}
-            catch {}
+        let pinned=marked.contains(where:{$0 != nil})
+        var levels=[Double](),mouth=[Double?]()
+        if !pinned,r.media != nil {
+            do {
+                levels=try await SpeechTiming.sourceLevels(r)
+                if people.count==1,!people[0].groupRole,lines.allSatisfy({$0.who==people[0].id}),
+                   !levels.isEmpty,let size=VideoFormat(rawValue:width)?.size {
+                    mouth=try await Cinema.mouthValues(r,size,near:spans.compactMap{$0?.lowerBound})
+                }
+            }catch {try Task.checkCancellation()}
         }
+        let inspection=r.media?.inspection
+        let witnesses=inspection?.approved==true && (inspection?.identityScore ?? 0)>=PictureResult.threshold
+            ? (inspection?.speechWitnesses ?? []):[]
+        var rises=[Int?](repeating:nil,count:lines.count),detected=rises,bookmarks=rises
+        var verified=Set<Int>()
         var targets=[Int]()
         for (i,line) in lines.enumerated() {
-            if let detected {targets.append(detected[i]);continue}
-            let target=marked[i] ?? spans[i]?.lowerBound
+            if let span=spans[i],!levels.isEmpty {
+                let probe=SpeechTiming.check(spans,i,levels)
+                rises[i]=probe.rise
+                bookmarks[i]=probe.lateBookmark
+                if people.count>1,let actor=people.first(where:{$0.id==line.who}),
+                   let witness=witnesses.first(where:{$0.turn==i+1}),
+                   let hit=witness.onset(r,line,actor:actor,index:i,span:span,rise:rises[i]) {
+                    detected[i]=hit
+                    verified.insert(i)
+                }else if people.count==1 {
+                    detected[i]=SpeechTiming.confirmedMouth(mouth,cue:span.lowerBound,rise:rises[i],after:probe.floor,until:span.upperBound)
+                }
+            }
+            let target=marked[i] ?? detected[i] ?? spans[i]?.lowerBound
             targets.append(target.map{$0-leads[i]} ?? r.speechWindow(line,durations[i]).lowerBound)
         }
-        guard let windows=SpeechTiming.place(targets,lengths,r.frames) else{return nil}
+        guard var windows=SpeechTiming.place(targets,lengths,r.frames) else{return nil}
+        // If a micro-adjustment would displace another line or truncate the
+        // candidate's space, revert this whole edit to its planned windows.
+        if detected.contains(where:{$0 != nil}),windows.map(\.lowerBound) != targets {
+            let fallback=lines.indices.map{i in spans[i].map{$0.lowerBound-leads[i]} ?? r.speechWindow(lines[i],durations[i]).lowerBound}
+            guard let original=SpeechTiming.place(fallback,lengths,r.frames) else{return nil}
+            windows=original
+            detected=[Int?](repeating:nil,count:lines.count)
+        }
         let notes=windows.indices.map{i -> String in
             let who=people.first{$0.id==lines[i].who}?.name ?? "画外音"
             let start=windows[i].lowerBound+leads[i]
             var label=who+" · 第 \(i+1) 句 · 起声 \(start) 帧"
-            if detected != nil {
-                label+=" · 按嘴部开合检测定位"
-            }else if let pin=marked[i] {
+            if let pin=marked[i] {
                 label+=" · 指定开口 "+String(pin)+" 帧"
                 if abs(start-pin)>1 {label+=" · 片长或相邻台词限制，请复核"}
             }else if let span=spans[i] {
                 label+=" · 分镜开口 \(span.lowerBound) 帧"
-                if abs(start-span.lowerBound)>3 || windows[i].upperBound>span.upperBound+5 {label+=" · 时长或起声偏差，请复核"}
+                if let onset=rises[i] {label+=" · 原声能量上升 \(onset) 帧"}
+                if let later=bookmarks[i] {label+=" · 较晚声响 \(later) 帧，仅供定位，请复核说话人和开口"}
+                if detected[i] != nil {label+=verified.contains(i) ? " · 本人开口抽帧与原声吻合":" · 按嘴部开合与原声微调"}
+                else if people.count>1 {label+=" · 多人同框，按本句时段，未按人脸移动配音"}
+                if abs(start-span.lowerBound)>3 || windows[i].upperBound>span.upperBound+5 ||
+                    rises[i].map({abs($0-start)>3})==true {label+=" · 时长或起声偏差，请复核"}
             }else{label+=" · 无可靠开口标记，按原配音节奏"}
             return label
         }

@@ -21,9 +21,9 @@ const defs={
 for(let k of 'MiniMaxH3SigmaShift MiniMaxH3ReferenceToVideo MiniMaxH3ImageToVideo RandomNoise BasicGuider KSamplerSelect BasicScheduler SamplerCustomAdvanced VAEDecode VAEDecodeAudio CreateVideo SaveVideo LoadImage'.split(' ')) defs[k]={}
 let viewSerial=0
 const guideReceipts=new Set()
-for(const name of 'VAEEncode SetLatentNoiseMask ImageToMask ImageCompositeMasked ReferenceLatent ImageScaleToTotalPixels TextEncodeQwenImage21 QwenImage21Cache ManualSigmas EmptyLatentImage CFGGuider ImageUpscaleWithModel ImageScale'.split(' ')) defs[name]={}
+for(const name of 'VAEEncode SetLatentNoiseMask ImageToMask ImageCompositeMasked ReferenceLatent ImageScaleToTotalPixels TextEncodeQwenImage21 PrimitiveStringMultiline KSampler QwenImage21Cache ManualSigmas EmptyLatentImage CFGGuider ImageUpscaleWithModel ImageScale'.split(' ')) defs[name]={}
 defs.UpscaleModelLoader=choices('model_name',['RealESRGAN_x4plus.safetensors'])
-defs.UNETLoader.input.required.unet_name[0].push('Qwen/qwen_image_2.1_turbo_int8_convrot.safetensors')
+defs.UNETLoader.input.required.unet_name[0].push('Qwen/qwen_image_2.1_bf16.safetensors','Qwen/qwen_image_2.1_turbo_int8_convrot.safetensors')
 defs.CLIPLoader.input.required.clip_name[0].push('Qwen/qwen3vl_8b_int8_convrot.safetensors')
 defs.VAELoader.input.required.vae_name[0].push('Qwen/qwen_image_2.1_vae_bf16.safetensors')
 defs.MiniMaxH3AddGuide={input:{required:{positive:['CONDITIONING'],latent:['LATENT'],frame_idx:['INT']},optional:{image:['IMAGE'],vae:['VAE']}}}
@@ -119,10 +119,21 @@ const server=createServer(async(req,res)=>{
             const cast=data.候选库.filter(a=>a.类别==='角色')
             const people=cast.map((a,i)=>({name:a.名称,zone:['左','中','右'][i%3],outfit:'黑衣',pose:'站立',hands:'双手自然垂下'}))
             const objects=data.候选库.filter(a=>a.类别==='道具').map(a=>({name:a.名称,count:a.数量||1,location:people.length?people[0].name+'右手':'桌面'}))
-            return answer({frame:data.目标帧,composition:prompt.includes('QC_SINGLE442')?('长枪演练中景'+(data.本轮修正||'')):data.定格依据.includes('dawn harbor')?'中景，清晨港口':'中景',people,objects,priority:[]})
+            return answer({frame:data.目标帧,composition:prompt.includes('QC_SINGLE442')?('长枪演练中景'+((data.本轮修正||'').includes('唯一一杆长枪')?'，沈绫右手握唯一一杆长枪':'')):data.定格依据.includes('dawn harbor')?'中景，清晨港口':'中景',people,objects,priority:[]})
         }
         if(rules.includes('影视走位导演')){
             const {shots,retry}=JSON.parse(prompt)
+            if(shots[0]?.visual?.startsWith('ROUTE_PARALLEL_')){
+                assert.ok(shots.length<=4)
+                if(retry){
+                    assert.deepEqual(shots.map(s=>s.visual.split(' ')[0]),['ROUTE_PARALLEL_2','ROUTE_PARALLEL_6'])
+                    assert.ok(retry.includes('判断把握不足') && retry.includes('角色编号或数量错误'))
+                }
+                return answer({plans:shots.map(r=>({
+                    shot:r.shot,guide:'none',cue:0,confidence:!retry&&r.visual.startsWith('ROUTE_PARALLEL_2 ')?45:95,
+                    roles:[{actor:!retry&&r.visual.startsWith('ROUTE_PARALLEL_6 ')?2:1,views:['front'],evidence:r.visual}]
+                }))})
+            }
             assert.equal(shots.length,retry?1:2)
             if(retry)assert.ok(shots[0].visual.includes('窗前'))
             return answer({plans:shots.map(r=>({
@@ -247,7 +258,11 @@ const server=createServer(async(req,res)=>{
         if(rules.includes("影视交付复核员")){
             const first=JSON.parse(prompt.at(-1).text.slice(prompt.at(-1).text.indexOf("{")))
             assert.ok(prompt.some(x=>x.type==="image_url"))
+            assert.deepEqual(Object.keys(first),["issues"])
+            assert.ok(!prompt.some(x=>/历史样本 |历史失败 |上次失败引导帧|以下为同镜复盘资料/.test(x.text)))
             if(!prompt[0].text.includes("QC_DUAL"))return answer({usable:false})
+            assert.deepEqual(first.issues,["detail"])
+            assert.ok(!JSON.stringify(prompt).includes("背景亮度变化"))
             return answer({identity:18,action:17,props:17,continuity:17,image:16,minorOnly:true,usable:true,blockers:[],reason:"背景亮度略变，不影响动作。",addressed:first.issues})
         }
         if(rules.includes("连续性质检员")){
@@ -258,7 +273,14 @@ const server=createServer(async(req,res)=>{
             if(prior)assert.ok(prompt.some(x=>x.text?.includes('以下才是本镜')))
             const count=frames ? (prior>1 ? [7,11] : [5,9]):[1]
             const history=prompt.filter(x=>x.text?.startsWith("历史样本 ")).length
-            assert.ok(history<=2)
+            assert.equal(history,0)
+            assert.ok(!prompt.some(x=>/历史失败 |上次失败引导帧|以下为同镜复盘资料/.test(x.text)))
+            const stamps=prompt.filter(x=>x.text?.startsWith("本镜待检帧 #"))
+            if(frames) {
+                assert.ok(count.includes(stamps.length))
+                assert.equal(new Set(stamps.map(x=>x.text)).size,stamps.length)
+                assert.ok(stamps.every(x=>prompt[prompt.indexOf(x)+1]?.type==="image_url"))
+            }
             assert.ok(count.includes(pictures.length-refs-prior-history-prompt.filter(x=>x.text?.startsWith('下一张是上次被退回的同镜引导帧')).length))
             assert.ok(pictures.every(item=>item.image_url.url.startsWith("data:image/jpeg;base64,")))
             assert.ok(rules.includes("issues"))
@@ -336,9 +358,25 @@ const server=createServer(async(req,res)=>{
         let raw='';for await(let part of req)raw+=part
         let {prompt,prompt_id}=JSON.parse(raw)
         postedGraphs.set(prompt_id,prompt)
-        if(prompt['4']?.inputs?.text?.includes('STAGING_TEST')){
-            assert.ok(prompt['4'].inputs.text.includes("Single mid-action pose"))
-            assert.deepEqual(prompt['7'].inputs.conditioning,['107',0])
+        const standard=prompt['1']?.inputs?.unet_name==='Qwen/qwen_image_2.1_bf16.safetensors'
+        const art=standard?prompt['4'].inputs.prompt:prompt['4']?.inputs?.text
+        if(standard){
+            assert.equal(prompt['4'].class_type,'TextEncodeQwenImage21')
+            assert.deepEqual(prompt['4'].inputs.negative_prompt,['18',0])
+            assert.equal(prompt['18'].class_type,'PrimitiveStringMultiline')
+            assert.ok(prompt['18'].inputs.value.includes('乱码'))
+            assert.equal(prompt['9'].class_type,'KSampler')
+            assert.deepEqual(prompt['9'].inputs.positive,['4',0])
+            assert.deepEqual(prompt['9'].inputs.negative,['4',1])
+            assert.equal(prompt['9'].inputs.cfg,2)
+            assert.equal(prompt['9'].inputs.steps,25)
+            assert.equal(prompt['9'].inputs.scheduler,'simple')
+            assert.equal(prompt['9'].inputs.sampler_name,'euler')
+            assert.equal(prompt['2'].inputs.type,'qwen_image')
+        }
+        if(art?.includes('STAGING_TEST')){
+            assert.ok(art.includes("Single mid-action pose"))
+            assert.deepEqual(prompt['4'].inputs['images.image_2'],['104',0])
             return send({prompt_id})
         }
         if(prompt['8']?.inputs?.prompt?.includes('STAGING_TEST')){
@@ -347,19 +385,19 @@ const server=createServer(async(req,res)=>{
             assert.deepEqual(prompt['10'].inputs.conditioning,['91',0])
             assert.ok(inputs.has(prompt['90'].inputs.image))
             assert.equal(prompt['87'],undefined)
-            assert.deepEqual(prompt['8'].inputs['ref_images.ref_image_2'],['18',0])
-            assert.equal(prompt['8'].inputs['ref_images.ref_image_3'],undefined)
+            assert.deepEqual(prompt['8'].inputs['ref_images.ref_image_1'],['18',0])
+            assert.equal(prompt['8'].inputs['ref_images.ref_image_2'],undefined)
             return send({prompt_id})
         }
-        if(prompt['4']?.inputs?.text?.includes('DISPATCH_FIXTURE')){
+        if(art?.includes('DISPATCH_FIXTURE')){
             assert.equal(prompt['12'].class_type,'SaveImage')
-            const ending=prompt['4'].inputs.text.includes('Cinematic final frame')
-            assert.deepEqual(prompt['7'].inputs.conditioning,[ending?'107':'103',0])
+            const ending=art.includes('Cinematic final frame')
+            assert.equal(!!prompt['4'].inputs['images.image_2'],ending)
             assert.ok(inputs.has(prompt['100'].inputs.image))
-            assert.deepEqual(prompt['103'].inputs.conditioning,['4',0])
-            assert.equal(prompt['103'].class_type,'ReferenceLatent')
+            assert.deepEqual(prompt['4'].inputs['images.image_1'],['100',0])
+            assert.equal(prompt['103'],undefined)
             if(ending){
-                assert.deepEqual(prompt['107'].inputs.conditioning,['103',0])
+                assert.deepEqual(prompt['4'].inputs['images.image_2'],['104',0])
                 assert.ok(inputs.has(prompt['104'].inputs.image))
                 assert.notEqual(prompt['100'].inputs.image,prompt['104'].inputs.image)
             }
@@ -368,7 +406,7 @@ const server=createServer(async(req,res)=>{
         if(prompt['8']?.inputs?.prompt?.includes('DISPATCH_FIXTURE')){
             const end=prompt['8'].inputs.prompt.includes('DISPATCH_FIXTURE_B')
             assert.equal(prompt['8'].class_type,'MiniMaxH3ReferenceToVideo')
-            assert.deepEqual(prompt['8'].inputs['ref_images.ref_image_1'],['7',0])
+            assert.deepEqual(prompt['8'].inputs['ref_images.ref_image_0'],['7',0])
             assert.ok(inputs.has(prompt['7'].inputs.image))
             assert.equal(prompt['87'].inputs.frame_idx,0)
             assert.deepEqual(prompt['87'].inputs.positive,['8',0])
@@ -376,7 +414,7 @@ const server=createServer(async(req,res)=>{
             assert.ok(inputs.has(prompt['86'].inputs.image))
             if(end){
                 assert.equal(prompt['86'].inputs.image,prompt['7'].inputs.image)
-                assert.deepEqual(prompt['8'].inputs['ref_images.ref_image_2'],['18',0])
+                assert.deepEqual(prompt['8'].inputs['ref_images.ref_image_1'],['18',0])
                 assert.ok(inputs.has(prompt['18'].inputs.image))
                 assert.notEqual(prompt['18'].inputs.image,prompt['7'].inputs.image)
                 assert.deepEqual(prompt['89'].inputs.positive,['87',0])
@@ -402,7 +440,7 @@ const server=createServer(async(req,res)=>{
             guideReceipts.add(prompt_id)
             return send({prompt_id})
         }
-        if(prompt['4']?.class_type==='TextEncodeQwenImage21'){
+        if(prompt['4']?.class_type==='TextEncodeQwenImage21' && prompt['16']){
             assert.equal(prompt['16'].class_type,'SaveImage')
             assert.equal(prompt['15'].inputs.width,2048)
             const solo=prompt['4'].inputs.prompt.includes("唯一身份基准")
@@ -410,7 +448,7 @@ const server=createServer(async(req,res)=>{
             if(solo){
                 viewSerial++
                 assert.equal(prompt['990'],undefined)
-                assert.equal(prompt['10'].inputs.sigmas.split(',').length,9)
+                assert.equal(prompt['9'].inputs.steps,25)
             }
             for(let i=0;i<(solo?1:2);i++){
                 const id=String(989+i)
@@ -444,59 +482,59 @@ const server=createServer(async(req,res)=>{
                 assert.deepEqual(prompt['89'].inputs.latent,['8',1])
                 assert.deepEqual(prompt['10'].inputs.conditioning,['89',0])
                 assert.ok(inputs.has(prompt['88'].inputs.image))
-                if(target==='15') assert.deepEqual(prompt['8'].inputs['ref_images.ref_image_1'],['7',0])
+                if(target==='15') assert.deepEqual(prompt['8'].inputs['ref_images.ref_image_0'],['7',0])
             }else assert.equal(prompt['89'],undefined)
             longReceipts.add(prompt_id)
             return send({prompt_id})
         }
         if(prompt['12']?.class_type==='SaveImage'){
-            if(prompt['4'].inputs.text.startsWith('单一静态画面。\n中景')){
-                if(prompt['4'].inputs.text.includes('清晨港口'))assert.ok(prompt['4'].inputs.text.includes('Dawn, soft early light.'))
-                assert.ok(prompt['4'].inputs.text.includes('保持单幅构图'))
-                assert.ok(!prompt['4'].inputs.text.includes('pan right'))
-                assert.ok(!prompt['4'].inputs.text.includes('track left slowly'))
-                assert.equal(prompt['9'].inputs.steps,8)
+            if(/^单一静态画面。\n(?:[^\n]+\n)*中景(?:，清晨港口)?(?:\n|$)/.test(art)){
+                if(art.includes('清晨港口'))assert.ok(art.includes('Dawn, soft early light.'))
+                assert.match(art,/保持单幅构图|单幅完整构图/)
+                assert.ok(!art.includes('pan right'))
+                assert.ok(!art.includes('track left slowly'))
+                assert.equal(prompt['9'].inputs.steps,standard?25:8)
                 assert.equal(prompt['5'].inputs.width,1280)
                 boards++
                 return send({prompt_id})
             }
-            if(prompt['4'].inputs.text.startsWith('Cinematic first frame')){
-                assert.ok(!prompt['4'].inputs.text.includes('pan right'))
+            if(art.startsWith('Cinematic first frame')){
+                assert.ok(!art.includes('pan right'))
                 boards++
                 assert.equal(prompt['5'].inputs.width,1280)
                 return send({prompt_id})
             }
-            if(prompt['4'].inputs.text.includes('No typography. Single frame.')){
-                assert.ok(prompt['4'].inputs.text.startsWith('Vintage 35mm film'))
+            if(art.includes('No typography. Single frame.')){
+                assert.ok(art.startsWith('Vintage 35mm film'))
                 assert.equal(prompt['5'].inputs.width,1024)
                 assert.equal(prompt['5'].inputs.height,576)
                 return send({prompt_id})
             }
-            if(prompt['4'].inputs.text.endsWith('周姨 · 灰色围裙 · 全身标准图\nVisible writing, if required, must be Simplified Chinese only. Preserve exact Chinese characters. Otherwise keep surfaces blank. No foreign lettering, fake glyphs, subtitles or watermarks. Preserve the specified style, identity, object counts and anatomy. Avoid merged faces, extra limbs, ghosting, smears and unintended duplicates.')){
-                assert.ok(prompt['4'].inputs.text.includes('Japanese 2D anime'))
+            if(art.endsWith('周姨 · 灰色围裙 · 全身标准图\nVisible writing, if required, must be Simplified Chinese only. Preserve exact Chinese characters. Otherwise keep surfaces blank. No foreign lettering, fake glyphs, subtitles or watermarks. Preserve the specified style, identity, object counts and anatomy. Avoid merged faces, extra limbs, ghosting, smears and unintended duplicates.')){
+                assert.ok(art.includes('Japanese 2D anime'))
                 stillPosts++;return send({prompt_id})
             }
-            if(prompt['4'].inputs.text.includes('separated full bodies') && prompt['4'].inputs.text.includes('三名女武师')){
-                assert.ok(prompt['4'].inputs.text.includes('Exactly 3 distinct people total.'))
-                assert.ok(!prompt['4'].inputs.text.includes('六名女武师'))
+            if(art.includes('separated full bodies') && art.includes('三名女武师')){
+                assert.ok(art.includes('Exactly 3 distinct people total.'))
+                assert.ok(!art.includes('六名女武师'))
                 stillPosts++;return send({prompt_id})
             }
-            if(prompt['4'].inputs.text.includes('长枪演练中景')){
-                if(singleBoard>0)assert.ok(prompt['4'].inputs.text.includes('唯一一杆长枪'))
+            if(art.includes('长枪演练中景')){
+                if(singleBoard>0)assert.ok(art.includes('唯一一杆长枪'))
                 return send({prompt_id})
             }
-            if(prompt['4'].inputs.text.includes('No text.')){stillPosts++;return send({prompt_id})}
-            assert.equal(prompt['4'].inputs.text,'soft light on a castle\nVisible writing, if required, must be Simplified Chinese only. Preserve exact Chinese characters. Otherwise keep surfaces blank. No foreign lettering, fake glyphs, subtitles or watermarks. Preserve the specified style, identity, object counts and anatomy. Avoid merged faces, extra limbs, ghosting, smears and unintended duplicates.')
-            assert.equal(prompt['2'].inputs.type,'flux2')
+            if(art.includes('No text.')){stillPosts++;return send({prompt_id})}
+            assert.equal(art,'soft light on a castle\nVisible writing, if required, must be Simplified Chinese only. Preserve exact Chinese characters. Otherwise keep surfaces blank. No foreign lettering, fake glyphs, subtitles or watermarks. Preserve the specified style, identity, object counts and anatomy. Avoid merged faces, extra limbs, ghosting, smears and unintended duplicates.')
+            assert.equal(prompt['2'].inputs.type,'qwen_image')
             assert.equal(prompt['5'].inputs.width,1024)
-            assert.equal(prompt['9'].inputs.height,1024)
-            assert.equal(prompt['9'].inputs.steps,8)
+            assert.equal(prompt['5'].inputs.height,1024)
+            assert.equal(prompt['9'].inputs.steps,standard?25:8)
             return send({prompt_id})
         }
         if(prompt['1'].class_type=='SaveImage')return send({prompt_id})
         if(prompt["8"]?.class_type==="MiniMaxH3ReferenceToVideo"){
             const fields=prompt["8"].inputs
-            assert.deepEqual(fields["ref_images.ref_image_1"],["7",0])
+            assert.deepEqual(fields["ref_images.ref_image_0"],["7",0])
             if(fields.prompt.includes("keep kite red")){
                 assert.equal(prompt['12'].inputs.steps,8)
                 assert.ok(fields.prompt.includes("原位置留空"))
@@ -504,10 +542,10 @@ const server=createServer(async(req,res)=>{
             if(fields.prompt.includes('MOCK_SINGLE_REFERENCE')){
                 assert.ok(fields.prompt.includes("Vintage 35mm film"))
                 assert.ok(fields.prompt.includes("<Picture 1>"))
-                assert.equal(fields["ref_images.ref_image_2"],undefined)
+                assert.equal(fields["ref_images.ref_image_1"],undefined)
                 assert.ok(!fields.prompt.includes("<Picture 2>"))
             }else{
-                assert.deepEqual(fields["ref_images.ref_image_2"],["18",0])
+                assert.deepEqual(fields["ref_images.ref_image_1"],["18",0])
                 assert.ok(fields.prompt.includes("<Picture 2>"))
             }
             posts++
@@ -525,7 +563,7 @@ const server=createServer(async(req,res)=>{
     }
     if(path==='/history/dddddddd-dddd-dddd-dddd-dddddddddddd')return send({})
     if(path==='/history/eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee')return send({[path.slice(9)]:{status:{status_str:'error'}}})
-    if(path.startsWith('/history/') && guideReceipts.has(path.slice(9)))return send({[path.slice(9)]:{outputs:{16:{images:[{filename:'guide.png',type:'output'}]}},status:{completed:true}}})
+    if(path.startsWith('/history/') && guideReceipts.has(path.slice(9)))return send({[path.slice(9)]:{prompt:[0,path.slice(9),postedGraphs.get(path.slice(9))],outputs:{16:{images:[{filename:'guide.png',type:'output'}]}},status:{completed:true}}})
     if(path=='/view' && url.searchParams.get('filename')=='guide.png')return res.end(Buffer.concat([readFileSync('dist/mock-guide-'+fixturePID+'.png'),Buffer.alloc(viewSerial)]))
     if(path.startsWith('/history/'))return send({[path.slice(9)]:{prompt:[0,path.slice(9),postedGraphs.get(path.slice(9))],outputs:{17:{images:[{filename:'still.png',type:'output'},{filename:longReceipts.has(path.slice(9))?'mock-h3.mp4':'clip.mp4',type:'output'}]}},status:{completed:true}}})
     if(path=='/view' && url.searchParams.get('filename')=='still.png')return res.end(readFileSync('Assets/Studio.png'))

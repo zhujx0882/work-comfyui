@@ -131,7 +131,7 @@ import AppKit
             }
             RunLoop.main.run();return
         }
-        if CommandLine.arguments.count==2,["--evo-import","--evo-audit","--evo-test","--evo-tick","--evo-preview","--evo-sources","--evo-chart","--evo-now"].contains(CommandLine.arguments[1]) {
+        if CommandLine.arguments.count==2,["--evo-import","--evo-audit","--evo-test","--evo-reports","--evo-tick","--evo-preview","--evo-sources","--evo-chart","--evo-now"].contains(CommandLine.arguments[1]) {
             Task { @MainActor in
                 do {try await EvoLab.command(CommandLine.arguments[1]);exit(0)}
                 catch {print(error.localizedDescription);exit(1)}

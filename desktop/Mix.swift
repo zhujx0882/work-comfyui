@@ -1,5 +1,139 @@
 import AVFoundation
 import Foundation
+import SoundAnalysis
+
+// Work in source time so a trim cannot shift the suppression onto the next shot.
+// This classifier detects speech, not language. Only use it where no words are scripted.
+enum LocationSpeech {
+    struct Window {
+        let start:Double,end:Double,score:Double
+        var audience:Double=0
+    }
+    // A sustained audience reaction can have very low speech confidence.
+    // A single exertion cry, impact or individual shout is not evidence of a crowd.
+    static func exclusions(_ windows:[Window],allowAudience:Bool=false)->[Range<Double>] {
+        var cuts=[Range<Double>](),group=[Window]()
+        func flush(audience:Bool=false) {
+            defer{group.removeAll(keepingCapacity:true)}
+            guard let a=group.first,let b=group.last else{return}
+            if audience {
+                guard group.count>=3,group.contains(where:{$0.audience>=0.78}) else{return}
+            }else if group.count<2 && a.score<0.96 {return}
+            let lower=max(0,a.start-0.10),upper=b.end+0.15
+            cuts.append(lower..<upper)
+        }
+        for w in windows where w.score>=0.60 {
+            if let prev=group.last,w.start-prev.start>0.36 {flush()}
+            group.append(w)
+        }
+        flush()
+        if !allowAudience {
+            for w in windows where w.audience>=0.45 {
+                if let prev=group.last,w.start-prev.start>0.36 {flush(audience:true)}
+                group.append(w)
+            }
+            flush(audience:true)
+        }
+        var merged=[Range<Double>]()
+        for cut in cuts.sorted(by:{$0.lowerBound<$1.lowerBound}) {
+            if let old=merged.last,cut.lowerBound<=old.upperBound+0.15 {
+                merged[merged.count-1]=old.lowerBound..<max(cut.upperBound,old.upperBound)
+            }else{merged.append(cut)}
+        }
+        return merged
+    }
+    private final class Observer:NSObject,SNResultsObserving {
+        var windows=[Window](),failure:Error?
+        func request(_ request:SNRequest,didProduce result:SNResult) {
+            guard let c=result as? SNClassificationResult else{return}
+            let score=c.classifications.filter{["speech","whispering","chatter"].contains($0.identifier)}.map(\.confidence).max() ?? 0
+            let audience=c.classifications.filter{["booing","cheering","crowd"].contains($0.identifier)}.map(\.confidence).max() ?? 0
+            windows.append(Window(start:c.timeRange.start.seconds,end:c.timeRange.end.seconds,score:score,audience:audience))
+        }
+        func request(_ request:SNRequest,didFailWithError error:Error){failure=error}
+    }
+    static func scan(_ url:URL,allowAudience:Bool=false)async throws->[Range<Double>] {
+        try Task.checkCancellation()
+        let reader=try SNAudioFileAnalyzer(url:url),observer=Observer()
+        let request=try SNClassifySoundRequest(classifierIdentifier:.version1)
+        request.windowDuration=CMTime(value:975,timescale:1000)
+        request.overlapFactor=0.75
+        try reader.add(request,withObserver:observer)
+        let finished=await reader.analyze()
+        try Task.checkCancellation()
+        if let failure=observer.failure {throw failure}
+        guard finished,!observer.windows.isEmpty else{throw Issue("未取得有效的声音检测结果")}
+        return exclusions(observer.windows.sorted{$0.start<$1.start},allowAudience:allowAudience)
+    }
+    static func kept(_ overlap:CMTimeRange,excluding cuts:[Range<Double>])->[CMTimeRange] {
+        var result=[CMTimeRange](),cursor=overlap.start
+        for cut in cuts {
+            let start=CMTime(seconds:cut.lowerBound,preferredTimescale:48000)
+            let end=CMTime(seconds:cut.upperBound,preferredTimescale:48000)
+            guard start<overlap.end,end>cursor else{continue}
+            if cursor<start {result.append(CMTimeRange(start:cursor,end:start))}
+            cursor=end
+        }
+        if cursor<overlap.end {result.append(CMTimeRange(start:cursor,end:overlap.end))}
+        return result
+    }
+    struct Plan {
+        let kept:[CMTimeRange]
+        let note:String?
+    }
+    static func plan(_ url:URL,overlap:CMTimeRange,origin:CMTime,allowAudience:Bool=false)async throws->Plan {
+        do {
+            let cuts=try await scan(url,allowAudience:allowAudience)
+            let notes=cuts.compactMap { interval -> String? in
+                let lo=max(interval.lowerBound,overlap.start.seconds),hi=min(interval.upperBound,overlap.end.seconds)
+                guard lo<hi else{return nil}
+                return String(format:"%.2f–%.2f 秒",lo-origin.seconds,hi-origin.seconds)
+            }
+            let note=notes.isEmpty ? nil:"无台词，已静音疑似人声区间（镜内）"+notes.joined(separator:"、")
+            return Plan(kept:kept(overlap,excluding:cuts),note:note)
+        }catch{
+            try Task.checkCancellation()
+            return Plan(kept:[],note:"无台词，声音检测不可用，已关闭本段生成原声。保留独立音效。")
+        }
+    }
+
+    // Keep the original file intact. Both preview and single-shot export use the same time base.
+    static func protectedAsset(_ url:URL,allowAudience:Bool=false)async throws->(AVAsset,String?) {
+        let asset=AVURLAsset(url:url)
+        guard let a=try await asset.loadTracks(withMediaType:.audio).first else{return (asset,nil)}
+        let range=try await a.load(.timeRange)
+        let plan=try await plan(url,overlap:range,origin:.zero,allowAudience:allowAudience)
+        guard let note=plan.note else{return (asset,nil)}
+        let composition=AVMutableComposition()
+        guard let source=try await asset.loadTracks(withMediaType:.video).first,
+              let video=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw Issue("无法读取画面")}
+        let vr=try await source.load(.timeRange)
+        try video.insertTimeRange(vr,of:source,at:vr.start)
+        video.preferredTransform=try await source.load(.preferredTransform)
+        if !plan.kept.isEmpty {
+            guard let out=composition.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw Issue("无法创建原声轨")}
+            for span in plan.kept {try out.insertTimeRange(span,of:a,at:span.start)}
+        }
+        return (composition,note)
+    }
+}
+
+extension Reel {
+    var scriptedAudience:Bool {
+        let text=prompt+" "+(beat?.purpose ?? "")
+        let audible=#"(?i)欢呼|起哄|喝彩|嘘声|群呼|齐声呐喊|人群呐喊|\b(?:cheers?|cheering|boos?|booing|crowd (?:noise|roar|chants?|roars?))\b"#
+        let negative=#"(?i)(?:没有|禁止|无|不许|不要|避免|不得|不含)(?:人群|观众)?(?:欢呼|起哄|喝彩|嘘声|群呼|齐声呐喊|呐喊)|\b(?:no|without|avoid) (?:crowd )?(?:cheers?|cheering|booing|roars?|chants?)\b"#
+        return text.replacingOccurrences(of:negative,with:"",options:.regularExpression).range(of:audible,options:.regularExpression) != nil
+    }
+    func guardLocationSound(_ take:Take)->Bool {take.job != nil && caption.clean.isEmpty && !usesGeneratedDub}
+    var usesGeneratedDub:Bool {lines?.isEmpty==false || (voice != nil && voiceKey != nil)}
+    func originalGain(_ level:Double,aligned:Bool)->Double {
+        // Preserve the source for timing analysis, never mix its improvised speech into a generated dub.
+        if usesGeneratedDub {return 0}
+        let mute=voice != nil && (tightDub==true || (tightDub==nil && aligned && editPiece?.locked != true))
+        return sourceLevel ?? (mute ? 0:level)
+    }
+}
 
 enum SeriesMix {
     static func time(_ frames:Int)->CMTime {CMTime(value:Int64(frames),timescale:24)}
@@ -22,6 +156,7 @@ enum SeriesMix {
         }
         let video=try track(.video),sound=try track(.audio),effects=try track(.audio),music=try track(.audio)
         let accents=try track(.audio)
+        let actionGain=AVMutableAudioMixInputParameters(track:accents)
         let original=AVMutableAudioMixInputParameters(track:sound),fx=AVMutableAudioMixInputParameters(track:effects),bgm=AVMutableAudioMixInputParameters(track:music)
         var actors=[String:(AVMutableCompositionTrack,AVMutableAudioMixInputParameters)]()
         func actor(_ id:UUID?,manual:Bool=false)throws->(AVMutableCompositionTrack,AVMutableAudioMixInputParameters){
@@ -38,6 +173,8 @@ enum SeriesMix {
         var alreadyBurned=Set<UUID>()
         var inkNotes=[String](),verifyInk=[([Int],String,String)]()
         var decisions=Evo.editorial(book,range)
+        var speechWarnings=[String]()
+        var soundLog=["台词与音效 · 24 帧/秒 · 帧号从 0 开始，结束帧不含。区间为成片音轨位置，非逐字嘴型检测。"]
         var manifest=[[String:String]]()
         var sequence=["集序,镜序,段序,成片入帧,成片出帧不含,原片入帧,原片出帧不含,动作,候选编号"]
         func insertAudio(_ url:URL,_ dest:AVMutableCompositionTrack,_ start:CMTime,_ length:CMTime,repeatMusic:Bool)async throws {
@@ -82,8 +219,7 @@ enum SeriesMix {
                     }catch let issue as Issue {throw issue}
                     catch {try Task.checkCancellation();inkNotes.append(label+" · 文字检测不可用，保留原画待复核")}
                 }else{inkNotes.append(label+" · 保留原画")}
-                let dubbed=r.voice != nil || r.lines?.isEmpty==false
-                let gain=r.sourceLevel ?? (dubbed && (r.tightDub==true || (r.tightDub==nil && book.alignSpeech==true && r.editPiece?.locked != true)) ? 0:part.original)
+                let gain=r.originalGain(part.original,aligned:book.alignSpeech==true)
                 original.setVolume(Float(gain),at:at)
                 let asset=AVURLAsset(url:t.url)
                 guard let v=try await asset.loadTracks(withMediaType:.video).first else{throw Issue("视频不可读 · "+t.url.lastPathComponent)}
@@ -91,16 +227,34 @@ enum SeriesMix {
                 let cut=CMTimeRange(start:CMTimeAdd(vr.start,time(r.start)),duration:time(r.frames))
                 guard CMTimeRangeGetEnd(cut)<=CMTimeRangeGetEnd(vr) else{throw Issue("镜头长度不足")}
                 try video.insertTimeRange(cut,of:v,at:at)
-                if let a=try await asset.loadTracks(withMediaType:.audio).first {
+                if !(r.usesGeneratedDub && t.job != nil),let a=try await asset.loadTracks(withMediaType:.audio).first {
                     let overlap=CMTimeRangeGetIntersection(try await a.load(.timeRange),otherRange:cut)
-                    if overlap.duration.seconds>0 {try sound.insertTimeRange(overlap,of:a,at:CMTimeAdd(at,CMTimeSubtract(overlap.start,cut.start)))}
+                    if overlap.duration.seconds>0 {
+                        var ranges=[overlap]
+                        if r.guardLocationSound(t) {
+                            let plan=try await LocationSpeech.plan(t.url,overlap:overlap,origin:cut.start,allowAudience:r.scriptedAudience)
+                            ranges=plan.kept
+                            if let note=plan.note {soundLog.append(label+" · "+note)}
+                        }
+                        // Exclude the samples from both the master and the exported source stem.
+                        for span in ranges {
+                            try sound.insertTimeRange(span,of:a,at:CMTimeAdd(at,CMTimeSubtract(span.start,cut.start)))
+                        }
+                    }
                 }
                 let firstCue=cues.count
-                if let c=r.editPiece,c.effect != "无" {
+                let firstWindow=windows.count
+                soundLog.append("\n"+label+" · 成片第 \(frames) 帧起 · 原声 \(Int(gain*100))%")
+                if let c=r.editPiece,let hit=c.soundCues.map(\.hit).min() {
                     let f=try PostAudio.sound(c,scratch)
-                    try await insertAudio(f,accents,time(frames+c.hit),time(r.frames-c.hit),repeatMusic:false)
+                    actionGain.setVolume(1,at:at)
+                    try await insertAudio(f,accents,time(frames+hit),time(r.frames-hit),repeatMusic:false)
+                    for cue in c.soundCues.sorted(by:{$0.hit<$1.hit}) {
+                        soundLog.append("音效 · \(cue.effect) · 镜内 \(cue.hit) 帧 · 成片 \(frames+cue.hit) 帧")
+                    }
                 }
                 if let effect=r.effect {
+                    soundLog.append("导入音效 · "+effect.lastPathComponent)
                     fx.setVolume(Float(r.effectVolume ?? 1),at:at)
                     try await insertAudio(effect,effects,at,time(r.frames),repeatMusic:false)
                 }
@@ -108,7 +262,12 @@ enum SeriesMix {
                     let plan=try book.partsForSpeech(r)
                     guard plan.map(\.key)==lines.map(\.key) else{throw Issue(part.name+" 第 \(i+1) 镜对白已更改，请先更新配音。")}
                     let alignment=try await book.alignedLines(r,lines)
-                    if let alignment {decisions.append(contentsOf:alignment.1)}
+                    if let alignment {
+                        decisions.append(contentsOf:alignment.1)
+                        for note in alignment.1 where note.contains("请复核") {
+                            speechWarnings.append(part.name+" 第 \(i+1) 镜 · "+note)
+                        }
+                    }
                     else if book.alignSpeech==true && r.dialogueDelay==nil && r.editPiece?.locked != true {
                         decisions.append("未匹配到可用的开口时段 · 沿用原配音分段，建议试听")
                     }
@@ -125,13 +284,21 @@ enum SeriesMix {
                         }
                         if let alignment {window=alignment.0[number]}
                         let start=time(frames+window.lowerBound)
-                        let level=book.art.first{$0.id==line.who}?.volume ?? 1
+                        let role=book.art.first{$0.id==line.who}
+                        let level=(role?.volume ?? 1)*r.lineGain(number)
                         param.setVolume(Float(part.voiceLevel*level),at:start)
                         try await insertAudio(line.file,dest,start,time(window.count),repeatMusic:false)
                         let duration=try await AVURLAsset(url:line.file).load(.duration).seconds
                         let end=min(window.upperBound,window.lowerBound+max(1,Int(ceil(duration*24))))
-                        windows.append((frames+window.lowerBound)..<(frames+end))
+                        if level>0 && part.voiceLevel>0 {windows.append((frames+window.lowerBound)..<(frames+end))}
                         let head=alignment==nil ? 0:min(max(0,end-window.lowerBound-1),SpeechTiming.lead(line.file))
+                        let slot=plan[number]
+                        let voice=slot.bridge?.id ?? slot.voice
+                        let version=line.edition.map{" v"+String($0)} ?? ""
+                        let channel=(role?.name ?? "旁白")+" · "+voice+version+" · "+slot.mood
+                        let timing="\(frames+window.lowerBound+head)–\(frames+end) 帧 · 语速 \(slot.rate) · 单句音量 \(Int((r.lineGain(number)*100).rounded()))%"
+                        soundLog.append("第 \(number+1) 句 · "+channel+" · "+timing+" · "+line.text)
+                        if let alignment {soundLog.append(alignment.1[number])}
                         cues+=PostAudio.captions(line.text,time(frames+window.lowerBound+head).seconds,time(frames+end).seconds,line.file,lead:Double(head)/24)
                     }
                 }else if let u=r.voice {
@@ -144,9 +311,17 @@ enum SeriesMix {
                         cues+=Subtitle.split(r.caption,from:time(frames+window.lowerBound).seconds,to:time(frames+window.upperBound).seconds)
                     }
                     let start=time(frames+window.lowerBound)
+                    soundLog.append("导入配音 · \(frames+window.lowerBound)–\(frames+window.upperBound) 帧")
                     windows.append((frames+window.lowerBound)..<(frames+window.upperBound))
                     param.setVolume(Float(part.voiceLevel*(book.art.first{$0.id==r.speakerID}?.volume ?? 1)),at:start)
                     try await insertAudio(u,dest,start,time(window.count),repeatMusic:false)
+                }
+                if assist,windows.count>firstWindow,r.effect != nil || r.editPiece?.soundCues.isEmpty==false {
+                    let speech=Array(windows.dropFirst(firstWindow))
+                    let bounds=frames..<(frames+r.frames)
+                    if r.effect != nil {PostAudio.duck(speech,fx,Float(r.effectVolume ?? 1),bounds,ratio:0.55)}
+                    if r.editPiece?.soundCues.isEmpty==false {PostAudio.duck(speech,actionGain,1,bounds,ratio:0.45)}
+                    soundLog.append("对白避让开启 · 说话时内置音效降至 45%，导入音效降至 55%")
                 }
                 let base=try await v.load(.preferredTransform)
                 let rect=CGRect(origin:.zero,size:try await v.load(.naturalSize)).applying(base).standardized
@@ -197,7 +372,7 @@ enum SeriesMix {
         let cfg=AVMutableVideoComposition()
         cfg.renderSize=size;cfg.frameDuration=time(1);cfg.instructions=instructions
         let mix=AVMutableAudioMix()
-        mix.inputParameters=[original,fx,bgm]+actors.values.map{$0.1}
+        mix.inputParameters=[original,fx,actionGain,bgm]+actors.values.map{$0.1}
         var stems=actors.mapValues{$0.0}
         stems["动作音效"]=accents
         stems["原声"]=sound;stems["配乐"]=music;stems["音效"]=effects
@@ -234,6 +409,7 @@ enum SeriesMix {
         let frame=try await AVAssetImageGenerator(asset:asset).image(at:.zero).image
         try PostSource.jpeg(frame,to:folder.appendingPathComponent("封面.jpg"))
         try Subtitle.srt(cues).write(to:folder.appendingPathComponent("字幕.srt"),atomically:true,encoding:.utf8)
+        try soundLog.joined(separator:"\n").write(to:folder.appendingPathComponent("台词与音效.txt"),atomically:true,encoding:.utf8)
         if book.smartCut==true || book.alignSpeech==true || range.contains(where:{source.parts[$0].montage != nil}) {
             try decisions.joined(separator:"\n").write(to:folder.appendingPathComponent("剪辑决策.txt"),atomically:true,encoding:.utf8)
         }
@@ -263,7 +439,7 @@ enum SeriesMix {
                 guard abs(duration.seconds-total.seconds)<0.08 else{throw Issue(name+" 分轨时长异常")}
             }
         }
-        try await PostCheck.write(output,frames,manifest,cues,folder)
+        try await PostCheck.write(output,frames,manifest,cues,folder,speechWarnings:speechWarnings)
         let report=folder.appendingPathComponent("成片质检.txt")
         let initial=try String(contentsOf:report,encoding:.utf8)
         let heading=inkNotes.contains(where:{$0.contains("待复核")}) ? "画内文字待复核":"画内文字检查"

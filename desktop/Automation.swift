@@ -275,6 +275,7 @@ struct StageTimes:Codable {
     }
     func launch(_ p:Project) async throws {
         var p=p
+        try p.checkReceipt()
         try p.validateRevision()
         try p.prepareSampling()
         if let lease,autoStop {recordIntent(lease,.normal)}

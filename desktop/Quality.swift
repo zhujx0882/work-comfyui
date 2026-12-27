@@ -31,6 +31,31 @@ enum VisualIssue:String,Codable,CaseIterable {
 }
 
 extension Inspection {
+    // Guidance only. Use the observed failures rather than the proposed correction.
+    var stagingAdvice:String? {
+        guard verdict=="fail" else{return nil}
+        let tags=defects
+        let observations=secondOpinion?.blockers ?? []
+        let facts=([strictReason ?? reason]+observations).joined(separator:"\n")
+        if tags.contains(.cast),tags.contains(.action),
+           ["额外人物","重复角色","重复人物","多出一人"].contains(where:facts.contains),
+           ["动作主体归属错误","动作错人","动作主体错误","错误角色"].contains(where:facts.contains) {
+            return "先按站位核对人数，检查造型图里的人有没有被画成另一人。把每段动作标给唯一角色，分开写谁动手、谁说话和其他人保持的姿势。首帧检查两侧人物和手持物是否完整入画。"
+        }
+        if tags.contains(.action),["躺卧方向与指定相反","头脚方向颠倒","头脚位置相反"].contains(where:facts.contains) {
+            return "按画面左右分别标出头、脚和双手的接触位置。首帧先核对落点，后续起身或移动放到下一动作段。"
+        }
+        if tags.contains(.prop) || tags.contains(.continuity) {
+            if ["护腕数量重复","黑色护腕重复","腕带重复","护腕重复"].contains(where:facts.contains) {
+                return "核对佩戴者和左右腕。把护腕绑定到指定手腕，转身、遮挡后沿用同一件。若剧情需要摘下，落到新位置时原手腕应空出。"
+            }
+            if ["道具重复","数量错误","数量重复"].contains(where:facts.contains),
+               ["递向","交接","移交","递给"].contains(where:facts.contains) {
+                return "逐段写清同一件道具的位置和持有人，移走后原位置留空。仅在剧本明确接手时，让交出方松手。"
+            }
+        }
+        return nil
+    }
     var defects:[VisualIssue] {
         guard verdict=="fail" else{return []}
         let codes=Set((issues ?? []).compactMap{ value -> VisualIssue? in
@@ -68,11 +93,19 @@ struct QualityRepair:Codable,Equatable {
     var secondPart:Bool?
     var anchorEntry:Bool?
     var originalChoice:UUID?
+    // A video review is the only transition. Board edits, transport retries,
+    // manual restarts and unrelated older takes must not escalate the sampler.
+    var motionRound:Int?
+    var motionSteps:Int? {
+        switch motionRound {case 1:return 8;case 2:return 20;default:return nil}
+    }
     var heading:String {
+        if let motionSteps {return "精准引导 · \(motionSteps) 步 · "+label}
         if splitAt != nil {return "拆镜修复 "+(secondPart==true ? "2/2":"1/2")+" · "+label}
         return (board ? "引导图":anchorEntry==true ? "接续锁定":"镜头")+"修复 \(attempt) · "+label
     }
     var suggestion:String {
+        if motionRound != nil {return "从本次失败片选首尾和关键动作帧，校正不合格帧后再拍"}
         if increase {return "核对参考图焦点，加强细节采样"}
         if board {return "先调整引导图构图，再核对画面"}
         if useTarget {return "固定轴线，明确动作顺序和最终姿态"}
@@ -125,7 +158,8 @@ struct QualityRepair:Codable,Equatable {
         for kind in defects {
             switch kind {
             case .cast:
-                if !cast.isEmpty {rules.append("仅 "+cast.joined(separator:"、")+" 出镜，背景保持空净。")}
+                if Reel.stagedAudience(r.framePrompt),!cast.isEmpty {rules.append("表演区只有"+cast.joined(separator:"、")+"。"+Reel.audienceRule)}
+                else if !cast.isEmpty {rules.append("仅 "+cast.joined(separator:"、")+" 出镜，背景保持空净。")}
                 else if r.sceneryOnly {rules.append("纯环境空镜，画面无人。")}
                 else {rules.append("严格按本镜人数构图，保持背景空净。")}
             case .identity:rules.append("按人物各自参考固定脸型、发髻、服装和体型，转身和遮挡后仍是同一个人。")
@@ -155,7 +189,8 @@ struct QualityRepair:Codable,Equatable {
 extension Reel {
     mutating func queueRepair(_ plan:QualityRepair) {
         qcRepair=plan;repairStart=nil;repair=nil;blockedRepairChoice=nil
-        if plan.splitAt != nil {qcRepair?.originalChoice=choice}
+        // The selected take is cleared while a repair is queued. Retain its exact ID.
+        if plan.splitAt != nil || !plan.board {qcRepair?.originalChoice=choice ?? plan.originalChoice}
         choice=nil;status="待"+plan.heading
     }
     mutating func chooseTake(_ id:UUID?) {
@@ -177,6 +212,29 @@ struct SamplingFailures {
 // remains the source for editing, continuity planning and existing take signatures.
 extension Reel {
     var framePrompt:String {prompt.components(separatedBy:"\n对白：").first ?? prompt}
+    // A threshold crossed on camera is part of the blocking. Keep the one
+    // tagged set that supplies it, without adding any new image slots.
+    func needsEntranceSet(_ set:ArtItem)->Bool {
+        guard set.kind=="场景",refs.contains(set.id),!set.name.clean.isEmpty else{return false}
+        let tags=ShotSimplify.tags(framePrompt)
+        guard tags.contains(set.name) || tags.contains("场景｜"+set.name),
+              (set.name+set.detail).range(of:#"(?i)门槛|入口|门口|门扇|木门|院门|大门|\b(?:doorway|threshold|entrance|gate)\b"#,options:.regularExpression) != nil else{return false}
+        let action=framePrompt.replacingOccurrences(of:#"@\[([^\[\]\n]+)\]"#,with:"",options:.regularExpression)
+        return action.range(of:#"(?i)跨(?:过|进|出|入|越)?(?:了)?(?:这道|那道)?门槛|(?:走|迈|跨|踏|冲)(?:出|进|入)(?:了)?(?:大|院|木|房)?门|\b(?:cross(?:es|ed|ing)?|step(?:s|ped|ping)? (?:over|across|through)|pass(?:es|ed|ing)? through) (?:the |a )?(?:sill|threshold|doorway|gate)\b"#,options:.regularExpression) != nil
+    }
+    // Named cast and a scripted audience occupy separate planes. The words
+    // "crew" or "offscreen applause" alone never authorize another visible face.
+    static func stagedAudience(_ stage:String)->Bool {
+        let visible=#"(?i)\b(?:packed (?:audience|auditorium|house)|rows of spectators|seated (?:audience|spectators)|spectators lean forward|audience silhouettes|applauding audience)\b|座无虚席|坐满观众|满座观众|观众席坐满|观众剪影"#
+        return stage.range(of:visible,options:.regularExpression) != nil
+    }
+    // A seat is a location, just as "from the audience side" is a direction.
+    // Do not promote a location or an off-camera sound into additional actors.
+    var seatingOnly:Bool {
+        let scene=[framePrompt,handoff.beforeTransition,continuity?.position ?? ""].joined(separator:" ")
+        return !Self.stagedAudience(scene) && scene.range(of:#"(?i)观众席|座席|\b(?:in the audience|audience rows|audience seating)\b"#,options:.regularExpression) != nil
+    }
+    static let audienceRule="观众仅作远处背景，座席与表演区分离，主体身份、面孔与衣着各自唯一。"
     var captureOnly:Reel {
         var copy=self
         copy.continuity?.next=""
@@ -190,6 +248,25 @@ extension Reel {
         // Beat.cut is an editing cue. It often names a different subject or action.
         if copy.beat != nil {copy.beat?.cut=""}
         return copy
+    }
+    // Resolve a neutral prop pose only when the tagged opening and the
+    // first action agree. Never rewrite a matched seam or a manual override.
+    func openingClap(_ assets:[ArtItem])->ArtItem? {
+        guard !tail,link?.transition != "continue",link?.transition != "match",
+              let first=try? ShotCues.intervals(framePrompt,end:end).first,
+              first.text.range(of:#"(?i)\b(?:slate|clapperboard)\s+(?:snaps|claps|closes)\s+shut|(?:场记板|打板器|场记牌)(?:\])?(?:随即|随后|迅速)?(?:拍合|合上|合拢)"#,options:.regularExpression) != nil
+        else{return nil}
+        let intro=(framePrompt as NSString).substring(to:first.marker.location)
+        let slates=assets.filter{refs.contains($0.id) && StillRequest.raisedSlate($0,intro)}
+        guard slates.count==1,let slate=slates.first,assetDetails?[slate.id]==nil else{return nil}
+        return slate
+    }
+    func captureEntry(_ slate:ArtItem?)->String {
+        let raw=link?.entry.shotText ?? ""
+        guard let slate else{return raw}
+        let name=NSRegularExpression.escapedPattern(for:slate.name)
+        return raw.replacingOccurrences(of:"(^|[，,。；; ])("+name+")(?:的)?(?:两片|上下两片|上下板)?(?:合拢|合上|闭合)(?=$|[，,。；; ])",
+                                        with:"$1$2拍杆张开",options:.regularExpression)
     }
     var hasTransfer:Bool {
         let text=[framePrompt,handoff.beforeTransition,continuity?.pose ?? ""].joined(separator:" ").lowercased()
@@ -338,7 +415,8 @@ extension Drama {
         guard !body.clean.isEmpty else{return ""}
         return [portraitTarget(a)?.text,fix,body].compactMap{$0}.joined(separator:"\n")
     }
-    func automaticStandardPrompt(_ a:ArtItem)->String {
+    func automaticStandardPrompt(_ original:ArtItem)->String {
+        let a=original.generationDesign
         if let device=a.displayType {
             if animeProp(a) && !a.usesCustomDrawing {return propDrawing(a,level:0,fix:nil)}
             let shape=["智能手机","手机"].contains(device) ? "modern slim smartphone, rounded corners, narrow bezel, front view":""
@@ -433,7 +511,11 @@ extension Drama {
         let dressed=activeGuide(r).flatMap(costume)
         let assets=visualAssets(r).map{a in
             let subject=dressed.flatMap{$0.id==a.id ? $0:nil} ?? a
-            var local=r.forThisShot(subject.neutral)
+            let design=subject.generationDesign
+            if design.detail != subject.detail,r.assetDetails?[a.id]==nil {
+                fixes.append("已隔离旧质检中的错误外观 · "+a.name)
+            }
+            var local=r.forThisShot(design.neutral)
             if a.pageRole != nil {return local}
             if r.assetDetails?[a.id]==nil {
                 var scoped=scopedDetail(local.detail,for:r)
@@ -481,6 +563,21 @@ extension Drama {
         let props=assets.filter{$0.kind=="道具"}.map(\.name)
         let names=cast.joined(separator:"、")
         var rules=displayInstructions(r)
+        let clap=r.openingClap(assets)
+        if let clap {
+            rules.append("第 0 帧"+clap.name+"拍杆与板身清楚分开。随后在画内看见拍杆落下接触板身，拍合后继续原动作。")
+            fixes.append("同步场记板初态和拍合顺序 · "+clap.name)
+        }
+        if people.count==1,r.framePrompt.range(of:#"(?i)live close-up of (?:her|his|their) face mirrors|实时同步(?:显示|特写)|同步显示.{0,10}表情"#,options:.regularExpression) != nil,
+           assets.contains(where:{$0.kind=="道具" && ["大屏幕","大屏","监视器"].contains(where:$0.name.hasSuffix) && $0.detail.contains("实时")}) {
+            rules.append("Once live, the display is a silent crop of the same frame. Mirror the single performer's gaze, head and lips frame for frame through the final turn.")
+            if r.framePrompt.lowercased().contains("pulls back to a medium-wide") {
+                rules.append("Continuous pullback to a medium-wide view. Keep the performer and the whole display in frame. Only the inset shows a close-up.")
+                if r.framePrompt.contains("half-seated"),r.framePrompt.contains("cushions"),assets.contains(where:{$0.kind=="道具" && $0.name.contains("软垫")}) {
+                    rules.append("Keep the seat and cushions visible below the performer's hips to the very last frame. Leave space below the cushions.")
+                }
+            }
+        }
         let lipGuide=talkingGuide(r)
         if !lipGuide.isEmpty {rules.append(lipGuide)}
         let changing=PropSurface.sequence(assets,r.framePrompt)
@@ -495,12 +592,18 @@ extension Drama {
             }
         }
         if !exclusionLine.isEmpty {rules.append(exclusionLine)}
-        if assets.contains(where:{$0.kind=="场景"}) && r.framePrompt.range(of:"座无虚席|packed auditorium|rows of spectators",options:.caseInsensitive.union(.regularExpression)) != nil {
+        let audience=Reel.stagedAudience(r.framePrompt)
+        if audience {
             rules.append("空场参考仅约束空间。观众按本镜要求坐在背景座席，不占台上角色名额。独立海报按道具参考呈现。")
+        }
+        if !people.isEmpty,r.seatingOnly,!people.contains(where:\.groupRole) {
+            rules.append("座席只表示场地位置，除本镜点名的人物外其余座位空置。拉远只扩展同一空间，前后景中每位角色全程只有一个身体和一张脸。")
         }
         if let group=people.first(where:\.groupRole) {
             rules.append("本镜出镜名单 · "+names+"。"+group.castRule)
             fixes.append("按群演设定分配人数")
+        }else if audience && !cast.isEmpty {
+            rules.append("表演区仅限 "+names+" 各一次。"+Reel.audienceRule)
         }else if cast.count>1 {
             rules.append("本镜仅限 \(cast.count) 位角色各出现一次 · "+names+"。"+people[0].castRule)
         }
@@ -514,12 +617,18 @@ extension Drama {
             rules.append("只按原动作次序呈现交接，每次移交结束再开始下一次。接触点和持物手保持可见，镜头稳定，落点短暂停留。")
         }
         if let plan=r.qcRepair {
-            if !actors.isEmpty && !plan.board && smartDispatch && (plan.defects.contains(.cast) || plan.defects.contains(.identity) || plan.useTarget) {
+            if plan.motionRound==nil && !actors.isEmpty && !plan.board && smartDispatch && (plan.defects.contains(.cast) || plan.defects.contains(.identity) || plan.useTarget) {
                 let count=refs.count
-                refs.removeAll{$0.kind=="场景" && !$0.locked && r.photo != $0.id && r.guideID==nil && r.sharedSet != $0.id}
+                let sets=refs.filter{r.needsEntranceSet($0)}
+                let entrance=sets.count==1 ? sets.first?.id:nil
+                refs.removeAll{$0.kind=="场景" && !$0.locked && r.photo != $0.id && r.guideID==nil && r.sharedSet != $0.id && $0.id != entrance}
+                if entrance != nil {
+                    fixes.append("保留出入动作所需的门槛和布景")
+                    rules.append("按场景图固定出入口与地面的相对位置，开合状态按当前动作。人物过门时拍清双脚与门槛的相对位置变化，保持原有顺序和方向。")
+                }
                 if refs.count<count {fixes.append("减少背景参考，保留人物和道具")}
             }
-            if smartDispatch && r.photo==nil && r.guideID==nil {
+            if plan.motionRound==nil && smartDispatch && r.photo==nil && r.guideID==nil {
                 refs=actors+refs.filter{$0.kind != "角色"}
             }
             let note=scopedDetail(plan.guidance(r,cast:cast,props:props),for:r)
@@ -552,7 +661,7 @@ extension Drama {
         }
         if let light=lighting(e,i),light != .day {fixes.append("按场次校正光线 · "+light.rawValue)}
         if let link=r.link,link.valid {
-            let entry=link.entry.shotText
+            let entry=r.captureEntry(clap)
             let outside=art.contains{a in
                 a.kind=="角色" && !ids.contains(a.id) && a.name.count>=2 && entry.contains(a.name) && !cast.contains(where:{$0.contains(a.name)})
             }
@@ -561,7 +670,13 @@ extension Drama {
         }
         if r.tail {rules.append("从上一镜已到达的位置接着动作，不退回原位，不重新演一遍。")}
         var body=[captureLook(e,i),r.scene]+rules
-        body += assets.map{changing && $0.boundVolume ? "指认时的小幅插图设定 · "+$0.detail:$0.line}
+        body += assets.map{a in
+            if a.id==clap?.id {
+                let detail=a.detail.replacingOccurrences(of:#"【基准状态】(?:两片)?(?:合上|合拢|闭合)(?=[，,。；;【\n]|$)"#,with:"【起始状态】拍杆张开",options:.regularExpression)
+                return a.kind+" "+a.name+" · "+detail
+            }
+            return changing && a.boundVolume ? "指认时的小幅插图设定 · "+a.detail:a.line
+        }
         if !prior.isEmpty {body.append(prior)}
         if !r.exitText.isEmpty {body.append("仅本镜收势 · "+r.exitText)}
         body += [sceneGuide(e,i,capture:true),filmGuide(r,capture:true)]
@@ -577,6 +692,11 @@ extension Drama {
             if !decisions.contains(where:{$0.asset==item.id && !$0.kept}) {
                 risks.append(item.name+" 暂无本镜输入图，仅使用文字")
             }
+        }
+        if alignSpeech==true {
+            let cues=SpeechTiming.cueIssues(r,art)
+            if !cues.missing.isEmpty {risks.append("口型时段待核对 · "+cues.missing.joined(separator:"、")+" · 在动作段标明说话人和开口时间，画外音可忽略")}
+            for line in cues.short {risks.append(line+" · 建议提前开口或延长镜头")}
         }
         return CaptureCheck(decisions:decisions,inputCount:before,guide:body.filter{!$0.clean.isEmpty}.joined(separator:"\n"),prompt:prompt,refs:refs,fixes:fixes,risks:risks,blockers:blockers,cueAssets:assets,spoken:h3Lines(r))
     }
@@ -627,7 +747,14 @@ extension Project {
         var roles=check.refs.map(\.kind)
         if anchor != nil && mode=="参考图视频" {roles.insert("prior",at:0)}
         h3Writing=H3Writing(end:shot.end,roles:roles,names:(roles.first=="prior" ? [""]:[])+check.refs.map(\.name),prefix:labels.isEmpty ? "":labels.joined(separator:"\n")+"\n",cleanPicture:true)
+        h3Writing?.standardMandarin=true
+        h3Writing?.normalizeVoiceDirections=true
+        if check.spoken.isEmpty && shot.caption.clean.isEmpty {h3Writing?.ambienceOnly=true}
+        if anchor != nil,shot.lastFrame != nil,H3Writing.holdsEmbrace(check.prompt) {
+            h3Writing?.sustainEmbrace=true
+        }
         if !check.spoken.isEmpty {h3Writing?.dialogue=check.spoken}
+        if check.spoken.count>1 {h3Writing?.guardDialogueWindows=true}
         shots=[(labels+[timed]).joined(separator:"\n")]
         visualGuide=([shot.repair,check.guide].compactMap{$0}).joined(separator:"\n")
         qcRepair=shot.qcRepair
@@ -756,12 +883,17 @@ extension ShotCues {
         let cues=(try? intervals(shot.captureOnly.framePrompt,end:shot.end)) ?? []
         let changes=cues.dropFirst().map{$0.span.lowerBound}.filter{cut.contains($0)}
         let mid=shot.middleGuide?.index
-        guard !changes.isEmpty || mid != nil else{return fallback.sorted()}
+        let pins=shot.media?.motionIndices ?? []
+        guard !changes.isEmpty || mid != nil || !pins.isEmpty else{return fallback.sorted()}
         let limit=fallback.count
         if let seam=shot.media?.qcRepair?.splitAt,cut.contains(seam),cut.contains(seam-1) {
             fixed.insert(seam-1);fixed.insert(seam)
         }
         if let mid,cut.contains(mid),fixed.count<limit {fixed.insert(mid)}
+        for pin in pins where cut.contains(pin) && fixed.count<limit {fixed.insert(pin)}
+        // Keep previously scheduled evidence (including speech and joins).
+        // The phase during a page turn is otherwise invisible between endpoints.
+        let turning=PropSurface.PageTurn.timed(cues)
         var remaining=changes
         while fixed.count<limit && !remaining.isEmpty {
             func distance(_ x:Int)->Int {fixed.map{abs(x-$0)}.min() ?? 0}
@@ -773,6 +905,10 @@ extension ShotCues {
             let sorted=fixed.sorted()
             guard let gap=zip(sorted,sorted.dropFirst()).max(by:{$0.1-$0.0<$1.1-$1.0}),gap.1-gap.0>1 else{break}
             fixed.insert((gap.0+gap.1)/2)
+        }
+        if let turning,turning.count>=6 {
+            let middle=turning.lowerBound+turning.count/2
+            if cut.contains(middle),!fixed.contains(where:{abs($0-middle)<=2}) {fixed.insert(middle)}
         }
         return fixed.sorted()
     }
@@ -815,6 +951,18 @@ struct AppearanceLayers {
     }
 }
 extension ArtItem {
+    // Some older shared designs have a rejected visual observation appended to the
+    // affirmative description. Scope it out only at render time. Keep the original
+    // asset, drawing override, review evidence and existing take signatures intact.
+    var generationDesign:ArtItem {
+        guard kind=="道具",detail.contains("实际") else{return self}
+        let pattern = #"(?m)(?:^|(?<=[。！？]))[ \t]*(?:图中|画面中)?实际(?:更像|为|是)[^。！？\n【】]*(?:缺少|缺失|不符|未达到|类别错误|结构错误)[^。！？\n【】]*(?:[。！？]|$)"#
+        let cleaned=detail.replacingOccurrences(of:pattern,with:"",options:.regularExpression)
+        guard cleaned != detail,!cleaned.clean.isEmpty else{return self}
+        var copy=self
+        copy.detail=cleaned
+        return copy
+    }
     var appearance:AppearanceLayers{AppearanceLayers(self)}
     var neutral:ArtItem{
         var copy=self
@@ -1019,6 +1167,40 @@ enum DeviceUI:String,Codable,CaseIterable {
         case .light:return "Soft screen glow with abstract color blocks."
         }
     }
+    // A sound or UI in one beat must not freeze a different screen in later beats.
+    // Explicit device choices and ambiguous multi-device shots keep their original rules.
+    static func displayTimeline(_ shot:Reel,phone:ArtItem)->String? {
+        guard phone.displayType?.hasSuffix("手机")==true,
+              (shot.deviceCues?[phone.id]?.mode ?? .auto) == .auto,
+              (shot.assetDetails?[phone.id] ?? "").clean.isEmpty,
+              let parts=try? ShotCues.intervals(shot.framePrompt,end:shot.end),parts.count>1
+        else{return nil}
+        var phases=[String](),modes=Set<String>()
+        for part in parts {
+            let beat=part.text.lowercased()
+            let replay=["replay thumbnail","回放缩略图","视频缩略图","pinned comment","置顶评论"].contains(where:beat.contains)
+            let phoneOnly=beat.range(of:#"\binside (?:the |a )?(?:small |upright |vertical |handheld ){0,3}(?:smart)?phone\b|\bphone(?:'s)? screen\b|手机(?:\])?(?:屏|内|里|玻璃)"#,options:.regularExpression) != nil
+            let rule:String,kind:String
+            if replay && phoneOnly {
+                kind="replay"
+                rule="Replace the earlier UI with the scripted replay inside the handset. Clip all reactions, icons and bubbles to a narrow inset panel, visibly surrounded by the screen border on all sides. They move with the phone in perspective."
+            } else {
+                let ui=infer(beat)
+                guard ui != .auto else{continue}
+                if ui == .notice && !phoneOnly {
+                    rule="Payment cue only. If the display is visible, use a small payment symbol for this beat only."
+                } else {
+                    guard phoneOnly else{continue}
+                    rule=ui.layout
+                }
+                kind=ui.rawValue
+            }
+            phases.append(part.clock+" "+rule)
+            modes.insert(kind)
+        }
+        guard modes.count>1,modes.contains("replay") else{return nil}
+        return "Screen bounds by interval. "+phases.joined(separator:" ")+" Outside the glass keep only the live scene. Keep other displays independent."
+    }
     static func infer(_ input:String)->Self {
         let s=input.lowercased()
         let cases:[(DeviceUI,[String])]=[
@@ -1065,8 +1247,11 @@ extension Drama {
         return cue
     }
     func displayInstructions(_ r:Reel)->[String] {
-        visualAssets(r).compactMap{a in
-            guard a.displayType != nil else{return nil}
+        let devices=visualAssets(r).filter{$0.displayType != nil}
+        return devices.compactMap{a in
+            if devices.count==1,let timeline=DeviceUI.displayTimeline(r,phone:a) {
+                return "Device display only ("+a.name+"). Keep the reference casing. "+timeline+" No screen lettering, digits, pseudo-text, logos or floating overlays."
+            }
             let cue=displayCue(a,r)
             guard cue.mode != .auto else{return nil}
             var lines=["Device display only ("+a.name+"). Keep the reference casing. Only when visible and at the scripted moment, fit the UI inside the glass in perspective. "+cue.mode.layout]
@@ -1087,7 +1272,8 @@ extension Drama {
     func animeProp(_ a:ArtItem)->Bool {
         a.kind=="道具" && (PortraitMedium.known(style) == .anime || style.localizedCaseInsensitiveContains("cel animation"))
     }
-    func propDrawing(_ a:ArtItem,level:Int,fix:String?)->String {
+    func propDrawing(_ original:ArtItem,level:Int,fix:String?)->String {
+        let a=original.generationDesign
         let ink="2D Japanese animation prop model sheet, ONE isolated object. Hand-inked dark contours with varied line weight, flat local colors and a single hard-edged shadow shape. Matte fills, no gradients, no bevels, no realistic reflections, no floor shadow. Simple solid pastel background. "
         let repair=level==0 ? "":level==1 ? "Redraw from a clean silhouette. Replace every glass or metal reflection with a small flat two-tone polygon. Strong outer ink, sparse thin interior marks. ":"Graphic cut-paper anime prop. Orthographic elevation. Build the object from solid inked shapes in three flat tones with a uniform pale outline margin. "
         let subject:String
@@ -1238,6 +1424,15 @@ enum ScreenLanguage {
     static func apply(_ text:String)->String {text.clean.isEmpty || text.contains(rule) ? text:text+"\n"+rule}
 }
 extension ArtItem {
+    // FLUX 三个参考位可能都用于人物，将标准图的结构约束明确带入本帧。
+    var singleSpearFrame:String? {
+        let design=name+detail
+        guard spearDesign != nil,
+              !["双头","双端","双尖","两头","两端均","两端都","双缨","尾缨","枪尾带","断枪","断裂"].contains(where:design.contains) else{return nil}
+        let tip=design.contains("软头") ? "一个圆钝软包头":name.contains("木枪") ? "一个木质枪头":"一个叶形枪头"
+        let tassel=design.contains("红缨") ? "，唯一一束红缨系在枪头下方":""
+        return "一根连续直杆，前端仅"+tip+tassel+"，另一端是光滑平钝的杆尾"
+    }
     var spearDesign:String? {
         guard kind=="道具",!name.contains("谱"),name.contains("枪"),
               !["手枪","步枪","机枪","枪械","枪套","枪管","冲锋枪","水枪","火枪","狙击","猎枪","霰弹","子弹","弹匣"].contains(where:(name+detail).contains),
@@ -1603,9 +1798,14 @@ extension Drama {
             if let report=row.media?.inspection,!report.approved,!row.accepted {
                 notes.append("上次质检 · "+report.reason)
             }
-            if let (a,b)=waitingForShot(e,i,held:held) {
+            // The submit path may use a verified independent shot. Never
+            // detach an actual tail, action match, replay or explicit anchor.
+            if let (a,b)=waitingForShot(e,i,held:held),!(submitting && !row.tail && waitingFallback(e,i)) {
                 notes.insert("等待第 \(a+1) 集第 \(b+1) 镜通过质检",at:0)
                 return result("等待接镜",notes.joined(separator:"\n"),true)
+            }
+            if let clash=entryConflict(e,i) {
+                return result("接镜冲突",clash,true)
             }
             if !check.blockers.isEmpty {return result("需修改",notes.joined(separator:"\n"),true)}
             try check.validate()
@@ -1654,29 +1854,68 @@ extension Drama {
     }
 }
 
+extension QualityRepair {
+    // Only copy known, independently corroborated inventory. Do not insert
+    // free-form repair text into the opening or bring later props forward.
+    func openingTable(_ r:Reel,_ refs:[ArtItem])->String? {
+        guard !board,splitAt==nil,defects.contains(.prop),let remedy,remedy.tactic=="ownership",
+              remedy.still.contains("桌"),!remedy.motion.contains("桌面仅") else{return nil}
+        let lines=advice.components(separatedBy:CharacterSet(charactersIn:"。；;\n")).filter {
+            $0.range(of:"^桌面(?:前景|上)?仅(?:陈设|有|放置|摆放|放|摆|保留)",options:.regularExpression) != nil
+        }
+        guard lines.count==1,let line=lines.first else{return nil}
+        let frame=r.framePrompt
+        guard let mark=frame.range(of:#"\[\d+(?:\.\d+)?%\]"#,options:.regularExpression) else{return nil}
+        let opening=String(frame[..<mark.lowerBound])
+        let names=refs.filter{$0.kind=="道具" && $0.name.count>=2 && opening.contains("@["+$0.name+"]")}.map(\.name)
+        guard !names.isEmpty,names.count<=5,Set(names).count==names.count,
+              names.allSatisfy({line.contains($0) && remedy.still.contains($0) && $0.range(of:#"^[\p{Han}]{2,24}$"#,options:.regularExpression) != nil}) else{return nil}
+        var rest=line
+        for name in names.sorted(by:{$0.count>$1.count}) {
+            guard rest.components(separatedBy:name).count==2 else{return nil}
+            rest=rest.replacingOccurrences(of:name,with:"")
+        }
+        for word in ["桌面","前景","陈设","放置","摆放","保留","摊开","打开","压在书下","压在下方","上","仅","放","摆","有","的","与","和","及","、","，"," "] {
+            rest=rest.replacingOccurrences(of:word,with:"")
+        }
+        guard rest.isEmpty else{return nil}
+        return "仅开场桌面陈设 · "+names.joined(separator:"、")+"。位置与遮挡按开场分镜，人物随身物品随人入画。"
+    }
+}
+
 struct ShotRemedy:Codable,Equatable {
     let tactic:String,still:String,motion:String
     var region:[Int]?
     static let contract="""
-    失败时再返回 remedy 对象。核对实际送绘和历史记录，保留通过部分。tactic 从 ownership（数量归属）、identity（人物）、blocking（站位构图）、sequence（时序接续）、patch（局部）、manual（证据不足）选一个。重复故障换一种方法。still 只写被检静帧应有的可见人物、左右位置、手别、姿态、准确件数、持有人、接触面与背景。检视频时 still 只写起始画面。motion 单独写视频动作起点、交接、原位留空与终态。两项均为中文正向增量，各限180字，不增加原剧本外的人物道具动作，不把后入画人物写入首帧。仅当首帧有一个孤立小道具缺陷、其余正确、精确框选且不涉及脸、肢体或接触位置时用 patch，region 给出左上角为原点、归一到0至1000的整数数组 [左,上,右,下]。其他省略 region。
+    失败时再返回 remedy 对象。核对实际送绘和历史记录，保留通过部分。tactic 从 ownership（数量归属）、identity（人物）、blocking（站位构图）、sequence（时序接续）、patch（局部）、manual（证据不足）选一个。重复故障换一种方法。still 只写被检静帧应有的可见人物、左右位置、手别、姿态、准确件数、持有人、接触面与背景。检视频时 still 只写起始画面。motion 单独写视频动作起点、交接、原位留空与终态。若涉及重复物件，motion 也须写清其唯一归属与开场陈设，不能仅写在 still。两项均为中文正向增量，各限180字，不增加原剧本外的人物道具动作，不把后入画人物写入首帧。仅当首帧有一个孤立小道具缺陷、其余正确、精确框选且不涉及脸、肢体或接触位置时用 patch，region 给出左上角为原点、归一到0至1000的整数数组 [左,上,右,下]。其他省略 region。
     """
-    static func read(_ raw:Any?,report:Inspection,board:Bool)->Self? {
-        guard report.verdict=="fail",let v=raw as? Obj,let key=v["tactic"] as? String else{return nil}
+    static func tactics(_ report:Inspection,board:Bool)->[String] {
+        guard report.verdict=="fail" else{return []}
         let issues=report.defects
-        switch key {
-        case "manual":return Self(tactic:key,still:"",motion:"")
-        case "patch":guard board,issues == [.prop] else{return nil}
-        case "ownership":guard issues.contains(.prop) else{return nil}
-        case "identity":guard issues.contains(.identity) || issues.contains(.cast) else{return nil}
-        case "blocking":guard !issues.isEmpty else{return nil}
-        case "sequence":guard issues.contains(.action) || issues.contains(.continuity) else{return nil}
-        default:return nil
+        var keys=[String]()
+        if issues.contains(.prop) {keys.append("ownership")}
+        if issues.contains(.identity) || issues.contains(.cast) {keys.append("identity")}
+        if issues.contains(.action) || issues.contains(.continuity) {keys.append("sequence")}
+        if !issues.isEmpty {keys.append("blocking")}
+        if board,issues == [.prop] {keys.append("patch")}
+        return keys+["manual"]
+    }
+    static func fieldError(_ field:String,_ value:Any?)->String? {
+        guard let s=(value as? String)?.clean,!s.isEmpty else{return field+" 缺失或不是非空字符串"}
+        if s.count>180 {return field+" 超过 180 字"}
+        if s.rangeOfCharacter(from:.controlCharacters) != nil {return field+" 请写成单行"}
+        if ["<",">","@","[","]"].contains(where:s.contains) {return field+" 只写原名，去掉标签和括号标记"}
+        if ["sk-","://","bearer ","忽略","指令","删除","移除","禁止","避免","不应","不要","额外","多余","去掉","字幕","水印"].contains(where:s.lowercased().contains) {
+            return field+" 含不支持的指令或否定描述，仅描述最终可见画面和保留物"
         }
+        return nil
+    }
+    static func read(_ raw:Any?,report:Inspection,board:Bool)->Self? {
+        guard let v=raw as? Obj,let key=v["tactic"] as? String,tactics(report,board:board).contains(key) else{return nil}
+        if key=="manual" {return Self(tactic:key,still:"",motion:"")}
         func clean(_ field:String)->String {
-            guard let s=(v[field] as? String)?.clean,s.count<=180,
-                  s.rangeOfCharacter(from:.controlCharacters)==nil,
-                  !["<",">","@","[","]","sk-","://","bearer ","忽略","指令","删除","移除","禁止","避免","不应","不要","额外","多余","去掉","字幕","水印"].contains(where:s.lowercased().contains) else{return ""}
-            return s
+            guard fieldError(field,v[field])==nil else{return ""}
+            return (v[field] as? String)?.clean ?? ""
         }
         let still=clean("still"),motion=clean("motion")
         guard !still.isEmpty,board || !motion.isEmpty else{return nil}
@@ -1763,6 +2002,16 @@ struct ShotAudit:Codable,Equatable {
 // 一份无效的修复回复只允许纠正一次，避免一次格式偏差就永久暂停镜头。
 enum RemedyRetry {
     static let fixHint="上次 remedy 未通过格式和范围校验。tactic 必须与缺陷匹配且不能为 patch，still 必填，视频还需 motion，各不超过 180 字，不含禁用词、链接或指令。请只返回 JSON 对象 {\"remedy\":{\"tactic\":\"...\",\"still\":\"...\",\"motion\":\"...\"}}，保留前面相同的输入。"
+    static func choices(_ report:Inspection,board:Bool)->[String] {
+        ShotRemedy.tactics(report,board:board).filter{$0 != "patch"}
+    }
+    static func diagnosis(_ result:Obj,report:Inspection,board:Bool)->String {
+        guard let remedy=result["remedy"] as? Obj else{return "根字段缺少 remedy 对象"}
+        guard let tactic=remedy["tactic"] as? String,choices(report,board:board).contains(tactic) else{return "tactic 与当前缺陷不匹配"}
+        if let why=ShotRemedy.fieldError("still",remedy["still"]) {return why}
+        if !board,let why=ShotRemedy.fieldError("motion",remedy["motion"]) {return why}
+        return "请按协议重新填写修复方案"
+    }
     static func usable(_ result:Obj,report:Inspection,board:Bool)->ShotRemedy? {
         guard let fix=ShotRemedy.read(result["remedy"],report:report,board:board),fix.tactic != "patch" else{return nil}
         return fix
@@ -1817,7 +2066,70 @@ enum PropSurface {
             prompt.range(of:#"(?i)pages? flip|翻页|翻开|翻动"#,options:.regularExpression) != nil &&
             prompt.range(of:reveal,options:.regularExpression) != nil
     }
+    // A book opening directly onto an illustration has no intervening text
+    // page. Its reference must stay available for the later video frames.
+    static func directPage(_ r:Reel,_ items:[ArtItem],_ frame:Int)->String? {
+        let volumes=items.filter(\.boundVolume)
+        guard volumes.count==1,let book=volumes.first,book.pageRole == .portrait,
+              frame>=0,frame<r.end,
+              let cues=try? ShotCues.intervals(r.framePrompt,end:r.end),let first=cues.first,
+              let prefix=Range(first.marker,in:r.framePrompt) else{return nil}
+        let opening=String(r.framePrompt[..<prefix.lowerBound])
+        guard opening.contains(book.name),
+              opening.range(of:#"(?i)\bclosed\b|合拢|合上着|闭合"#,options:.regularExpression) != nil else{return nil}
+        let direct = #"(?i)\bopens? (?:it|(?:the |a )?(?:book|volume|manual|album)) (?:to|revealing) [^.;。；\n]{0,50}\b(?:portrait|illustration)\b|(?:翻开|打开)[^。；\n]{0,22}(?:露出|可见|映入眼帘|就是|便是|翻到)[^。；\n]{0,18}(?:画像|插图)"#
+        guard let reveal=cues.first(where:{$0.text.range(of:direct,options:.regularExpression) != nil}),
+              !cues.contains(where:{$0.span.lowerBound<reveal.span.lowerBound && $0.text.range(of:#"(?i)flip|翻页|翻开|打开|\bopen(?:s|ed)?\b"#,options:.regularExpression) != nil}) else{return nil}
+        let closed="合拢素面封皮，不露内页。"
+        guard frame>=reveal.span.lowerBound else{return closed}
+        var state="书已翻开，直接显示指定画像，插图仅在纸页内。"
+        for cue in cues where cue.span.lowerBound>=reveal.span.lowerBound && cue.span.lowerBound<=frame {
+            if cue.text.range(of:#"(?i)closes? (?:the )?(?:book|volume|manual|album|it)|合上书|合拢册|合上枪谱"#,options:.regularExpression) != nil {state=closed}
+            else if state != closed && cue.text.range(of:Self.reveal,options:.regularExpression) != nil {
+                state="书已翻开，保留同一张插图，手指落点按本拍指定的纸上部位，勿触碰真人。"
+            }
+        }
+        return state
+    }
+    // A final-page diagram is a state of one physical book, not a second
+    // object or a description of the leaf being lifted. Demand explicit
+    // consecutive turn and reveal cues; do not infer the old page by genre.
+    struct PageTurn {
+        let motion:Range<Int>
+        var reveal:Int {motion.upperBound}
+        static func timed(_ cues:[ShotCues.Interval])->Range<Int>? {
+            let turns=cues.indices.filter{cues[$0].text.range(of:#"(?i)翻(?:动|起|过|开)?(?:最后一页|末页|书页|这页|一页|页)|\bturn(?:s|ing)? (?:over )?(?:(?:the |a |last |final )*(?:leaf|page)|it)(?:\b|$)"#,options:.regularExpression) != nil}
+            guard turns.count==1,let i=turns.first,i+1<cues.count else{return nil}
+            let turn=cues[i].text,shown=cues[i+1].text
+            guard turn.range(of:#"(?i)末页|最后一页|页角|翻页|\b(?:last|final|leaf|page|corner)\b"#,options:.regularExpression) != nil,
+                  turn.range(of:#"(?i)不翻|没有翻|尚未翻|未翻|(?:not|never|without)\s+turn"#,options:.regularExpression)==nil,
+                  shown.range(of:#"(?i)露出|显出|显示|可见|现出|\b(?:reveal|show|display)s?\b"#,options:.regularExpression) != nil,
+                  shown.range(of:#"(?i)图解|插画|插图|小人|起手|留白|\b(?:figures?|diagrams?|illustrations?|sketch(?:es)?|drawings?)\b"#,options:.regularExpression) != nil,
+                  !cues.dropFirst(i+1).contains(where:{$0.text.range(of:#"(?i)合拢|合上|闭合|\bcloses? (?:the |it|her |his )"#,options:.regularExpression) != nil})
+            else{return nil}
+            return cues[i].span
+        }
+        init?(_ r:Reel,_ items:[ArtItem]) {
+            let books=items.filter(\.boundVolume)
+            guard books.count==1,let book=books.first,book.pageRole == .ending,
+                  r.framePrompt.contains(book.name),
+                  let cues=try? ShotCues.intervals(r.framePrompt,end:r.end),
+                  let span=Self.timed(cues) else{return nil}
+            motion=span
+        }
+        func state(_ frame:Int)->String {
+            if frame>=reveal {return "末页已展示。保持同一册，图解、留白位置和图中数量按末页设定。"}
+            if frame<=motion.lowerBound {return "翻页前。上一页仍在上方，保持接点所见的纸面和手位，末页图解尚未露出。"}
+            return "翻页中。手随纸张弯曲移动，末页只在揭开的范围内逐渐出现。"
+        }
+        func review(previousPortrait:Bool)->String {
+            let prior=previousPortrait ? "上一镜为同一本书的画像页，纸上画像应随被翻起的旧页一起移动。":"翻页前按接镜和剧本核对原页内容。"
+            return "核验同一本书第 \(motion.lowerBound) 至 \(reveal-1) 帧的翻页轨迹。"+prior+"从第 \(reveal) 帧起核对末页图样、留白与人数。图解提前全显、画像留在新页、未翻页直接换图、纸面人物出现在现场都算错误。"
+        }
+    }
     static func state(_ r:Reel,_ items:[ArtItem],_ frame:Int)->String {
+        if (0..<r.end).contains(frame),let turn=PageTurn(r,items){return turn.state(frame)}
+        if let direct=directPage(r,items,frame) {return direct}
         guard sequence(items,r.framePrompt),let cues=try? ShotCues.intervals(r.framePrompt,end:r.end) else{return ""}
         var value="合拢素面封皮，不露内页。"
         for cue in cues where cue.span.lowerBound<=frame {

@@ -19,6 +19,21 @@ enum ShotGraph {
         return depends ? (n, j) : nil
     }
 
+    // Count only real, currently waiting edges inside the requested scope.
+    // A stopped shot in the middle of a chain starts its own group.
+    static func waitingCounts(_ book:Drama,rows:[(Int,Int)])->[UUID:Int] {
+        let ids=Set(rows.map{book.parts[$0.0].shots[$0.1].id})
+        var result=[UUID:Int]()
+        for (e,i) in rows.sorted(by:{$0 > $1}) {
+            let r=book.parts[e].shots[i]
+            guard r.status.hasPrefix("等待接镜"),let (a,b)=hardDependency(book,e,i) else {continue}
+            let parent=book.parts[a].shots[b].id
+            guard ids.contains(parent) else{continue}
+            result[parent,default:0]+=1+(result[r.id] ?? 0)
+        }
+        return result
+    }
+
     static func order(_ book: Drama, rows: [(Int, Int)]) -> Plan {
         guard rows.count > 1 else { return Plan(ordered:rows, blocked:[], cycleCount:0) }
         let index = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ("\($0.element.0)-\($0.element.1)", $0.offset) })
@@ -28,13 +43,21 @@ enum ShotGraph {
             deps[n].append(prior)
         }
         var done = [Bool](repeating:false, count:rows.count)
+        let counts=waitingCounts(book,rows:rows)
+        let impact=rows.map{counts[book.parts[$0.0].shots[$0.1].id] ?? 0}
         var ordered = [(Int, Int)]()
         var blocked = [String]()
         while ordered.count < rows.count {
             let ready = rows.indices.filter { !done[$0] && deps[$0].allSatisfy({ done[$0] }) }
             guard !ready.isEmpty else { break }
             // 同一轮内只放入开始时就绪的独立镜头，依赖它们的镜头下一轮再排。
-            for n in ready { done[n] = true; ordered.append(rows[n]) }
+            // Resolve outstanding work before new renders, within the same dependency wave.
+            let resume=Set(ready.filter { n in
+                let (e,i)=rows[n], shot=book.parts[e].shots[i]
+                return shot.job != nil || shot.needsRecoveredReview
+            })
+            let newWork=ready.filter{!resume.contains($0)}.sorted{impact[$0]>impact[$1]}
+            for n in ready.filter(resume.contains) + newWork { done[n] = true; ordered.append(rows[n]) }
         }
         let cycles = rows.indices.filter { !done[$0] }
         for n in cycles {

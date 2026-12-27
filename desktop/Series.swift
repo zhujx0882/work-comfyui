@@ -46,8 +46,14 @@ struct Take:Identifiable,Codable,Equatable {
     var inspection:Inspection?
     var checkedJoin:String?
     var guidedEnd:Bool?
+    var motionIndices:[Int]?
     var qcRepair:QualityRepair?,actualSteps:Int?
     var repairStartJob:UUID?
+    var recovered:Bool?
+    var generatedAt:Date?
+    // Derived edits keep their source receipts without counting as new renders.
+    var editedFrom:[UUID]?
+    var editMethod:String?
 }
 struct Reel:Identifiable,Codable,Equatable {
     var id=UUID(),scene="",prompt="",handoff="",caption=""
@@ -77,6 +83,7 @@ struct Reel:Identifiable,Codable,Equatable {
     var middleGuide:EndGuide?
     var takes=[Take](),choice:UUID?,job:UUID?,attempts=0,status=""
     var lineMoods:[String:String]?
+    var lineSpeeds:[String:Int]?,lineGains:[String:Int]?
     var editPiece:EditPiece?
     var rewrite:ShotRewrite?
     var frames:Int {end-start}
@@ -84,20 +91,75 @@ struct Reel:Identifiable,Codable,Equatable {
 }
 struct HeldCapture:LocalizedError {
     let reason:String
+    // Only a definitive rejection from makeJob before saving or launching a job.
+    var preflightReceipts:Set<String>?=nil
     var errorDescription:String? {reason}
 }
+// A saved pair of stills may resume at review, never at a fresh video submission.
+// Re-read the exact job and board at selection, dequeue and launch.
+struct SavedBoardReview:Equatable {
+    let job:UUID,record:String,frame:String
+
+    // An explicitly assigned first frame is reviewed before the Project exists.
+    // Nothing has been submitted yet. Never reuse the receipt-based resume path.
+    static let assignedPending="指定首帧质检未收到有效回复，视频尚未提交。"
+    static let assignedAdvice="在「试修一版」选择本镜，重新检查指定首帧。通过后最多拍一版，无需重绘。"
+    static func pendingAssignedFrame(_ shot:Reel)->Bool {
+        guard shot.job==nil,shot.firstFrame != nil,!shot.accepted,
+              shot.repairStart==nil,shot.qcRepair==nil else{return false}
+        // Older builds persisted the raw writer error without a hold prefix.
+        return Client.transientWriting(shot.status) || shot.status==assignedPending ||
+            shot.status=="暂缓质检 · "+assignedPending || shot.status=="暂缓处理 · "+assignedPending
+    }
+
+    static func candidate(_ shot:Reel)->Bool {
+        shot.job != nil && !shot.accepted && shot.repairStart==nil && shot.qcRepair?.splitAt==nil &&
+        ["写作服务返回空内容","写作服务未返回有效选项","引导帧质检未收到结果"].contains(where:shot.status.contains)
+    }
+    static func read(_ book:Drama,_ e:Int,_ i:Int)->Self? {
+        let shot=book.parts[e].shots[i]
+        guard candidate(shot),let id=shot.job,
+              let data=try? Data(contentsOf:Project.library.appendingPathComponent(id.uuidString+"/project.json")),
+              let p=try? JSONDecoder().decode(Project.self,from:data),p.id==id,
+              p.flowProject==book.id,p.directorKey==book.fingerprint(e,i),p.qcRepair==shot.qcRepair,
+              p.awaitingStillReview,let hash=try? PictureReview.hash(p.board(0)),
+              hash==p.stillReserve?.primaryHash else{return nil}
+        return Self(job:id,record:PictureReview.hashBytes(data),frame:hash)
+    }
+}
+extension Project {
+    var awaitingStillReview:Bool {
+        guard drawsRefStart,boardReady==true,cursor==0,shots.count==1,!completed,
+              api==nil,png != true,evoLab != true,revision==nil,receipt==nil,videoToken==nil,
+              confirmedFailure==nil,repairedPortReceipt==nil,remoteImage==nil,remotePictures==nil,
+              let pair=stillReserve,pair.cursor==0,let seeds=stillSeeds,stillDone==seeds.count,
+              seeds.indices.contains(pair.winner),seeds.indices.contains(pair.alternate),videoSeed==seeds[pair.winner],
+              let calls=workflowCalls,!calls.isEmpty,calls.count==seeds.count,
+              !FileManager.default.fileExists(atPath:clip(0).path),
+              !FileManager.default.fileExists(atPath:finalURL.path) else{return false}
+        return calls.allSatisfy{ call in
+            guard call.shot==1,call.frames==nil,let d=call.delivery,d.verified,d.taskID?.isEmpty==false else{return false}
+            return d.kind=="CLIPTextEncode" || d.kind==QwenStill.node
+        }
+    }
+}
+
 struct SingleCapture:Identifiable {
     let id=UUID()
     let project:UUID,chapter:UUID,shot:Reel
     let e:Int,i:Int
-    init(_ book:Drama,_ e:Int,_ i:Int){
+    let resume:SavedBoardReview?
+    init(_ book:Drama,_ e:Int,_ i:Int,resume:SavedBoardReview?=nil){
+        self.resume=resume
         self.e=e;self.i=i;project=book.id;chapter=book.parts[e].id;shot=book.parts[e].shots[i]
     }
     func rows(_ book:Drama,checkDependencies:Bool=true)throws->[(Int,Int)] {
         guard book.id==project,book.parts.indices.contains(e),book.parts[e].id==chapter,
               book.parts[e].shots.indices.contains(i),book.parts[e].shots[i]==shot else{throw Issue("分镜已变更，请重新选择镜头。")}
         guard shot.included else{throw Issue("请先把该镜头加入成片。")}
-        guard shot.job==nil else{throw Issue("本镜已有任务，请先到任务中心核对回执，避免重复提交。")}
+        if let resume {
+            guard SavedBoardReview.read(book,e,i)==resume else{throw Issue("原任务、首帧或回执已变化，请重新核对。")}
+        }else if shot.job != nil {throw Issue("本镜已有任务，请先到任务中心核对回执，避免重复提交。")}
         guard shot.repairStart==nil,shot.qcRepair?.splitAt==nil else{throw Issue("本镜已有拆镜修复，请先续跑或处理原修复。")}
         if checkDependencies,let (n,j)=book.waitingForShot(e,i,held:[]),!book.waitingFallback(e,i) {throw Issue("接镜依赖第 \(n+1) 集第 \(j+1) 镜，请先处理该镜。")}
         return [(e,i)]
@@ -119,8 +181,11 @@ struct Drama:Identifiable,Codable,Equatable {
     var id=UUID(),title="未命名作品",long=false,width=1280,style=Looks.defaultPreset.1,boards=true
     var parts=[Chapter](),art=[ArtItem](),exports=[URL](),limit=100,retry=true
     var science:ScienceDesk?
+    // Apply the default only at creation. Old drafts without a choice keep their prior behavior.
+    static let defaultExperience=true
     var experienceEnabled:Bool?
     var excludedVisuals:String?
+    var legacyDrawing:Bool?
     var filterInk:Bool?
     var secondReview:Bool?
     var globalCaption:String?,editAdvisor:Bool?
@@ -128,6 +193,20 @@ struct Drama:Identifiable,Codable,Equatable {
     mutating func setExperience(_ on:Bool){
         experienceEnabled=on
         if on && experienceVersion==nil {experienceVersion=Evo.readConfig()?.current.number ?? 0}
+    }
+    func scriptDraft(_ script:String,title:String,segmented:Bool=false)->Self {
+        var draft=Drama(title:title,long:long,width:width,parts:Self.split(script,long:long),dynamic:true,multi:true,
+                        minimumSeconds:minimumSeconds ?? 60,sceneLock:true,lockCast:true,alignSpeech:true,smartCut:true)
+        if segmented {draft.style=style}
+        // Importing the first script completes a blank project. Respect its explicit opt-out.
+        let blank=art.isEmpty && parts.allSatisfy{$0.script.clean.isEmpty && $0.shots.isEmpty}
+        if blank,let experienceEnabled {
+            draft.experienceVersion=experienceVersion
+            draft.setExperience(experienceEnabled)
+        }else{
+            draft.setExperience(Self.defaultExperience)
+        }
+        return draft
     }
     var bindingHistory:[String]?
     var episodeCuts:[String:EpisodeCut]?
@@ -153,6 +232,7 @@ struct Drama:Identifiable,Codable,Equatable {
     var h3Policy:H3Policy?
     var intelligentSampling:Bool?
     var automaticDispatch:Bool?
+    var motionRecovery:Bool?
     var minimumSeconds:Int?
     var lookJob:UUID?,sceneSelection:Set<UUID>?
     var sceneLock:Bool?,lockCast:Bool?,alignSpeech:Bool?,smartCut:Bool?
@@ -222,6 +302,25 @@ struct Drama:Identifiable,Codable,Equatable {
         guard let t=parts[e].shots[i].media else{return false}
         return parts[e].shots[i].end <= parts[e].shots[i].usableFrames && t.signature==fingerprint(e,i) && FileManager.default.fileExists(atPath:t.url.path)
     }
+    func pictureConfirmed(_ e:Int,_ i:Int)->Bool {
+        let shot=parts[e].shots[i]
+        return shot.job==nil && acceptedShot(e,i) && (shot.manuallyAccepted || fresh(e,i))
+    }
+
+    // Scheduling can omit held or unreviewed candidates. Count the selected
+    // pictures directly so changing the repair budget cannot change approval.
+    func pictureProgress(_ range:Range<Int>)->(count:Int,reviewed:Bool) {
+        var approved=0,available=0
+        var reviewed=false
+        for e in range where parts.indices.contains(e) {
+            for (i,r) in parts[e].shots.enumerated() where r.included {
+                if r.manualOK != nil || r.takes.contains(where:{$0.inspection != nil}) {reviewed=true}
+                if pictureConfirmed(e,i) {approved+=1;available+=1}
+                else if !reviewed && r.job==nil && fresh(e,i) {available+=1}
+            }
+        }
+        return (reviewed ? approved:available,reviewed)
+    }
     func work(_ range:Range<Int>,repairing:Bool=false)->[(Int,Int)] {
         var rows=[(Int,Int)]()
         var affected=false
@@ -232,7 +331,7 @@ struct Drama:Identifiable,Codable,Equatable {
                 // 人工验收的镜头不再进入任何拍摄或修复批次；下游尾帧联动仍按它的选片计算。
                 if shot.job==nil && shot.manuallyAccepted {affected=false;continue}
                 affected=shot.job != nil || (shot.tail && affected && (shot.keepTail==nil || shot.keepTail != shot.choice)) || !fresh(e,i) || (repairing && shot.needsRepair)
-                if affected || (repairing && shot.needsSplitReview) {rows.append((e,i))}
+                if affected || (repairing && (shot.needsSplitReview || shot.needsRecoveredReview)) {rows.append((e,i))}
             }
         }
         return rows
@@ -241,7 +340,7 @@ struct Drama:Identifiable,Codable,Equatable {
         var part=Chapter(name:source.name,script:source.base.creationGoal ?? "",seconds:source.seconds)
         for cut in source.originalCuts {
             var r=Reel(prompt:source.prompts[cut.index],start:cut.start,end:cut.end,included:cut.included)
-            let take=Take(url:source.clips[cut.index],availableFrames:ShotCut.capacity(cut.index,source.clips.count,source.seconds),signature:"")
+            let take=Take(url:source.clips[cut.index],availableFrames:ShotCut.capacity(cut.index,source.clips.count,source.seconds),signature:"",generatedAt:source.base.videoDate(cut.index))
             r.takes=[take];r.choice=take.id;part.shots.append(r)
         }
         let e=parts.count
@@ -348,6 +447,8 @@ extension Project {
     var jointAttempts=[String:Result<String,Issue>]()
     var reviewing=false
     var confirmedRepairs:Int?
+    var oneVersionShot:UUID?
+    var resumingBoard:SavedBoardReview?
     var blockedH3=Set<H3Path>()
     var disabledRoutes=Set<String>()
     var currentRow:(Int,Int)?
@@ -378,7 +479,17 @@ extension Project {
     }
     var jobs:[(Int,Int)] {Array(book.work(range).prefix(trial ? 1:max(0,min(book.limit,1200))))}
     init(){
-        do{library=try DramaDB.list();if var d=library.first {d.applyBatchDefaults();book=d};saved=true}
+        do {
+            library=try DramaDB.list()
+            if var d=library.first {
+                d.applyBatchDefaults()
+                let migrated=d.migrateMandarinVoices()
+                book=d;saved = !migrated
+                if migrated {try save()}
+            }else{
+                loading=true;book.setExperience(Drama.defaultExperience);loading=false;saved=true
+            }
+        }
         catch{failure=error.localizedDescription}
     }
     func schedule(){
@@ -395,7 +506,7 @@ extension Project {
         try DramaDB.save(book)
         library.removeAll{$0.id==book.id};library.insert(book,at:0);saved=true;failure=""
     }
-    func newFilm(_ mode:String,script:String="",width:Int=1280,experience:Bool=false)throws {
+    func newFilm(_ mode:String,script:String="",width:Int=1280,experience:Bool=Drama.defaultExperience)throws {
         let quick=mode=="快速成片",long=mode=="长视频"
         let parts=quick ? [Chapter(name:"短片",script:script)]:Drama.split(script,long:long)
         var draft=Drama(title:mode,long:long,width:width,parts:parts,quick:quick,dynamic:true,multi:true,sceneLock:true,lockCast:true,alignSpeech:true,smartCut:true)
@@ -407,8 +518,10 @@ extension Project {
         if !saved{try save()}
         guard !d.parts.isEmpty else{throw Issue("该工程没有分集")}
         episode=0;focus=0;step=0;resetShootingRange()
-        loading=true;book=d;book.applyBatchDefaults();loading=false;saved = !new
-        if new{try save()}
+        var draft=d
+        let migrated=draft.migrateMandarinVoices()
+        loading=true;book=draft;book.applyBatchDefaults();loading=false;saved = !new && !migrated
+        if !saved {try save()}
         message=""
     }
     func plan(_ s:Studio,writing:FilmOptions?=nil)async throws {
@@ -587,7 +700,11 @@ extension Director {
         let original=book.parts[e].shots[parent],key=book.fingerprint(e,parent)
         let replay=try self.book.replayPlan(e,parent)
         if replay != nil && !reviewing {throw Issue.shot("屏幕倒放需要开启视频质检")}
-        let (book,i)=try self.book.renderStage(e,parent)
+        var (book,i)=try self.book.renderStage(e,parent)
+        if oneVersionShot==original.id {
+            // Trial settings live only on this render copy. Keep every explicit anchor.
+            book.prepareOneVersion(e,i)
+        }
         let r=book.parts[e].shots[i]
         guard r.start>=0,r.end>r.start,r.end<=H3Timing.maxFrames else{throw Issue("单镜出点须在 15 秒内")}
         guard !r.prompt.clean.isEmpty else{throw Issue("请补充分镜提示词")}
@@ -605,6 +722,14 @@ extension Director {
             capture=try replay.plateCheck(capture,shot:r,style:book.captureLook(e,i))
             plan=ShotDispatch(mode:"参考图视频",reason:"空屏拍摄，上一镜本地倒放",draw:nil,anchorPrior:false,target:nil)
         }
+        let motion = reviewing && replay==nil && !capture.refs.isEmpty && (!plan.anchorPrior || r.autoTail==true)
+            ? book.motionRepair(e,i,signature:key):nil
+        if r.qcRepair?.motionRound != nil && motion==nil {
+            throw Issue.shot("精准修复的来源或参考已变化，请重新预检，未提交无引导视频。")
+        }
+        if let motion {
+            plan=ShotDispatch(mode:"参考图视频",reason:motion.label,draw:nil,anchorPrior:false,target:nil)
+        }
         if plan.mode != "参考图视频" {capture.refs=[]}
         try await capture.checkBackgrounds(r,automatic:book.smartDispatch)
         guard !stop,!s.pause else{throw Issue("已暂停，未提交视频")}
@@ -612,7 +737,12 @@ extension Director {
         if let frame=r.firstFrame {
             guard !r.tail,FileManager.default.fileExists(atPath:frame.path) else{throw Issue("指定首帧与尾帧接续冲突或图片已失效")}
             if reviewing {
-                let report=try await check(s,e,parent,board:frame)
+                let report:Inspection
+                do {report=try await check(s,e,parent,board:frame)}
+                catch let bad as InvalidWriting where Client.transientWriting(bad.reason) {
+                    guard !stop,!s.pause,!Task.isCancelled else{throw CancellationError()}
+                    throw Issue.shot(SavedBoardReview.assignedPending)
+                }
                 guard report.approved else{throw FrameRejected(report:report)}
                 guard !stop,!s.pause else{throw Issue("已暂停，未提交视频")}
             }
@@ -641,10 +771,19 @@ extension Director {
             p.plannedSeconds=max(1,(r.end+23)/24)
         }
         p.shotRoute=book.shotRoute(e,i,review:reviewing).guarded(disabledRoutes)
+        if let motion {
+            p.shotRoute=ShotRoute(steps:motion.round==2 ? 20:8,reason:motion.label,family:"精准引导")
+        }
         if let route=p.shotRoute {
             p.h3Path=book.chooseH3(e,i,review:reviewing,route:route,blocked:blockedH3)
         }
         try book.stageCapture(&p,capture,e,i,anchor:file,plan:plan)
+        if let motion,motion.round>0,p.qcRepair?.motionRound==nil {
+            var repair=QualityRepair(motion.report,attempt:motion.round,steps:motion.source?.actualSteps)
+            repair?.motionRound=motion.round
+            repair?.originalChoice=motion.source?.id
+            p.qcRepair=repair
+        }
         if let replay {
             p.screenReplay=replay
             p.h3Writing?.exitPose=nil
@@ -667,6 +806,10 @@ extension Director {
             let writer=try s.unifiedWriter()
             #endif
             var input=request.data
+            if let last=r.repairAudit?.last(where:{!$0.passed}) {
+                input["上次质检定位"]=last.stage+" · "+String(last.reason.prefix(500))
+                input["修复边界"]="只修正与本次定格时刻相关的缺陷，沿用本帧名单、数量、持有人和动作段。历史中的错误形态和额外人物不进入构图。"
+            }
             for round in 1...2 {
                 guard !stop,!s.pause,!Task.isCancelled,self.book.id==book.id else{throw CancellationError()}
                 message="第 \(e+1) 集第 \(parent+1) 镜 · DeepSeek 定格构图 \(round)/2"
@@ -674,13 +817,14 @@ extension Director {
                     let reply=try await writer.client.writingReply(model:writer.model,rules:StillLayout.rules,input:input)
                     if let conflict=reply["conflict"] as? String {throw Issue.shot("构图冲突 · "+String(conflict.prefix(130)))}
                     let layout=try JSONDecoder().decode(StillLayout.self,from:json(reply))
-                    p.dispatchInfo=try request.bind(layout,to:dispatch,anchor:file,style:book.captureLook(e,i),exclusions:book.exclusionLine)
+                    p.dispatchInfo=try request.bind(layout,to:dispatch,anchor:file,style:book.captureLook(e,i),exclusions:book.exclusionLine,qwenRetry:p.stillQwen != nil && r.qcRepair?.patch==nil)
+                    if r.qcRepair?.patch==nil {request.refineQwen(&p,excluding:book.excludedVisuals)}
                     try p.validateMiddleBinding()
                     break
                 } catch is CancellationError {throw CancellationError()}
                   catch {
                     let detail=(error as? Issue)?.text ?? "定格方案未能生成或字段不完整"
-                    if round==2 {throw Issue.shot("FLUX 定格预检 · "+detail+"。仅暂停本镜，未提交绘图。")}
+                    if round==2 {throw Issue.shot(p.drawingName+" 定格预检 · "+detail+"。仅暂停本镜，未提交绘图。")}
                     input["上次未通过原因"]=detail
                 }
             }
@@ -699,9 +843,24 @@ extension Director {
         if !s.ready || (s.managed && s.connectedHost != nil && s.connectedHost==(try? s.cloudAPI().account.binding)){p.cloudID=s.boundID}
         guard !stop,!s.pause,!Task.isCancelled,self.book.id==book.id,self.book.parts.indices.contains(e),
               self.book.parts[e].shots.indices.contains(parent),self.book.parts[e].shots[parent]==original,
-              self.book.fingerprint(e,parent)==key else{throw Issue("分镜已变化或暂停，未提交视频。")}
+              self.book.fingerprint(e,parent)==key else{throw Issue(ShotConcern.pausedBeforeSubmit)}
         try await admit(s,&p,e,parent)
+        if let motion {
+            try checkRepairBudget(e,1)
+            let pins=try await prepareMotion(s,motion,view:book,refs:capture.refs,e:e,i:parent,original:original,priorAnchor:r.tail ? file:nil)
+            p.motionGuides=pins
+            p.dispatchInfo?.optionalGuide=false
+            p.creationGoal=(p.creationGoal ?? "")+" · 动作引导 "+pins.indices.map(String.init).joined(separator:" / ")
+            try p.checkMotionPlan()
+            try await admit(s,&p,e,parent)
+        }
         try reserve(e)
+        if reviewing,p.drawingFrame,p.stillQwen != nil,let draw=p.dispatchInfo?.draw,
+           let audit=original.repairAudit?.last(where:{$0.stage==(draw == .middle ? "中间帧":draw.rawValue)}),
+           audit.passed,let source=s.jobs.first(where:{$0.id==audit.job}),
+           try p.reuseGuide(from:source,audit:audit) {
+            message=p.stillPick ?? "引导帧待复检"
+        }
         try p.save()
         self.book.parts[e].shots[parent].job=p.id
         try save()
@@ -768,6 +927,15 @@ extension Director {
             s.shotBatch?.label=book.parts[e].name+" · 镜头 "+String(i+1)+" · 本批第 "+String(n+1)+" 镜"
             s.shotBatch?.currentStart=rowStart
             var current=book.parts[e].shots[i]
+            if !single,current.exhaustedGuide(s.jobs,limit:repairLimit,key:book.fingerprint(e,i)) {
+                let note="本镜输入未变，已用完引导帧重做次数。请调整分镜或参考图，或选中本镜单独重拍。"
+                productionLine.mark(trackingID,.blocked,note)
+                s.shotBatch?.problemIDs.insert(trackingID)
+                s.shotBatch?.finish(false,elapsed:0)
+                problems+=1
+                try holdShot(e,i,current.status)
+                continue
+            }
             if let (n,j)=book.waitingForShot(e,i,held:held) {
                 if book.waitingFallback(e,i) {
                     let upstream="第 \(n+1) 集第 \(j+1) 镜"
@@ -821,14 +989,27 @@ extension Director {
             }
             // A resumed failed take keeps its spent attempts. A deliberate new
             // repair plan has its own confirmed allowance.
-            var repairs=current.qcRepair?.attempt ?? (!single && current.needsRepair && book.fresh(e,i) ? current.media?.qcRepair?.attempt ?? 0:0)
+            var repairs=current.qcRepair?.attempt ?? (!single && (current.needsRepair || (reviewing && current.needsRecoveredReview)) && book.fresh(e,i) ? current.media?.qcRepair?.attempt ?? 0:0)
             repairLoop: while true {
+            var preflightReceipts:Set<String>?
             if stop || s.pause {break}
 
             message="\(n+1)/\(batch.count) · "+book.parts[e].name+" · 镜头 \(i+1)"
             do {
                 let candidate=book.parts[e].shots[i]
                 // A paused final review must never cost a third video submission.
+                if !single,(reviewing || FilmReport.incomplete(candidate.status)),candidate.needsRecoveredReview,book.fresh(e,i) {
+                    guard reviewing else{throw Issue.shot(FilmReport.waiting)}
+                    message="第 \(e+1) 集第 \(i+1) 镜 · 复核已下载视频"
+                    let report=try await check(s,e,i)
+                    if report.approved {
+                        productionLine.mark(trackingID,.done)
+                        s.shotBatch?.finish(true,elapsed:Date().timeIntervalSince(rowStart))
+                        break repairLoop
+                    }
+                    guard report.verdict=="fail",book.parts[e].shots[i].needsRepair else{throw Issue.shot("下载片待复核 · "+report.reason)}
+                    continue repairLoop
+                }
                 if !single,candidate.needsSplitReview,book.fresh(e,i) {
                     guard reviewing else{throw Issue("拆镜已合成，请开启视觉质检后继续。")}
                     let report=try await check(s,e,i)
@@ -855,6 +1036,12 @@ extension Director {
                     catch is CancellationError {throw CancellationError()}
                     catch {throw Issue.shot("联合修复未通过 · "+error.localizedDescription)}
                 }
+                if let fix=candidate.qcRepair,fix.motionRound != nil,candidate.job==nil,!single {
+                    guard reviewing,Recovery.shared.enabled,fix.attempt<=repairLimit else{
+                        throw Issue.shot("精准引导续拍超出当前重做上限或修复未开启，已保留原片和引导图。")
+                    }
+                    try checkRepairBudget(e,1)
+                }
                 if let fix=candidate.qcRepair,fix.splitAt != nil {
                     guard reviewing,Recovery.shared.enabled,book.smartDispatch else{throw Issue("拆镜续拍需要开启智能调度、视觉质检与修复。")}
                     if candidate.job==nil {
@@ -870,16 +1057,59 @@ extension Director {
                     if !book.acceptedShot(n,j) {throw Issue.shot("上一个镜头尚未通过质检")}
                 }
                 var p:Project
+                if let proof=resumingBoard {
+                    guard single,reviewing,oneVersionShot==trackingID,proof==SavedBoardReview.read(book,e,i) else{
+                        throw Issue.shot("原分镜、首帧或回执已变化，停止续检。")
+                    }
+                    try book.requireJointPass(e,i)
+                }
                 if let id=book.parts[e].shots[i].job {
                     guard let stored=Project.read().first(where:{$0.id==id}) else{throw Issue("任务记录缺失，需核对原任务。")}
-                    if !libraryChecked && !stored.completed && stored.receipt==nil {
+                    if let proof=resumingBoard {
+                        guard stored.awaitingStillReview,stored.id==proof.job,stored.cloudID==s.boundID,!s.boundID.isEmpty,
+                              try PictureReview.hash(stored.file)==proof.record,try PictureReview.hash(stored.board(0))==proof.frame else{
+                            throw Issue.shot("原任务状态或优云实例已变化，已停止续检。")
+                        }
+                        try stored.verifyImages(boardOnly:true)
+                    }
+                    let repairPorts=stored.legacyPortFailure
+                    if !repairPorts {try stored.checkReceipt()}
+                    if !libraryChecked && !stored.completed && (stored.receipt==nil || repairPorts) {
                         try await prepareLibrary(s,budget:options.proposed(for:book,scope:range).pictures)
                         libraryChecked=true
                     }
                     p=stored
                     repairs=max(repairs,p.qcRepair?.attempt ?? 0)
+                    if repairPorts {
+                        guard !single,reviewing,book.retry,Recovery.shared.enabled,
+                              p.cloudID==s.boundID,!s.boundID.isEmpty,
+                              p.flowProject==nil || p.flowProject==book.id else{
+                            throw Issue.shot("旧版九图任务需从原工程开启质检和自动修复后续跑，已保留回执。")
+                        }
+                        var corrected=book
+                        corrected.parts[e].shots[i].attempts=0
+                        try corrected.requireJointPass(e,i)
+                        if p.directorKey != corrected.fingerprint(e,i) {
+                            // The old failure is final but the direction has changed. Keep the
+                            // failed project intact and send the current shot through makeJob.
+                            guard p.qcRepair?.splitAt==nil,candidate.job==id,
+                                  !stop,!s.pause,!Task.isCancelled else{throw Issue.shot("旧任务的分镜已变化，请核对接续。")}
+                            var revised=corrected.parts[e].shots[i]
+                            revised.failedParts=(revised.failedParts ?? [])+[id]
+                            revised.job=nil
+                            revised.status="旧版九图任务已确认失败，按最新分镜重新预检"
+                            book.parts[e].shots[i]=revised
+                            try save()
+                            continue repairLoop
+                        }
+                        try p.verifyImages(boardOnly:false)
+                        try p.repairLegacyPorts()
+                        let route=corrected.shotRoute(e,i,review:reviewing).guarded(disabledRoutes)
+                        p.shotRoute=route
+                        p.h3Path=corrected.chooseH3(e,i,review:reviewing,route:route,blocked:blockedH3)
+                    }
                     // Never replace a submitted graph, including one with an unknown receipt.
-                    if p.canRefreshCapture {
+                    if p.canRefreshCapture,p.motionGuides==nil {
                         guard p.directorKey==book.fingerprint(e,i) else{throw Issue.shot("未提交任务与当前镜头不一致，请核对旧任务后重新预检")}
                         try book.requireJointPass(e,i)
                         try await p.refreshCapture(book,e,i)
@@ -889,12 +1119,31 @@ extension Director {
                         if p.videoSeed==nil {p.videoSeed=Int.random(in:1...2147483647)}
                     }
                     try await admit(s,&p,e,i)
+                    if repairPorts {
+                        guard !stop,!s.pause,!Task.isCancelled,book.parts[e].shots[i].job==id,
+                              let latest=Project.read().first(where:{$0.id==id}),latest.legacyPortFailure,
+                              latest.receipt==stored.receipt else{throw Issue.shot("任务状态已变化，请核对原任务。")}
+                        try reserve(e)
+                        try p.save()
+                        book.parts[e].shots[i].attempts=0
+                        book.parts[e].shots[i].status=p.status
+                        try save()
+                        Recovery.shared.note("第 \(e+1) 集第 \(i+1) 镜","旧版九图端口已修正","保留原回执与引导帧，按当前调度续拍",1)
+                    }
                 }else{
                     if !libraryChecked {
                         try await prepareLibrary(s,budget:options.proposed(for:book,scope:range).pictures)
                         libraryChecked=true
                     }
-                    p=try await makeJob(s,e,i)
+                    let prior=single ? (try? Set(s.outstanding().map(\.receiptKey))):nil
+                    do {p=try await makeJob(s,e,i)}
+                    catch {
+                        if (error as? FrameRejected)?.report.verdict=="fail" ||
+                            (error as? PictureBlocked)?.result.verdict=="fail" {
+                            preflightReceipts=prior
+                        }
+                        throw error
+                    }
                 }
                 while !p.completed {
                     if stop || s.pause{break}
@@ -924,7 +1173,7 @@ extension Director {
                         }
                         try checkRepairBudget(e,1)
                         let advice=try await repairAdvice(s,e,i,refused.report,job:p,stage:stage,previous:p.qcRepair,used:repairs,limit:repairLimit)
-                        if var fix=QualityRepair(advice,attempt:repairs+1,steps:nil,board:true) {
+                        if var fix=QualityRepair(book.namedRepair(advice,e,i),attempt:repairs+1,steps:nil,board:true) {
                             if let why=fix.stopReason(after:p.qcRepair){throw Issue.shot(stage+"未通过 · "+why+" · "+refused.report.reason)}
                             fix.rejectedStage=p.dispatchInfo?.draw
                             if p.drawsMiddle,let frame=p.middleGuide?.index {
@@ -948,7 +1197,7 @@ extension Director {
                         }
                         throw refused
                     } catch {
-                        guard !single,book.retry,let issue=error as? Issue,issue.text.hasPrefix("云端明确返回了失败"),
+                        guard !single,book.retry,let issue=error as? Issue,!issue.isolatedShot,issue.text.hasPrefix("云端明确返回了失败"),
                               book.parts[e].shots[i].attempts<3,
                               var failed=Project.read().first(where:{$0.id==p.id}),let receipt=failed.receipt,failed.confirmedFailure==receipt else{throw error}
                         let oom=issue.text.contains("显存不足")
@@ -975,7 +1224,7 @@ extension Director {
                     }
                 }
                 guard p.completed else{break}
-                var t=Take(url:p.clip(0),styleUsed:book.look(book.parts[e].shots[i]),availableFrames:p.nativeFrames.map{_ in min(360,p.totalSeconds*24)},signature:p.directorKey ?? "",job:p.id,guidedEnd:p.endGuide != nil ? true:nil,qcRepair:p.qcRepair,actualSteps:p.renderedSteps)
+                var t=Take(url:p.clip(0),styleUsed:book.look(book.parts[e].shots[i]),availableFrames:p.nativeFrames.map{_ in min(360,p.totalSeconds*24)},signature:p.directorKey ?? "",job:p.id,guidedEnd:p.endGuide != nil || p.motionGuides != nil ? true:nil,motionIndices:p.motionGuides?.indices,qcRepair:p.qcRepair,actualSteps:p.renderedSteps,generatedAt:p.videoDate(0))
                 if let replay=p.screenReplay {
                     message="合成屏幕倒放 · 核对四角、停格和源片"
                     do {
@@ -1016,6 +1265,9 @@ extension Director {
                     }
                     if p.actualH3 == .original,let family=routeFailures.disabled(report,steps:p.renderedSteps,route:p.shotRoute,shot:r.id) {
                         disabledRoutes.insert(family)
+                    }
+                    if !report.approved,oneVersionShot==trackingID {
+                        throw Issue.shot("单版试修未通过 · "+report.reason)
                     }
                     let advice=try await repairAdvice(s,e,i,report,job:p,stage:"视频",previous:p.qcRepair,used:repairs,limit:repairLimit)
                     if !report.approved,try queueQualityRepair(e,i,advice,previous:p.qcRepair,steps:p.renderedSteps,
@@ -1071,7 +1323,7 @@ extension Director {
                 book.parts[e].shots[i].status=error.localizedDescription
                 try save()
                 s.jobs=Project.read()
-                let local=(error as? Issue)?.isolatedShot==true || (error as? FrameRejected)?.report.verdict=="fail"
+                let local=RepairLadder.shotOnly(error)
                 // 批次内单镜失败（含质检未通过、需修复、下载或回执类异常）先记为待处理，
                 // 其余独立镜头继续拍完；已有任务号的镜头保留原任务，续跑只核对不重复提交。
                 switch RepairLadder.batchOutcome(single:single,local:local,hasJob:book.parts[e].shots[i].job != nil,
@@ -1091,7 +1343,7 @@ extension Director {
                     if single {
                         try holdShot(e,i,prefix+error.localizedDescription)
                         message="第 \(e+1) 集第 \(i+1) 镜 · "+error.localizedDescription
-                        throw HeldCapture(reason:message)
+                        throw HeldCapture(reason:message,preflightReceipts:preflightReceipts)
                     }
                     if local,automated,batch.count>1 {
                         let group=ShotConcern.classify(error.localizedDescription,waiting:false)
@@ -1130,7 +1382,7 @@ extension Director {
             message+=s.idleWatch==nil ? " · 请核对云端未完成任务":" · 等待连续空闲"
         }
         if !deferred.isEmpty,!stop,!s.pause {
-            message+="\n"+issues.map{$0.location+" · "+$0.reason}.joined(separator:"\n")+"\n其余可执行镜头已先处理。请在分镜与拍摄的「问题待处理」中集中定位，复核后续跑；已有任务回执的镜头不会重复提交。"
+            message+="\n"+issues.map{$0.location+" · "+$0.reason}.joined(separator:"\n")+"\n其余可执行镜头已先处理。请到任务中心的「问题待处理」定位，复核后续跑；已有任务回执的镜头不会重复提交。"
             s.status=message
             throw Issue(message)
         }
@@ -1445,7 +1697,8 @@ extension Director {
         guard a.pendingImage != nil || !text.clean.isEmpty else{throw Issue.asset("请填写「"+a.name+"」的标准图提示词或恢复自动生成。")}
         var p=Project(address:s.ready ? s.client?.root.absoluteString ?? "":Studio.loop,shots:[text],width:book.width,mode:"文生图")
         if !s.ready || (s.managed && s.connectedHost != nil && s.connectedHost==(try? s.cloudAPI().account.binding)){p.cloudID=s.boundID}
-        p.api=try json(format.graph(text,seed:Int.random(in:1...2147483647),alternateProp:level==2 && book.animeProp(a)))
+        p.stillQwen=book.qwen
+        p.api=try json(format.graph(text,seed:Int.random(in:1...2147483647),alternateProp:level==2 && book.animeProp(a),qwen:p.qwen))
         if book.animeProp(a) {p.propRepairLevel=level}
         p.propAttempt=book.platePlan(a) ?? book.propPlan(a)
         p.remedy=remedy
@@ -1574,7 +1827,7 @@ extension Director {
                     guard let i=book.parts[e].shots.firstIndex(where:{$0.job==p.id}),
                           book.fingerprint(e,i)==signature else{continue}
                     var r=book.parts[e].shots[i]
-                    let take=Take(url:p.clip(0),styleUsed:book.look(r),availableFrames:p.nativeFrames.map{_ in min(360,p.totalSeconds*24)},signature:signature,job:p.id,guidedEnd:p.endGuide != nil ? true:nil,qcRepair:p.qcRepair,actualSteps:p.renderedSteps)
+                    let take=Take(url:p.clip(0),styleUsed:book.look(r),availableFrames:p.nativeFrames.map{_ in min(360,p.totalSeconds*24)},signature:signature,job:p.id,guidedEnd:p.endGuide != nil || p.motionGuides != nil ? true:nil,motionIndices:p.motionGuides?.indices,qcRepair:p.qcRepair,actualSteps:p.renderedSteps,recovered:true,generatedAt:p.videoDate(0))
                     r.takes.append(take);r.choice=take.id;r.job=nil;r.keepTail=nil;r.repair=nil;r.qcRepair=nil;r.attempts=0;r.status="已恢复下载"
                     book.parts[e].shots[i]=r;try save();restored+=1
                 }
@@ -1621,7 +1874,10 @@ struct EpisodeCut:Codable,Equatable {
         var bytes=try encoder.encode(book.parts[e])
         let flags=[burn,book.filterInk != false,book.exportStems==true,book.matchTone==true,book.smartCut==true,book.alignSpeech==true]
         bytes.append(try encoder.encode(flags))
-        bytes.append(try encoder.encode([book.alignSpeech==true ? "4.49.37":"4.46.1",book.globalCaption ?? "",book.title,String(book.width),String(e)]))
+        if book.parts[e].shots.contains(where:{$0.included && $0.media?.job != nil && ($0.caption.clean.isEmpty || $0.usesGeneratedDub)}) {
+            bytes.append(Data("location-speech-2".utf8))
+        }
+        bytes.append(try encoder.encode([book.alignSpeech==true ? "4.50.29":"4.46.1",book.globalCaption ?? "",book.title,String(book.width),String(e)]))
         bytes.append(try encoder.encode(book.art.filter(\.vocal)))
         return SHA256.hash(data:bytes).map{String(format:"%02x",$0)}.joined()
     }
@@ -1806,7 +2062,8 @@ extension Director {
             }else{
                 p=Project(address:s.ready ? s.client?.root.absoluteString ?? "":Studio.loop,shots:[text],width:book.width,mode:"文生图")
                 if !s.ready || (s.managed && s.connectedHost != nil && s.connectedHost==(try? s.cloudAPI().account.binding)){p.cloudID=s.boundID}
-                p.api=try json(format.graph(text,seed:Int.random(in:1...2147483647)))
+                p.stillQwen=book.qwen
+                p.api=try json(format.graph(text,seed:Int.random(in:1...2147483647),qwen:p.qwen))
                 p.png=true;p.stillFormat=format;p.creationGoal=stage+" · 第 \(side+1) 组"
                 try p.save()
                 item.groupJobs=(item.groupJobs ?? [])+[p.id]

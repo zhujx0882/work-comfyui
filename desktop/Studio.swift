@@ -21,7 +21,15 @@ extension Project {
 }
 
 @MainActor final class Studio:ObservableObject {
-    @Published var tab=6
+    @Published var tab=6 {
+        didSet {if oldValue==1 && tab != 1 {taskIssueBook=nil}}
+    }
+    @Published var taskIssueBook:UUID?
+    @Published var taskIssueSelection:UUID?
+    func showTaskIssues(_ book:UUID) {
+        taskIssueBook=book
+        tab=1
+    }
     @Published var address=UserDefaults.standard.string(forKey:"server") ?? ""
     @Published var gateway=""
     @Published var writerList:[WriterModel]?
@@ -96,6 +104,7 @@ extension Project {
     @Published var stillFormat=StillFormat.landscape
     @Published var fluxSeedText=""
     @Published var englishFlux=false
+    @Published var stillExclusions=""
     var lastFluxSeed:Int? {
         for job in jobs where job.mode=="文生图" && job.stillFormat != nil && job.guideRecipe==nil {
             if let seed=job.workflowCalls?.last?.seed ?? job.videoSeed {return seed}
@@ -437,7 +446,8 @@ extension Project {
         if !ready || (managed && connectedHost != nil && connectedHost==(try? cloudAPI().account.binding)) {p.cloudID=boundID}
         if drawing {
             let seed=try Self.fluxSeed(fluxSeedText)
-            var graph=stillFormat.graph(text[0],seed:seed)
+            p.stillQwen=QwenStill(stillExclusions)
+            var graph=stillFormat.graph(text[0],seed:seed,qwen:p.qwen)
             // Stable randomness must not make two jobs share a recovery filename.
             if !fluxSeedText.clean.isEmpty,var node=graph["12"] as? Obj,var args=node["inputs"] as? Obj {
                 args["filename_prefix"]="Zhijia/Still_"+String(Int.random(in:1...2147483647))
@@ -480,6 +490,7 @@ extension Project {
             p.seconds=seconds
             if !imitation {p.visualGuide=visualGuide.clean;p.storyAssets=assets}
             if makeBoards {p.mode="分镜视频"}
+            if p.usesBoards {p.stillQwen=QwenStill(stillExclusions)}
             if imitation {
                 p.adaptation=adaptation
             }else if mode != "文生视频" {
@@ -503,7 +514,7 @@ extension Project {
         if preparePosts && !customMode {p.autoPost=true}
         pending=p
     }
-    func graph(_ p:Project,cat:Catalog,image:String?,endImage:String?=nil,startImage:String?=nil,middleImage:String?=nil) throws ->Obj {
+    func graph(_ p:Project,cat:Catalog,image:String?,endImage:String?=nil,startImage:String?=nil,middleImage:String?=nil,motionImages:[String]=[]) throws ->Obj {
         if p.evoLab==true && p.png != true {
             return try LabVideo.graph(p,models:cat.selected())
         }
@@ -520,6 +531,10 @@ extension Project {
         }
         let m=try cat.videoModels(p)
         var result=m.graph(p.guided(p.shots[p.cursor]),p.width,image:image,seed:p.videoSeed ?? Int.random(in:1...2147483647),ref:p.mode=="参考图视频",more:p.remotePictures ?? [],frames:p.nativeFrames ?? 124,finalPrompt:p.promptForVideo(p.cursor))
+        if let motion=p.motionGuides {
+            try p.checkMotionPlan()
+            try motion.apply(&result,files:motionImages,length:p.nativeFrames ?? 124)
+        }
         if p.anchorsStart {
             try EndGuide(file:p.board(0),index:0).apply(&result,remote:p.drawsRefStart ? startImage:image,frames:p.nativeFrames ?? 124,opening:true)
         }
@@ -561,6 +576,7 @@ extension Project {
     }
     func execute(_ source:Project,recoverOnly:Bool=false) async throws {
         var initial=source
+        try initial.checkReceipt()
         try initial.validateRevision()
         if !recoverOnly,initial.receipt==nil,!initial.completed,initial.api==nil,
            initial.cursor<initial.shots.count,FlowVersions.retired(initial.flowEdition) {
@@ -577,6 +593,13 @@ extension Project {
                 cat=try await customCatalog(["end":["class_type":EndGuide.node] as Obj],cat,c)
             }
             do {
+                if let motion=initial.motionGuides {
+                    try initial.checkMotionPlan()
+                    for frame in motion.frames {
+                        _=try GuideRecipe.pixels(frame.file)
+                        try frame.validate(cat,frames:initial.nativeFrames ?? 124,opening:frame.index==0)
+                    }
+                }
                 if let mid=initial.middleGuide {
                     if !initial.drawsMiddle || !initial.drawingFrame {_=try GuideRecipe.pixels(mid.file)}
                     guard mid.index<(initial.endGuide?.index ?? initial.nativeFrames ?? 124) else{throw Issue("中间关键帧需在尾帧之前")}
@@ -604,7 +627,7 @@ extension Project {
             let frame=initial.boardGraph()
             cat=try await customCatalog(frame,cat,c)
             do {try cat.validate(frame)}
-            catch {guard initial.omitOptionalGuide("辅助绘图节点或模型不匹配") else{throw error}}
+            catch {guard initial.qwen==nil,initial.omitOptionalGuide("辅助绘图节点或模型不匹配") else{throw error}}
             try cat.validate(graph(initial,cat:cat,image:"check.png",endImage:"check-end.png",startImage:"check-start.png",middleImage:"check-middle.png"))
         }
         if !directing {editing=false;pause=false;tab=1}
@@ -640,13 +663,25 @@ extension Project {
                 var startImage:String?
                 var boardImages=[String]()
                 if p.usesBoards && !board {
+                    if p.reusedGuide != nil && (!directing || frameCheck==nil) {
+                        throw Issue.shot("复用引导帧需要重新质检，请从分镜与拍摄续跑")
+                    }
                     if p.dispatchInfo?.patch != nil && (!directing || frameCheck==nil) {
                         throw Issue.shot("局部重绘图未复检，请回到分镜与拍摄续跑")
                     }
                     let boardFile=p.board(p.cursor)
-                    let before=try PictureReview.hash(boardFile)
+                    let originalHash=try PictureReview.hash(boardFile)
+                    var before=originalHash
                     if let frameCheck,directing {
-                        let review=try await frameCheck(p.board(p.cursor))
+                        status=label+" · 已保存引导帧，正在质检，尚未提交本镜视频"
+                        var review=try await frameCheck(boardFile)
+                        if !pause,!Task.isCancelled,Recovery.shared.enabled,let spare=p.stillReserve,
+                           try p.tryAlternateStill(review,reviewed:originalHash) {
+                            before=spare.alternateHash
+                            p.status=label+" · 首选未通过，复核同批备用帧"
+                            try checkpoint(p)
+                            review=try await frameCheck(boardFile)
+                        }
                         if !review.approved {throw FrameRejected(report:review,ending:p.drawsEnd,middle:p.drawsMiddle)}
                     }else if p.requiresImageReview {
                         guard selectedWriter?.kind == .vision else{throw Issue("图片质检需要图文模型")}
@@ -657,7 +692,7 @@ extension Project {
                         let service=writer.client
                         #endif
                         let report=try await Recovery.shared.retry(.review,"视频关键帧",stop:{pause}) {
-                            guard !pause,try PictureReview.hash(boardFile)==before else{throw CancellationError()}
+                            guard !pause,try PictureReview.hash(boardFile)==originalHash else{throw CancellationError()}
                             return try await service.judgePicture(boardFile,context:"视频关键帧 "+p.shots[p.cursor],anchors:[],model:writer.model)
                         }
                         guard report.approved else{throw PictureBlocked(result:report,name:"关键帧")}
@@ -698,7 +733,8 @@ extension Project {
                     if p.guideRecipe?.kind == .wardrobe {
                         guard paths.count==2 else{throw Issue("FLUX 换装需要服装图和遮罩。")}
                     }else if p.guideRecipe != nil {
-                        guard paths.count==1,cat.nodes["TextEncodeQwenImage21"] != nil else{throw Issue("请检查千问双图节点和第二张参考图")}
+                        guard (1...(p.guideRecipe?.motionEdit==true ? 8:1)).contains(paths.count),
+                              cat.nodes[QwenStill.node] != nil else{throw Issue("请检查千问节点和参考图数量")}
                     }else{
                         guard paths.count<=8,p.mode=="参考图视频",cat.nodes["MiniMaxH3ReferenceToVideo"] != nil else{throw Issue("请检查 H3 多参考节点和图片数量")}
                     }
@@ -728,6 +764,15 @@ extension Project {
                     if count<124 {p.nativeFrames=count;p.seconds=target}
                 }
                 if !board {try cat.validateDuration(p)}
+                var motionImages=[String]()
+                if !board,let motion=p.motionGuides {
+                    for frame in motion.frames {
+                        guard !pause,!Task.isCancelled else{throw CancellationError()}
+                        let name=label+" · 动作引导第 \(frame.index) 帧"
+                        p.status=name;try checkpoint(p)
+                        motionImages.append(try await uploadImage(c,frame.file,name))
+                    }
+                }
                 var endImage:String?,middleImage:String?
                 if !board,let mid=p.middleGuide {
                     guard !pause else{break}
@@ -738,9 +783,9 @@ extension Project {
                     p.status=label+" · 上传目标尾帧";try checkpoint(p)
                     endImage=try await uploadImage(c,guide.file,label+" · 末帧")
                 }
-                var g=try board ? p.boardGraph(boardImages):graph(p,cat:cat,image:p.remoteImage,endImage:endImage,startImage:startImage,middleImage:middleImage)
+                var g=try board ? p.boardGraph(boardImages):graph(p,cat:cat,image:p.remoteImage,endImage:endImage,startImage:startImage,middleImage:middleImage,motionImages:motionImages)
                 if !board && p.needsGuideNode && cat.nodes[EndGuide.node]==nil {cat=try await customCatalog(g,cat,c)}
-                p.videoToken=nil;p.cleanupRequested=nil;p.confirmedFailure=nil
+                p.videoToken=nil;p.cleanupRequested=nil;p.confirmedFailure=nil;p.failureDetail=nil
                 if !board,p.api==nil,p.png != true,tunnel != nil,c.root.absoluteString==Self.loop,
                    var node=g["17"] as? Obj,node["class_type"] as? String=="SaveVideo",var inputs=node["inputs"] as? Obj {
                     let token=UUID()
@@ -765,7 +810,7 @@ extension Project {
                 began=Date()
                 p.stages=times.summary
                 if p.guideRecipe != nil {p.api=try json(g)}
-                let (payload,delivery)=try p.preparedRequest(g,id:uuid,boardImages:boardImages,start:startImage,end:endImage,middle:middleImage)
+                let (payload,delivery)=try p.preparedRequest(g,id:uuid,boardImages:boardImages,start:startImage,end:endImage,middle:middleImage,motionImages:motionImages)
                 try p.verifyImages(boardOnly:board)
                 if p.evoLab==true,let limit=p.labDeadline,Date()>=limit {
                     throw Issue("实验提交窗口已结束，未发送新任务")
@@ -806,10 +851,10 @@ extension Project {
                         if recoverOnly {throw Issue("连接中断，已保留回执")}
                         c=try await reconnect(p,previous:c)
                     }
-                    var output:Obj?,cloudGraph:Obj?
-                    do {(output,cloudGraph)=try await c.result(id,png:board || p.png==true)}
+                    var output:Obj?,cloudGraph:Obj?,generatedAt:Date?
+                    do {(output,cloudGraph,generatedAt)=try await c.result(id,png:board || p.png==true)}
                     catch let issue as Issue where issue.text.hasPrefix("云端明确返回了失败") {
-                        p.confirmedFailure=id;p.status=issue.text;try checkpoint(p);throw issue
+                        p.confirmedFailure=id;p.failureDetail=issue.text;p.status=issue.text;try checkpoint(p);throw issue
                     }
                     var queueState:String?
                     if output==nil {
@@ -829,8 +874,11 @@ extension Project {
                         }
                         if downloadStart==nil {
                             if !board,let k=p.workflowCalls?.indices.last,p.workflowCalls?[k].frames != nil,
-                               p.workflowCalls?[k].delivery?.taskID==id,source.receipt==nil,offline==0 {
-                                p.workflowCalls?[k].gpuSeconds=Date().timeIntervalSince(began)
+                               p.workflowCalls?[k].delivery?.taskID==id {
+                                if let generatedAt {p.workflowCalls?[k].generatedAt=generatedAt}
+                                if source.receipt==nil,offline==0 {
+                                    p.workflowCalls?[k].gpuSeconds=Date().timeIntervalSince(began)
+                                }
                             }
                             times.end(label+"排队与生成",from:began)
                             downloadStart=Date();phaseStart=downloadStart
@@ -853,7 +901,7 @@ extension Project {
                         }
                         if offline>0 {Recovery.shared.note(label+" · "+String(id.prefix(8)),"原回执文件已核验","已恢复",offline)}
                         if board {
-                            // 多候选：每张先存为“候选-N”，最后一张到齐后本地择优写入分镜图，只送一张去质检。
+                            // 多候选：每张先存为“候选-N”，最后一张到齐后本地择优写入分镜图，先检首选。
                             if let seeds=p.stillSeeds,seeds.count>1 {
                                 let done=p.stillDone ?? 0
                                 let slot=p.stillCandidate(done)
@@ -861,8 +909,9 @@ extension Project {
                                 try FileManager.default.moveItem(at:temp,to:slot)
                                 times.end(label+" 候选 \(done+1)/\(seeds.count) 下载校验",from:download)
                                 p.stillDone=done+1;p.receipt=nil
-                                if done+1<seeds.count && !pause {
+                                if done+1<seeds.count {
                                     p.stages=times.summary;p.status=label+" 候选 \(done+1)/\(seeds.count) 已保存";try checkpoint(p)
+                                    if pause {break outer}
                                     continue outer
                                 }
                                 try p.pickStillCandidate(into:target)
@@ -885,10 +934,10 @@ extension Project {
                         } else {try FileManager.default.moveItem(at:temp,to:target)}
                         times.end("第 \(index) 镜下载校验",from:download)
                         p.stages=times.summary
-                        if p.usesBoards {p.boardReady=nil;p.remoteImage=nil;p.stillSeeds=nil;p.stillDone=nil}
+                        if p.usesBoards {p.boardReady=nil;p.remoteImage=nil;p.stillSeeds=nil;p.stillDone=nil;p.stillReserve=nil}
                         let downloaded=p.clip(p.cursor)
                         let cleanupToken=p.cleanupToken()
-                        p.cursor+=1;p.receipt=nil;p.videoToken=nil;p.cleanupRequested=nil;p.confirmedFailure=nil;p.skipReusedShots();p.status="已保存 \(p.cursor) / \(p.shots.count) 镜";try checkpoint(p)
+                        p.cursor+=1;p.receipt=nil;p.videoToken=nil;p.cleanupRequested=nil;p.confirmedFailure=nil;p.failureDetail=nil;p.skipReusedShots();p.status="已保存 \(p.cursor) / \(p.shots.count) 镜";try checkpoint(p)
                         if let token=cleanupToken,let session=tunnel{
                             cleanupInfo="已保留云端副本 · 未满足清理条件"
                             if (try? await c.idle())==true,session===tunnel,

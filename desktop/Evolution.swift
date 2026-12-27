@@ -61,6 +61,7 @@ struct EvoRelease:Codable,Identifiable {
 }
 struct EvoConfig:Codable {
     var enabled=true,observe=false,experiment=true,minutes=120
+    var reviewLabPairs:Bool?
     var versions=[EvoRelease(number:0,active:[],note:"基线 · 使用原有生产策略")]
     var pins=[String:Int](),themes=[String:String]()
     var current:EvoRelease {versions.last!}
@@ -945,14 +946,18 @@ struct EditLane:Hashable {
 
 
 extension Evo {
-    static func recordShot(_ a:ShotAudit,shot:UUID,style:String,name:String){
+    static func recordShot(_ a:ShotAudit,shot:UUID,style:String,name:String,
+                           pins:[Int]=[],steps:Int?=nil,seconds:Double?=nil,evidence:[ActionEvidence]=[]){
         queue.async {
             guard let db=try? EvoDB(),(try? db.config().enabled)==true else{return}
             let key="shotQC:"+a.job.uuidString+":"+a.stage
-            let detail="第 \(a.round) 轮 · "+a.method+" · "+a.change+"\n"+a.reason
+            let route=pins.isEmpty ? a.method:"AddGuide · \(pins.count) 帧 · "+(steps.map{"\($0) 步"} ?? "待核实")
+            let timing=pins.isEmpty ? "":"\n"+route+" · "+pins.map{"#\($0)"}.joined(separator:" / ")
+            let detail="第 \(a.round) 轮 · "+a.method+" · "+a.change+timing+"\n"+a.reason
+                + evidence.map{"\n"+$0.summary}.joined()
             let fact=EvoFact(id:key,stage:a.round==0 ? .check:.repair,title:name+" · "+a.stage,
-                             group:shot.uuidString,style:style,genre:a.method,result:a.passed ? "通过":"失败",
-                             detail:detail,comparisonScene:a.stage,topics:[.recovery])
+                             group:shot.uuidString,style:style,genre:route,result:a.passed ? "通过":"失败",
+                             detail:detail,seconds:seconds,comparisonScene:a.stage,topics:[.recovery])
             try? db.fact(fact)
         }
     }

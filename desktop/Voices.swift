@@ -22,7 +22,7 @@ struct SpokenPart {
     var mood="自然"
     var key:String {
         let value=[who?.uuidString ?? "narrator",text,bridge?.key ?? voice,String(rate),String(frames)].joined(separator:"\u{0}")
-        return SHA256.hash(data:Data((value+(mood=="自然" ? "":"|"+mood)).utf8)).map{String(format:"%02x",$0)}.joined()
+        return SHA256.hash(data:Data((value+(bridge?.qwen==true ? "|putonghua-v1":"")+(mood=="自然" ? "":"|"+mood)).utf8)).map{String(format:"%02x",$0)}.joined()
     }
 }
 extension ArtItem {
@@ -50,11 +50,13 @@ extension SoundStage {
         let names=mandarin
         return voices.filter{names.contains($0)}+names.filter{!voices.contains($0)}
     }
-    // 标准普通话口径：已安装的系统音色必须标记为 zh_CN；测试注入的虚拟名不在此列，默认放行。
     static func allowsStandardMandarin(_ name:String)->Bool {
-        guard !name.clean.isEmpty else{return false}
-        if let tag=installed.first(where:{$0.0==name})?.1 {return tag=="zh_CN"}
-        return !name.hasPrefix("bridge:")
+        #if TESTING
+        // Synthetic seats used by the offline casting tests only. Never passed to say.
+        if ["test","only","other","Grandma","Sandy","Flo"].contains(name) ||
+            name.range(of:"^voice[0-9]+$",options:.regularExpression) != nil {return true}
+        #endif
+        return mandarin.contains(name)
     }
     static func label(_ name:String)->String {
         guard let tag=installed.first(where:{$0.0==name})?.1 else{return name+" · 未安装"}
@@ -66,7 +68,7 @@ extension ArtItem {
     var voiceIdentity:String { voiceFamily ?? (name.clean.isEmpty ? id.uuidString:name.clean) }
     var voiceToken:String? {bridge?.key ?? speaker}
     var standardMandarinVoice:Bool {
-        if let b=bridge {return b.qwen ? CloudVoice.isMandarin(b.id) : true}
+        if let b=bridge {return b.standardMandarin}
         if let s=speaker {return SoundStage.allowsStandardMandarin(s)}
         return true
     }
@@ -78,6 +80,26 @@ extension ArtItem {
 }
 
 extension Drama {
+    var hasUnsupportedVoice:Bool {
+        art.contains{$0.vocal && !$0.standardMandarinVoice} || narration?.standardMandarinVoice==false ||
+        narrator.map{!SoundStage.allowsStandardMandarin($0)}==true
+    }
+    // A failed migration must still allow a project to open for editing.
+    @discardableResult mutating func migrateMandarinVoices()->Bool {
+        guard hasUnsupportedVoice,!SoundStage.mandarin.isEmpty else{return false}
+        do {try castEnsemble()}
+        catch {
+            // Large old casts may exceed the Mandarin pool. Keep all valid pins and the
+            // prior revision. Unassigned speakers stay pending, never share a fallback.
+            for i in art.indices where art[i].vocal && !art[i].standardMandarinVoice {
+                art[i].copyVoice(ArtItem())
+            }
+            if narration?.standardMandarinVoice==false {narration=nil}
+            if let n=narrator,!SoundStage.allowsStandardMandarin(n) {narrator="Tingting"}
+        }
+        return true
+    }
+
     // Resolve speaker tags with the same parser used for synthesis. Only commit a complete cast.
     @discardableResult mutating func castEnsemble(allowCloud:Bool=true,local:[String]=SoundStage.mandarin,replaceAutomatic:Bool=false)throws->String {
         var candidate=self
@@ -86,7 +108,7 @@ extension Drama {
         try candidate.resolveVoiceFamilies()
         let summary=try candidate.assignEnsemble(allowCloud:allowCloud,local:local,replaceAutomatic:replaceAutomatic)
         candidate.archiveVoices()
-        if art != candidate.art || voiceEditions != candidate.voiceEditions {self=candidate}
+        if art != candidate.art || voiceEditions != candidate.voiceEditions || narration != candidate.narration || narrator != candidate.narrator {self=candidate}
         return summary
     }
 
@@ -156,8 +178,9 @@ extension Drama {
                 for line in r.lines ?? [] {if let who=line.who {recorded.insert(who)}}
                 guard !r.caption.clean.isEmpty,r.voice==nil || r.voiceKey != nil else{continue}
                 do {
-                    for line in try partsForSpeech(r) {
-                        if let who=line.who,let actor=art.first(where:{$0.id==who}) {
+                    // Casting needs only names. Legacy voices are replaced below, before synthesis.
+                    for (row,_) in try speechRows(r) {
+                        if let actor=row {
                             weights[actor.voiceIdentity,default:0]+=1
                         }
                     }
@@ -211,8 +234,23 @@ extension Drama {
                 continue
             }
             let hints=traits[index]
-            guard let selected=pool.filter({used[$0.id]==nil}).max(by:{$0.score(hints)<$1.score(hints)}) else {
-                if weights[name] != nil {throw Issue("「\(name)」没有独立可用音色，请增加音色或检查未使用的固定分配。")}
+            var selected=pool.filter({used[$0.id]==nil}).max(by:{$0.score(hints)<$1.score(hints)})
+            // Do not give a silent extra an incompatible voice just to fill an empty slot.
+            if weights[name]==nil,let v=selected,
+               hints.contains(where:{($0.0=="女声" && v.traits.contains("男声")) || ($0.0=="男声" && v.traits.contains("女声"))}) {continue}
+            // 音色耗尽时，只可回收全剧无台词、未录过音、没有手动指定的自动音色。
+            if selected==nil,weights[name] != nil {
+                selected=pool.filter { option in
+                    guard let owner=used[option.id],weights[owner]==nil,
+                          let voice=assigned[owner],voice.automaticVoice==true,
+                          let group=groups[owner] else{return false}
+                    return group.allSatisfy{ !art[$0].locked && art[$0].automaticVoice != false &&
+                        !(art[$0].external==true && art[$0].automaticVoice==nil) && !recorded.contains(art[$0].id) }
+                }.max(by:{$0.score(hints)<$1.score(hints)})
+                if let token=selected?.id,let owner=used[token] {assigned[owner]=nil}
+            }
+            guard let selected else {
+                if weights[name] != nil {throw Issue("「\(name)」没有独立可用的标准普通话音色。请核对角色别名或释放无台词角色的固定音色。")}
                 continue
             }
             selected.apply(&actor,automatic:true)
@@ -244,14 +282,17 @@ extension Drama {
         ["小姑娘","小女孩","女童"],["小男孩","男童"],
         ["工作人员","站务员","地铁工作人员"],["电子音","电子提示音","系统提示音"]
     ]
-    func partsForSpeech(_ r:Reel)throws->[SpokenPart] {
+    func speechRows(_ r:Reel)throws->[(ArtItem?,String)] {
         let roles=art.filter(\.vocal)
         let fallback=roles.first{$0.id==r.speakerID} ?? r.refs.compactMap{id in roles.first{$0.id==id && $0.kind=="角色"}}.first
         var rows=[(ArtItem?,String)]()
         for line in r.caption.components(separatedBy:.newlines) where !line.clean.isEmpty {
             var who=fallback,words=line.clean
             if let mark=words.firstIndex(where:{$0=="：" || $0==":"}) {
-                let name=String(words[..<mark]).clean
+                let label=String(words[..<mark]).clean
+                // A delivery annotation is not a new voice. Honour a literal
+                // asset name first, including names that contain parentheses.
+                let name=roles.contains{$0.name.clean==label} ? label:SpeechTiming.voiceName(label)
                 var matches=roles.filter{$0.name.clean==name && name != "旁白"}
                 if matches.isEmpty && !isNarration(name) {
                     matches=roles.filter{$0.spokenNames.contains(name)}
@@ -265,12 +306,17 @@ extension Drama {
                 if !matches.isEmpty || isNarration(name) {
                     who=matches.first{r.refs.contains($0.id)} ?? matches.first
                     words=String(words[words.index(after:mark)...]).clean
-                }else if name.count<12 && !name.isEmpty && !name.allSatisfy(\.isNumber) {
+                }else if (label != name || name.count<12) && !name.isEmpty && !name.allSatisfy(\.isNumber) {
                     throw Issue("找不到对白角色「"+name+"」，请在资产库中添加或修改名称。")
                 }
             }
-            if !words.isEmpty {rows.append((who,words))}
+            guard !words.isEmpty else{throw Issue("第 \(rows.count+1) 句缺少台词，请补充或移除空的角色标签。")}
+            rows.append((who,words))
         }
+        return rows
+    }
+    func partsForSpeech(_ r:Reel)throws->[SpokenPart] {
+        let rows=try speechRows(r)
         guard !rows.isEmpty else{return []}
         var weight=rows.reduce(0){$0+max(3,$1.1.count)},left=r.frames
         var plan=[SpokenPart]()
@@ -281,14 +327,14 @@ extension Drama {
             let sound=a?.speaker ?? fallbackVoice
             let bridge=a == nil ? narration?.bridge:a?.bridge
             let label=a?.name ?? "旁白"
-            if let b=bridge,b.qwen && !CloudVoice.isMandarin(b.id) {
+            if let b=bridge,!b.standardMandarin {
                 throw Issue("「"+label+"」音色不是标准普通话，请重新匹配音色后再配音。")
             }
             if bridge == nil && !SoundStage.allowsStandardMandarin(sound) {
                 throw Issue("「"+label+"」音色不是标准普通话，请重新匹配音色后再配音。")
             }
             let mood=r.delivery(plan.count)
-            let pace=min(270,max(110,Int(Double(a?.pace ?? 180)*mood.scale)))
+            let pace=min(270,max(110,Int(Double(a?.pace ?? 180)*mood.scale*r.lineSpeed(plan.count))))
             plan.append(SpokenPart(who:a?.id,text:text,voice:sound,rate:pace,offset:r.frames-left,frames:frames,bridge:bridge,mood:mood.rawValue))
             weight-=w;left-=frames
         }
@@ -380,7 +426,6 @@ extension Director {
 }
 
 struct VoiceSelector:View {
-    @AppStorage("voicePort") var port=""
     @Binding var item:ArtItem
     @ObservedObject var d:Director
     @ObservedObject var s:Studio
@@ -405,16 +450,9 @@ struct VoiceSelector:View {
                 Spacer()
                 Stepper("语速 \(item.pace ?? 180)",value:Binding(get:{item.pace ?? 180},set:{value in d.book.setVoiceControls(item,rate:value)}),in:120...260,step:10).disabled(item.locked)
             }
-            DisclosureGroup("其他服务设置"){
-                HStack{
-                    TextField("本机端口（全局）",text:$port)
-                    TextField("模型名称",text:Binding(get:{item.ttsModel ?? ""},set:{item.ttsModel=$0}))
-                    TextField("音色 ID",text:Binding(get:{item.ttsID ?? ""},set:{item.ttsID=$0}))
-                    Button("使用此服务"){item.external=true;item.useQwen=false;item.automaticVoice=false;item.speaker=nil}
-                        .disabled(!(1024...65535).contains(Int(port) ?? 0) || item.ttsModel?.clean.isEmpty != false || item.ttsID?.clean.isEmpty != false)
-                }
-                Text("正式配音时将台词发到本机 /v1/audio/speech 服务。需支持 WAV，可能计费。").font(.caption)
-            }.disabled(item.locked)
+            if !item.standardMandarinVoice {
+                Text("原音色不在标准普通话库内，请重新匹配。").foregroundStyle(.orange)
+            }
             VoiceArchiveRow(item:item,d:d)
             if let v=item.bridge?.key ?? item.speaker {
                 let others=d.book.art.filter{$0.vocal && $0.id != item.id && $0.voiceIdentity != item.voiceIdentity && ($0.bridge?.key ?? $0.speaker)==v}
@@ -429,31 +467,15 @@ struct SpeechBridge:Sendable {
     let model:String,id:String,port:Int
     var qwen=false
     var key:String {"bridge:\(port):\(model.count):\(model):\(id)"}
-    final class LocalOnly:NSObject,URLSessionTaskDelegate {
-        func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping @Sendable (URLRequest?)->Void){completionHandler(nil)}
-    }
+    var standardMandarin:Bool {qwen && model==CloudVoice.model && CloudVoice.isMandarin(id)}
     func render(_ text:String,rate:Int,frames:Int,folder:URL,socket:String?=nil,mood:String="自然")async throws->URL {
-        var fields:Obj=["model":model,"voice":id,"input":text,"speed":Double(rate)/180,"response_format":"wav"]
-        if qwen {fields["frames"]=frames;fields["mood"]=mood}
+        guard standardMandarin else{throw Issue("仅允许已核对的标准普通话音色，请重新匹配。")}
+        guard let socket else{throw Issue("请在云端连接页连接优云后再生成千问配音。")}
+        guard text.count<=200 else{throw Issue("千问单句限 200 字，请拆分台词。")}
+        let fields:Obj=["model":model,"voice":id,"input":text,"speed":Double(rate)/180,
+                        "response_format":"wav","frames":frames,"mood":mood]
         let payload=try JSONSerialization.data(withJSONObject:fields)
-        let data:Data
-        if qwen {
-            guard CloudVoice.isMandarin(id) else{throw Issue("仅允许标准普通话音色，已停用方言和外语配音。")}
-            guard let socket else{throw Issue("请在云端连接页连接优云后再生成千问配音。")}
-            guard text.count<=200 else{throw Issue("千问单句限 200 字，请拆分台词。")}
-            data=try await CloudVoice.request(payload,socket:socket)
-        }else{
-        guard (1024...65535).contains(port),!model.isEmpty,!id.isEmpty else{throw Issue("请填写本机配音服务端口、模型和音色 ID")}
-        var req=URLRequest(url:URL(string:"http://127.0.0.1:\(port)/v1/audio/speech")!,timeoutInterval:120)
-        req.httpMethod="POST"
-        req.setValue("application/json",forHTTPHeaderField:"Content-Type")
-        req.httpBody=payload
-        let session=URLSession(configuration:.ephemeral)
-        defer{session.invalidateAndCancel()}
-        let (body,resp)=try await session.data(for:req,delegate:LocalOnly())
-        guard (resp as? HTTPURLResponse)?.statusCode==200 else{throw Issue("外部配音服务返回错误。")}
-        data=body
-        }
+        let data=try await CloudVoice.request(payload,socket:socket)
         guard data.count>44,data.prefix(4)==Data("RIFF".utf8),data[8..<12]==Data("WAVE".utf8) else{throw Issue("外部配音失败，请检查模型、音色及 WAV 支持。")}
         let file=folder.appendingPathComponent(UUID().uuidString+".wav")
         try data.write(to:file,options:.atomic)
@@ -478,25 +500,92 @@ struct DubEditor:View {
     @ObservedObject var s:Studio
     @Binding var r:Reel
     let e:Int,i:Int
-    var body:some View {
-        Text("多人对白每行一句，例如「林舟：等等我」，角色名需与资产一致。").font(.caption)
-        if !r.speechLines.isEmpty {
-            DisclosureGroup("逐句情绪 · "+String(r.speechLines.count)+" 句"){
-                ForEach(Array(r.speechLines.enumerated()),id:\.offset){ n, words in
-                    HStack {
-                        Text(String(n+1)+" · "+words).lineLimit(2)
-                        Spacer()
-                        Picker("情绪",selection:Binding(get:{r.delivery(n)},set:{ mood in
-                            var all=r.lineMoods ?? [:]
-                            all[r.deliveryKey(n)]=mood == .normal ? nil:mood.rawValue
-                            r.lineMoods=all.isEmpty ? nil:all
-                        })){
-                            ForEach(Delivery.allCases,id:\.rawValue){ Text($0.rawValue).tag($0) }
-                        }.frame(width:148)
-                    }
+    @State private var player:AVAudioPlayer?
+    private func percent(_ path:WritableKeyPath<Reel,[String:Int]?>,_ n:Int)->Binding<Int> {
+        let key=r.deliveryKey(n)
+        return Binding(get:{r[keyPath:path]?[key] ?? 100},set:{value in
+            var all=r[keyPath:path] ?? [:]
+            all[key]=value==100 ? nil:value
+            r[keyPath:path]=all.isEmpty ? nil:all
+        })
+    }
+    private func audition(_ line:DubLine,_ n:Int) {
+        do {
+            player?.stop()
+            let audio=try AVAudioPlayer(contentsOf:line.file)
+            let role=d.book.art.first{$0.id==line.who}
+            audio.volume=Float(r.lineGain(n)*(role?.volume ?? 1))
+            guard audio.play() else{throw Issue("无法播放，请更新本句配音。")}
+            player=audio
+        }catch{d.failure=error.localizedDescription}
+    }
+    private func save(_ line:DubLine,_ n:Int) {
+        let panel=NSSavePanel()
+        panel.nameFieldStringValue="第\(e+1)集-第\(i+1)镜-第\(n+1)句."+line.file.pathExtension
+        if panel.runModal() == .OK,let url=panel.url {
+            do {
+                guard url.standardizedFileURL != line.file.standardizedFileURL else{return}
+                try Data(contentsOf:line.file).write(to:url,options:.atomic)
+            }catch{d.failure=error.localizedDescription}
+        }
+    }
+    private func row(_ n:Int,_ words:String,_ part:SpokenPart?,_ span:Range<Int>?)->some View {
+        let role=d.book.art.first{$0.id==part?.who}
+        let voice=part?.bridge?.id ?? part?.voice ?? "待分配"
+        let speed=percent(\.lineSpeeds,n),gain=percent(\.lineGains,n)
+        return VStack(alignment:.leading,spacing:6) {
+            Text(String(n+1)+" · "+words).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            HStack {
+                Text((role?.name ?? (part==nil ? "待核对":"旁白"))+" · "+voice)
+                if let span {Text(String(format:"开口 %.2f 秒",Double(span.lowerBound)/24))}
+                else if let role,role.kind=="角色",r.refs.contains(role.id),!SpeechTiming.offscreen(words) {
+                    Text("缺少开口时段").foregroundStyle(.orange)
+                }else if part != nil {Text("仅配音")}
+            }.font(.caption).foregroundStyle(.secondary)
+            ViewThatFits {
+                HStack {controls(n,speed,gain)}
+                VStack(alignment:.leading){controls(n,speed,gain)}
+            }
+            if let lines=r.lines,lines.indices.contains(n),lines[n].key==part?.key {
+                HStack {
+                    Button("试听"){audition(lines[n],n)}
+                    Button("停止"){player?.stop()}
+                    Button("导出原音…"){save(lines[n],n)}
+                    Button("单句重配"){update(n)}
+                }.controlSize(.small)
+            }else{
+                HStack {
+                    Text("待更新配音").font(.caption).foregroundStyle(.secondary)
+                    if r.lines != nil {Button("单句重配"){update(n)}.controlSize(.small)}
                 }
-                Text("语气调整保留角色音色。本机按语速表现，修改后请更新本镜配音。").font(.caption)
-            }.disabled(r.voice != nil && r.voiceKey==nil)
+            }
+        }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
+            .background(.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:9))
+    }
+    @ViewBuilder private func controls(_ n:Int,_ speed:Binding<Int>,_ gain:Binding<Int>)->some View {
+        Picker("情绪",selection:Binding(get:{r.delivery(n)},set:{ mood in
+            var all=r.lineMoods ?? [:]
+            all[r.deliveryKey(n)]=mood == .normal ? nil:mood.rawValue
+            r.lineMoods=all.isEmpty ? nil:all
+        })){
+            ForEach(Delivery.allCases,id:\.rawValue){ Text($0.rawValue).tag($0) }
+        }.frame(width:134)
+        Stepper("语速 \(speed.wrappedValue)%",value:speed,in:80...120,step:5).fixedSize()
+        Stepper("音量 \(gain.wrappedValue)%",value:gain,in:0...100,step:5).fixedSize()
+    }
+    var body:some View {
+        Text("多人对白每行一句。写「林舟：等等我」让本人开口，写「林舟（画外音）：等等我」沿用林舟的声音，画面人物无需对嘴。").font(.caption)
+        if !r.speechLines.isEmpty {
+            DisclosureGroup("逐句配音与口型 · "+String(r.speechLines.count)+" 句"){
+                let plan=(try? d.book.partsForSpeech(r)) ?? []
+                let spans=SpeechTiming.turns(r,d.book.identity(r),plan.map(\.who))
+                let issues=SpeechTiming.cueIssues(r,d.book.art)
+                if !issues.short.isEmpty {Text(issues.short.joined(separator:"\n")).foregroundStyle(.orange).font(.caption)}
+                ForEach(Array(r.speechLines.enumerated()),id:\.offset){ n, words in
+                    row(n,words,plan.indices.contains(n) ? plan[n]:nil,spans.indices.contains(n) ? spans[n]:nil)
+                }
+                Text("情绪和语速调整后请更新配音。音量在试听和合成时生效，导出原音保留录制电平。开口为分镜计划，实际口型请到精剪核对。").font(.caption)
+            }.disabled(r.voice != nil && r.voiceKey==nil).onDisappear{player?.stop()}
         }
         HStack{
             Button("更新本镜配音"){update(nil)}.disabled(r.voice != nil && r.voiceKey==nil)
@@ -529,6 +618,11 @@ enum CloudVoice {
         ("Vivian","标准普通话 · 明亮女声"),("Serena","标准普通话 · 温柔女声"),("Uncle_Fu","标准普通话 · 低沉男声")
     ]
     static func isMandarin(_ id:String)->Bool {speakers.contains{$0.0==id}}
+    static func approvedArchive(_ token:String)->Bool {
+        SoundStage.mandarin.contains(token) || speakers.contains {
+            SpeechBridge(model:model,id:$0.0,port:0,qwen:true).key==token
+        }
+    }
     static func request(_ data:Data,socket:String)async throws->Data {
         try await Task.detached {
             let proc=Process(),input=Pipe(),output=Pipe()
@@ -554,6 +648,17 @@ enum CloudVoice {
 
 enum Delivery:String,CaseIterable {
     case normal="自然",soft="轻声",urgent="急切",angry="愤怒",sad="哽咽",calm="释然",happy="喜悦"
+    var direction:String {
+        switch self {
+        case .normal:return ""
+        case .soft:return "softly"
+        case .urgent:return "with urgency"
+        case .angry:return "with anger"
+        case .sad:return "choking back tears"
+        case .calm:return "with relief"
+        case .happy:return "joyfully"
+        }
+    }
     var scale:Double {
         switch self {
         case .normal:return 1
@@ -570,6 +675,8 @@ extension Reel {
     var speechLines:[String] {caption.components(separatedBy:.newlines).map(\.clean).filter{!$0.isEmpty}}
     func deliveryKey(_ n:Int)->String {String(n)+"|"+(speechLines.indices.contains(n) ? speechLines[n]:"")}
     func delivery(_ n:Int)->Delivery {Delivery(rawValue:lineMoods?[deliveryKey(n)] ?? "") ?? .normal}
+    func lineSpeed(_ n:Int)->Double {Double(min(120,max(80,lineSpeeds?[deliveryKey(n)] ?? 100)))*0.01}
+    func lineGain(_ n:Int)->Double {Double(min(100,max(0,lineGains?[deliveryKey(n)] ?? 100)))*0.01}
 }
 struct VoiceEdition:Codable,Equatable {
     var token:String,rate:Int,volume:Double,sample:URL?,profile:SpeechAudit?
@@ -591,6 +698,17 @@ extension Drama {
             let aliases=art[i].spokenNames
             guard aliases.count==3,let full=aliases.dropFirst().max(by:{$0.count<$1.count}) else{continue}
             for key in aliases {links[key,default:[]].insert(full)}
+        }
+        // Also honour explicit labels such as 小满（唐小满） in the asset heading.
+        // Do not guess from names or plain mentions in the rest of the description.
+        let roster=Set(ids.map{art[$0].name.clean})
+        for i in ids {
+            let short=art[i].name.clean
+            guard short.count>=2 else{continue}
+            let heading=art[i].detail.clean.replacingOccurrences(of:"(",with:"（").replacingOccurrences(of:")",with:"）")
+            guard heading.hasPrefix(short+"（"),let close=heading.firstIndex(of:"）") else{continue}
+            let full=String(heading[..<close].dropFirst(short.count+1)).clean
+            if full != short,full.hasSuffix(short),roster.contains(full) {links[short,default:[]].insert(full)}
         }
         var groups=[String:[Int]]()
         for i in ids {
@@ -703,7 +821,9 @@ private struct VoiceArchiveRow:View {
                     let v=history[n]
                     HStack{
                         Text("v\(n+1) · "+v.token+" · 语速 \(v.rate) · 音量 \(Int(100*v.volume))%").font(.caption).textSelection(.enabled)
-                        if let url=v.sample {
+                        if !CloudVoice.approvedArchive(v.token) {
+                            Text("历史音色已停用").font(.caption)
+                        }else if let url=v.sample {
                             Button("试听样音"){
                                 player?.stop()
                                 do {player=try AVAudioPlayer(contentsOf:url);player?.play()}

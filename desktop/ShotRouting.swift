@@ -16,6 +16,9 @@ struct ShotRoute:Codable,Equatable {
 extension Drama {
     func shotRoute(_ e:Int,_ i:Int,review:Bool)->ShotRoute {
         let r=parts[e].shots[i]
+        if let steps=r.qcRepair?.motionSteps,review,smartDispatch,motionRecovery != false {
+            return ShotRoute(steps:steps,reason:r.qcRepair!.heading,family:"精准引导")
+        }
         if intelligentSampling==false {return .protect("项目锁定原版")}
         guard [720,1280].contains(width) else{return .protect("超出 768p 加速模型适配范围")}
         if r.attempts>0 {return .protect("云端任务失败")}
@@ -75,7 +78,11 @@ extension Drama {
         for (e,i) in rows {
             let shot=parts[e].shots[i]
             if shot.job != nil {counts[0,default:0]+=1;continue}
-            counts[shotRoute(e,i,review:review).steps,default:0]+=1
+            if review,shot.qcRepair==nil,shot.needsRepair,let round=nextMotionRound(e,i) {
+                counts[round==2 ? 20:8,default:0]+=1
+            }else{
+                counts[shotRoute(e,i,review:review).steps,default:0]+=1
+            }
         }
         return [20,8,0].compactMap{n in
             counts[n].map{(n==0 ? "原任务":String(n)+" 步")+" × "+String($0)}

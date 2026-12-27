@@ -13,6 +13,11 @@ extension Reel {
         job=nil;qcRepair=nil;repairStart=nil;attempts=0
     }
 
+    var needsRecoveredReview:Bool {
+        guard included,job==nil,!accepted,let media,media.inspection==nil,media.job != nil else{return false}
+        guard qcRepair==nil,repairStart==nil else{return false}
+        return media.recovered==true || status=="已恢复下载" || status=="已下载" || FilmReport.incomplete(status)
+    }
     var needsSplitReview:Bool {
         included && job==nil && !accepted && media?.qcRepair?.secondPart==true && media?.inspection==nil
     }
@@ -32,6 +37,7 @@ extension Reel {
             cue.text.range(of:#"(?i)\b(speaks?|speaking|says?|answers?|replies|lip movement)\b|说话|回答|开口|口型"#,options:.regularExpression) != nil
         }?.span.upperBound
         if let speaking,candidates.contains(speaking) {return speaking}
+        if !hasSpeech,let end=ActionEvent.boundary(self,candidates) {return end}
         return candidates.min{abs($0*2-end)<abs($1*2-end)}
     }
 
@@ -87,13 +93,31 @@ extension Drama {
 
     func repairPlan(_ e:Int,_ i:Int,report:Inspection,previous:QualityRepair?,steps:Int?,
                     used:Int,limit:Int,redirected:Bool=false)throws->QualityRepair? {
-        guard var plan=QualityRepair(report,attempt:used+1,steps:steps) else{return nil}
+        guard var plan=QualityRepair(namedRepair(report,e,i),attempt:used+1,steps:steps) else{return nil}
         let shot=parts[e].shots[i]
         if report.defects == [.prop],report.repairPolicy != "manual",
            captureCheck(e,i).decisions.contains(where:{d in !d.kept && art.contains{$0.id==d.asset && $0.kind=="道具"}}) {
             plan.policy="ownership"
         }
         if redirected {plan.withdrewAcceleration=true}
+        if previous?.splitAt==nil,used<limit,report.repairPolicy != "manual",report.strategy != "manual",
+           report.remedy?.tactic != "manual",let round=nextMotionRound(e,i) {
+            plan.motionRound=round
+            plan.originalChoice=shot.choice
+            return plan
+        }
+        if smartDispatch,motionRecovery != false,shot.media?.qcRepair?.motionRound==1 {
+            guard used<limit else{throw Issue.shot("已达本镜重做上限，未提交 20 步。已保留原片和引导帧。")}
+            throw Issue.shot("无法核实上一版的 8 步精准引导、帧号或来源，请复核候选片及参考图。未降级重拍。")
+        }
+        if previous?.motionRound==2 || shot.media?.qcRepair?.motionRound==2 {
+            guard smartDispatch,!shot.hasSpeech,!shot.tail,shot.firstFrame==nil,shot.lastFrame==nil,
+                  plan.useTarget,limit-used>=2,let cut=shot.repairCut() else{
+                throw Issue.shot("8 步和 20 步精准引导均未通过，请复核关键帧或拆镜。已保留候选片，不再重复生成。")
+            }
+            plan.splitAt=cut;plan.secondPart=false
+            return plan
+        }
         let stop=plan.stopReason(after:previous)
         let motion=plan.useTarget
         let recurringMotion=motion && previous?.useTarget==true && previous?.board==false
@@ -243,6 +267,17 @@ extension Drama {
 // A failed local verdict can hold an entire chain, but never an unrelated cut.
 // This is deliberately independent of the optional tail-frame optimizer.
 extension Drama {
+    mutating func prepareOneVersion(_ e:Int,_ i:Int) {
+        let r=parts[e].shots[i]
+        guard smartDispatch,boards,r.qcRepair==nil,r.firstFrame==nil,r.lastFrame==nil,r.middleGuide==nil,
+              r.guideID==nil,r.photo==nil,r.many != false,!r.tail,!ScreenReplay.requested(r.framePrompt),
+              dispatch(e,i).mode=="参考图视频",dispatch(e,i).target==nil else{return}
+        if motionRepair(e,i,signature:fingerprint(e,i)) != nil {return}
+        let images=pictures(r).filter{$0.image != nil}
+        guard images.count>=2,identity(r).allSatisfy({actor in images.contains{$0.id==actor.id}}) else{return}
+        boards=false
+    }
+
     func waitingForShot(_ e:Int,_ i:Int,held:Set<UUID>)->(Int,Int)? {
         let shot=parts[e].shots[i]
         guard shot.job==nil,let (n,j)=previousIndex(e,i) else{return nil}
@@ -273,12 +308,51 @@ extension Drama {
     }
 }
 extension Reel {
+    // A rejected frame clears qcRepair so it cannot be submitted as an
+    // active plan. The last failed job still records the actual input and
+    // spent attempts. Preserve that budget when the same batch is resumed.
+    func exhaustedGuide(_ jobs:[Project],limit:Int,key:@autoclosure ()->String)->Bool {
+        guard job==nil,qcRepair==nil,repairStart==nil,!accepted,
+              let last=repairAudit?.last,!last.passed,last.round>=limit,
+              ["首帧","中间帧","尾帧"].contains(last.stage),
+              status.hasPrefix("暂缓质检 · "+last.stage+"已达质检重做上限"),
+              let failed=jobs.first(where:{$0.id==last.job}),
+              failed.receipt==nil,!failed.completed,
+              (failed.qcRepair?.attempt ?? 0)==last.round,
+              failed.directorKey==key() else{return false}
+        return true
+    }
+
     var isHeldShot:Bool {
         job==nil && !accepted && (status.hasPrefix("暂缓质检") || status.hasPrefix("暂缓处理") || status.hasPrefix("等待接镜") || media?.inspection != nil || needsRepair || blockedRepairChoice != nil && blockedRepairChoice==choice)
     }
 }
 
 extension Drama {
+    // Normalize only the classifier in free prose. A tagged asset, number,
+    // outfit or second group must never be silently rebound to another ID.
+    func namedRepair(_ report:Inspection,_ e:Int,_ i:Int)->Inspection {
+        guard let fix=report.remedy else{return report}
+        let shot=parts[e].shots[i]
+        let groups=visualAssets(shot).filter(\.groupRole)
+        guard groups.count==1,let name=groups.first?.name,
+              let mark=name.range(of:#"^[二两三四五六七八九十百零一0-9]+[名位](?=.{2,}$)"#,options:.regularExpression)
+        else{return report}
+        let classifier=name.index(before:mark.upperBound)
+        let other=String(name[..<classifier])+(name[classifier]=="名" ? "位":"名")+String(name[mark.upperBound...])
+        let text=[fix.still,fix.motion,report.correction].joined(separator:"\n")
+        guard text.contains(other),!shot.framePrompt.contains(other),
+              !["另","新增","增加","第二组","两组","另一队","两队","额外","@["+other,"｜"+other,other+"·"].contains(where:text.contains),
+              !art.contains(where:{$0.name != other && $0.name.contains(other) && text.contains($0.name)}) else{return report}
+        let pattern="(?<![一二两三四五六七八九十百零0-9])"+NSRegularExpression.escapedPattern(for:other)
+        func normalized(_ input:String)->String {
+            input.replacingOccurrences(of:pattern,with:NSRegularExpression.escapedTemplate(for:name),options:.regularExpression)
+        }
+        var result=report
+        result.correction=normalized(report.correction)
+        result.remedy=ShotRemedy(tactic:fix.tactic,still:normalized(fix.still),motion:normalized(fix.motion),region:fix.region)
+        return result
+    }
     func validateRemedy(_ plan:QualityRepair,_ e:Int,_ i:Int)throws {
         guard let fix=plan.remedy else{return}
         let shot=parts[e].shots[i]
@@ -293,7 +367,7 @@ extension Drama {
             throw Issue.shot("修复预检 · 方案引入未绑定角色 "+a.name)
         }
         let next=plan.board ? fix.still:fix.motion
-        if plan.attempt>1,!next.isEmpty,shot.repairAudit?.suffix(6).contains(where:{
+        if plan.motionRound==nil,plan.attempt>1,!next.isEmpty,shot.repairAudit?.suffix(6).contains(where:{
             !$0.passed && (($0.stage != "视频")==plan.board) && $0.change.clean==next.clean
         })==true {
             throw Issue.shot("修复预检 · 与上次失败的指令相同，已保留素材并停止重复提交")
@@ -306,12 +380,74 @@ extension Director {
     var singleRepairNotice:String {
         singleRepairLimit==0 ? "只质检，不自动重做。":"首帧、中间帧、尾帧与视频共用最多 \(singleRepairLimit) 次质检重做，拆镜占两次。修复会增加模型和优云费用。"
     }
-    func shootOne(_ s:Studio,_ request:SingleCapture,limit:Int)async throws {
+    func shootOne(_ s:Studio,_ request:SingleCapture,limit:Int,oneVersion:Bool=false)async throws {
         let rows=try request.rows(book)
-        let saved=confirmedRepairs
-        confirmedRepairs=min(singleRepairLimit,limit)
-        defer{confirmedRepairs=saved}
+        let saved=confirmedRepairs,prior=remaining
+        if oneVersion {
+            guard oneVersionShot==nil,remaining==nil,resumingBoard==nil,request.shot.qcRepair==nil || request.resume != nil,!request.shot.accepted else{
+                throw Issue("镜头已有修复计划或已验收，请核对后再试修。")
+            }
+            remaining=1
+            oneVersionShot=request.shot.id
+            resumingBoard=request.resume
+        }else if request.resume != nil {throw Issue("首帧续检只允许单版试修。") }
+        confirmedRepairs=oneVersion ? 0:min(singleRepairLimit,limit)
+        defer{
+            confirmedRepairs=saved
+            if oneVersion {oneVersionShot=nil;resumingBoard=nil;remaining=prior}
+        }
         try await shootBatch(s,rows:rows,inspect:true,single:true)
+    }
+
+    // A different wording cannot release a dependency or buy two renders
+    // with a single attempt. Don't send these issues to the writing service.
+    func checkRepairScope(_ e:Int,_ i:Int,_ report:Inspection,board:Bool,
+                          previous:QualityRepair?,remaining:Int)throws {
+        var snapshot=book
+        snapshot.parts[e].shots[i].job=nil
+        let row=snapshot.parts[e].shots[i]
+        if let (a,b)=snapshot.waitingForShot(e,i,held:[]),row.tail || !snapshot.waitingFallback(e,i) {
+            throw Issue.shot("等待接镜 · 第 \(a+1) 集第 \(b+1) 镜通过后续拍，保留本镜修复机会")
+        }
+        guard !board else{return}
+        if previous?.splitAt != nil {throw Issue.shot("拆镜合成仍未通过质检，已保留全部片段，请核对接点。")}
+        let motion=report.defects.contains(.action) || report.defects.contains(.continuity)
+        let repeated=motion && previous?.board==false && previous?.useTarget==true
+        if remaining<2,snapshot.nextMotionRound(e,i)==nil,snapshot.smartDispatch,(repeated || report.splitRequested==true),row.repairCut() != nil {
+            throw Issue.shot("拆镜修复需要两段视频，本次只剩一次机会。已保留原片，未提交生成。")
+        }
+    }
+
+    // Never charge a render to test a repair that already fails local gates.
+    // Mirror queueRepair on a copy, including original frame and split timing.
+    func screenAdvice(_ report:Inspection,_ e:Int,_ i:Int,job:Project,board:Bool,
+                      previous:QualityRepair?,used:Int,limit:Int)throws->Inspection {
+        let checked=book.namedRepair(report,e,i)
+        let plan:QualityRepair?
+        if board {
+            var fix=QualityRepair(checked,attempt:used+1,steps:nil,board:true)
+            if let why=fix?.stopReason(after:previous) {throw Issue.shot(why)}
+            fix?.rejectedStage=job.dispatchInfo?.draw
+            if job.drawsMiddle {
+                let row=book.parts[e].shots[i]
+                try job.validateMiddleBinding()
+                _=try GuideInstant(row,.middle,index:job.middleGuide?.index)
+                fix?.rejectedIndex=job.middleGuide?.index
+                fix?.rejectedTimeline=Evo.hash(row.captureOnly.framePrompt+String(row.end))
+            }
+            plan=fix
+        }else{
+            plan=try book.repairPlan(e,i,report:checked,previous:previous,steps:job.renderedSteps,used:used,limit:limit)
+        }
+        guard let plan else{throw Issue.shot("没有可执行的修复方案")}
+        try book.validateRemedy(plan,e,i)
+        var draft=book
+        draft.parts[e].shots[i].queueRepair(plan)
+        let (view,index)=try draft.renderStage(e,i)
+        if let why=view.captureCheck(e,index).blockers.first {throw Issue.shot(why)}
+        try view.checkIdentity(view.parts[e].shots[index])
+        try draft.requireJointPass(e,i)
+        return checked
     }
 
     // Prefer the structured remedy from the visual reviewer. A text-only
@@ -321,18 +457,37 @@ extension Director {
         let board=stage != "视频"
         guard used<limit,Recovery.shared.enabled,report.verdict=="fail",!report.defects.isEmpty,
               report.repairPolicy != "manual",report.remedy?.tactic != "manual",
-              report.remedy==nil || (previous?.board==board && previous?.remedy?.tactic==report.remedy?.tactic),
-              let job,job.screenReplay==nil else{return report}
+              report.strategy != "manual",let job,job.screenReplay==nil else{return report}
+        try checkRepairScope(e,i,report,board:board,previous:previous,remaining:limit-used)
+        var initialProblem=""
+        let displayConflict=board ? nil:book.parts[e].shots[i].liveDisplayConflict
+        if displayConflict==nil,let remedy=report.remedy,!(previous?.board==board && previous?.remedy?.tactic==remedy.tactic) {
+            do {return try screenAdvice(report,e,i,job:job,board:board,previous:previous,used:used,limit:limit)}
+            catch {initialProblem=error.localizedDescription}
+        }
         #if TESTING
         guard s.testBlocking else{return report}
         #endif
         let (service,model)=try critic(s)
         let snapshot=book,r=book.parts[e].shots[i]
-        let delivered=job.workflowCalls?.compactMap(\.delivery).last(where:{$0.isVideo != board})?.text
-        let text=delivered ?? (board ? job.dispatchInfo?.text:nil) ?? r.framePrompt
+        let delivered=job.workflowCalls?.compactMap(\.delivery).last(where:{$0.isVideo != board})
+        let text=delivered?.text ?? (board ? job.dispatchInfo?.text:nil) ?? r.framePrompt
         var input=book.repairBrief(e,i,report:report,stage:stage,sent:text)
+        if let negative=delivered?.negative ?? (board ? job.stillQwen?.negative:nil) {input["实际负面提示词"]=negative}
+        if let draw=job.dispatchInfo?.draw,board {
+            let point=try GuideInstant(r,draw,index:job.middleGuide?.index)
+            input["实际绘制时刻"]=point.review(draw,shot:r,assets:book.visualAssets(r))
+            if let layout=job.dispatchInfo?.layout {
+                input["站位与服饰"]=layout.people.map{["姓名":$0.name,"服饰":$0.outfit]}
+            }
+        }
+        if !initialProblem.isEmpty {
+            input["前案预检失败原因"]=initialProblem
+            input["前案待纠正指令"]=[report.remedy?.still ?? "",report.remedy?.motion ?? ""]
+        }
         let audits=r.repairAudit ?? []
-        let suspects=RepairLadder.suspectAssets(book,e,i,defects:report.defects)
+        let sameStage=audits.filter{$0.stage==stage}
+        let suspects=RepairLadder.suspectAssets(book,e,i,defects:report.defects,evidence:report.reason)
         // 拆镜只在视频修复里执行；引导帧阶段传入可拆会被硬闸门拦成人工，改走精简分镜。
         let splitApplies = !board && book.smartDispatch && RepairLadder.splitAvailable(r)
         let ladder=RepairLadder.decide(report:report,stage:stage,board:board,audits:audits,used:used,limit:limit,
@@ -341,9 +496,9 @@ extension Director {
             failures:audits.filter{!$0.passed}.count,
             simplifyAvailable:ShotSimplify.available(r,enabled:book.retry),
             feasibility:ShotPlanning.review(book,e,i),
-            bonus:LearningLoop.bonus(audits:audits))
+            bonus:LearningLoop.bonus(audits:sameStage))
         input["修复阶梯"]=ladder.label
-        input["建议策略顺序"]=LearningLoop.guidance(audits:audits,defects:report.defects,board:board)
+        input["建议策略顺序"]=LearningLoop.guidance(audits:sameStage,defects:report.defects,board:board)
         if !suspects.isEmpty {
             input["待核查参考图"]=suspects.map(\.name)
             input["资产处理约束"]="先核查这些参考图是否与设定一致；系统生成且未锁定的参考图可列入调整，锁定或手工图不得改动。"
@@ -361,25 +516,43 @@ extension Director {
         case .block(let why):
             throw Issue.shot(why)
         }
-        let rules="你是分镜修复员。只返回 JSON 对象，根字段为 remedy。质检结论不可改动。以当前送绘时刻为准，保护已正确的动作、角色和道具。历史仅用来排除无效做法。没有图像坐标依据，不能选择 patch。"+ShotRemedy.contract
+        let rules="你是分镜修复员。只返回 JSON 对象，根字段为 remedy。质检结论不可改动。以当前送绘时刻为准，保护已正确的动作、角色和道具。对照送达的正负提示、指定时刻、参考图和失败记录，找出具体冲突。只改冲突项，检查画外肢体、发饰位置、数量及归属。预检失败要针对反馈更换办法。没有图像坐标依据，不能选择 patch。"+ShotRemedy.contract
         message="第 \(e+1) 集第 \(i+1) 镜 · DeepSeek 分析"+stage+" · 修复 \(used+1)/\(limit)"
         s.shotBatch?.label=message
+        var comparisons=[Obj]()
+        if book.smartDispatch {
+            let history=ShotEvidence.repairOnly(book,e,i,job:job,jobs:s.jobs,stage:stage)
+            input["仅供选择修复策略的对照"]=history.notes
+            comparisons=try await history.comparisons()
+            guard !Task.isCancelled,!stop,!s.pause,book==snapshot,s.model==model,Recovery.shared.enabled else{throw CancellationError()}
+        }
+        input["本轮允许的 tactic"]=RemedyRetry.choices(report,board:board)
+        input["本轮字段要求"]=board ? "still 只写当前静帧，motion 填空字符串。":"still 写起始构图，motion 写后续的动作与收势。"
         var payload=input
-        var fix:ShotRemedy?
+        var rejected=""
+        let samples=comparisons
         for pass in 0..<2 {
             let result=try await s.duringAssetRepair {
-                try await service.writingReply(model:model,rules:rules,input:payload)
+                try await service.writingReply(model:model,rules:rules,input:payload,comparisons:samples)
             }
             guard !Task.isCancelled,!stop,!s.pause,book==snapshot,s.model==model,Recovery.shared.enabled else{throw CancellationError()}
-            if let parsed=RemedyRetry.usable(result,report:report,board:board) {fix=parsed;break}
-            if pass==0 {payload=RemedyRetry.correctionInput(input)}
+            if let parsed=RemedyRetry.usable(result,report:report,board:board) {
+                var proposed=report
+                proposed.remedy=parsed
+                if parsed.tactic=="manual" {return proposed}
+                do {return try screenAdvice(proposed,e,i,job:job,board:board,previous:previous,used:used,limit:limit)}
+                catch {
+                    rejected=error.localizedDescription
+                    input["前案待纠正指令"]=[parsed.still,parsed.motion]
+                    input["前案预检失败原因"]=rejected
+                }
+            }else{rejected=RemedyRetry.diagnosis(result,report:report,board:board)}
+            if pass==0 {
+                payload=RemedyRetry.correctionInput(input)
+                payload["上次未通过字段"]=rejected
+            }
         }
-        guard let fix else{
-            throw Issue.shot(stage+"修复方案格式无效，已重试一次，已停止重复提交。"+report.reason)
-        }
-        var updated=report
-        updated.remedy=fix
-        return updated
+        throw Issue.shot(stage+"修复方案预检未通过 · "+rejected+"。已复检两轮，未重复提交生成。"+report.reason)
     }
 }
 extension Drama {
@@ -389,9 +562,14 @@ extension Drama {
             ["名称":a.name,"类型":a.kind,"设定":r.forThisShot(a).detail,"数量":a.objectCount.map(String.init) ?? "依分镜"]
         }
         let past=(r.repairAudit ?? []).suffix(5).map{["阶段":$0.stage,"方法":$0.method,"上次改动":$0.change,"结果":String($0.reason.prefix(500))]}
-        return ["阶段":stage,"本镜":r.framePrompt,"实际送绘或本地计划":sent,"绑定资产":assets,"质检":report.reason,
+        var brief:Obj=["阶段":stage,"本镜":r.framePrompt,"实际送绘或本地计划":sent,"绑定资产":assets,"质检":report.reason,
                 "通用修复要求":RepairNote.instruction(report.reason,extra:report.correction),
                 "缺陷":report.defects.map(\.rawValue),"修正建议":report.correction,"历史":past,"画风":look(r)]
+        if let advice=report.stagingAdvice {brief["走位与道具核对"]=advice}
+        if stage=="视频",let note=r.liveDisplayConflict {
+            brief["实时屏幕专项"]=note+" 保留原有对白、说话人和必要的动作顺序。区分现场与屏内裁切特写，禁止把现场也推成特写。无法用现有分镜修复时明确说明，不重复上次方案。"
+        }
+        return brief
     }
 }
 

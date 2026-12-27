@@ -119,7 +119,7 @@ enum Looks {
         let f:StillFormat=(VideoFormat(rawValue:book.width)?.size.height ?? 0) > (VideoFormat(rawValue:book.width)?.size.width ?? 0) ? .tall1:.wide1
         var p=Project(address:s.client?.root.absoluteString ?? Studio.loop,shots:[prompt],width:book.width,mode:"文生图")
         if !s.ready || (s.managed && s.connectedHost != nil && s.connectedHost==(try? s.cloudAPI().account.binding)){p.cloudID=s.boundID}
-        p.png=true;p.stillFormat=f;p.api=try json(f.graph(prompt,seed:681402))
+        p.png=true;p.stillFormat=f;p.stillQwen=book.qwen;p.api=try json(f.graph(prompt,seed:681402,qwen:p.qwen))
         p.creationGoal="风格小样 · "+book.title
         let requested=p.shots
         if let pending=book.lookJob {

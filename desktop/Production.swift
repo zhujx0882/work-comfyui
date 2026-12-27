@@ -63,12 +63,12 @@ extension Drama {
             if r.firstFrame != nil {return "H3 指定首尾帧"}
             if r.tail {return "上镜接续＋指定尾帧"}
             if !pictures(r).isEmpty {return "H3 多参考＋尾帧"}
-            return boards || grade == .cinema ? "FLUX 分镜＋H3 首尾帧":"H3 尾帧引导"
+            return boards || grade == .cinema ? drawingName+" 分镜＋H3 首尾帧":"H3 尾帧引导"
         }
         if r.firstFrame != nil{return "指定首帧"}
         if r.tail{return pictures(r).isEmpty ? "尾帧接续":"尾帧＋参考图"}
         if !pictures(r).isEmpty{return "H3 参考图"}
-        if boards || grade == .cinema{return "FLUX 分镜＋H3"}
+        if boards || grade == .cinema{return drawingName+" 分镜＋H3"}
         return "H3 文生视频"
     }
     func planSummary(_ scope:Range<Int>)->String {

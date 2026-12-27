@@ -13,11 +13,13 @@ struct EndGuide:Codable,Equatable {
               req["frame_idx"] != nil,req["positive"] != nil,req["latent"] != nil,
               opt["image"] != nil,opt["vae"] != nil else{throw Issue("当前工作流缺少 H3 首尾帧引导节点。请升级云端，或关闭自动调度并清除目标尾帧。")}
     }
-    func apply(_ g:inout Obj,remote:String?,frames:Int,opening:Bool=false,middle:Bool=false)throws {
+    func apply(_ g:inout Obj,remote:String?,frames:Int,opening:Bool=false,middle:Bool=false,slot:Int?=nil)throws {
         guard (opening ? index==0:index>0),index<frames,let remote,!remote.clean.isEmpty,
               var guider=g["10"] as? Obj,guider["class_type"] as? String=="BasicGuider",
               var args=guider["inputs"] as? Obj,let input=args["conditioning"] as? [Any] else{throw Issue("无法绑定本镜引导帧，请检查图片和出点。")}
-        let loader=opening ? "86":middle ? "90":"88",node=opening ? "87":middle ? "91":"89"
+        let port=slot ?? (opening ? 86:middle ? 90:88)
+        let loader=String(port),node=String(port+1)
+        guard g[node]==nil,g[loader]==nil else{throw Issue("引导帧节点重复，未提交视频")}
         g[loader]=["class_type":"LoadImage","inputs":["image":remote]] as Obj
         let guide:Obj=["positive":input,"latent":["8",1],"frame_idx":index,"image":[loader,0] as [Any],"vae":["3",0]]
         g[node]=["class_type":Self.node,"inputs":guide] as Obj
@@ -83,5 +85,52 @@ struct EndGuidePicker:View {
             }
             }
         }.disabled(r.job != nil)
+    }
+}
+
+// Repair anchors live on this attempt, never on the shared cast or another shot.
+// They use conditioning ports, independently of the nine ref_images inputs.
+struct MotionGuides:Codable,Equatable {
+    let frames:[EndGuide]
+    let cutEnd:Int
+    var seals:[String:String]?
+    static let ports=[86,90,92,94,88]
+    var ports:[Int] { Array(Self.ports.prefix(max(0,frames.count-1)))+[88] }
+    var indices:[Int] {frames.map(\.index)}
+    static func validIndices(_ values:[Int],end:Int)->Bool {
+        guard end>2,(3...5).contains(values.count),values.first==0,values.last==end-1,
+              values.allSatisfy({(0..<end).contains($0)}) else{return false}
+        return zip(values,values.dropFirst()).allSatisfy{$1-$0>=6}
+    }
+    func validate(_ length:Int)throws {
+        guard cutEnd<=length,Self.validIndices(indices,end:cutEnd),
+              Set(frames.map(\.file)).count==frames.count else {
+            throw Issue.shot("动作引导帧数量、时序或图片重复，请重新检查原镜时长")
+        }
+    }
+    func apply(_ graph:inout Obj,files:[String],length:Int)throws {
+        try validate(length)
+        guard files.count==frames.count,Set(files).count==files.count,
+              let encoder=graph["8"] as? Obj,encoder["class_type"] as? String=="MiniMaxH3ReferenceToVideo",
+              let input=encoder["inputs"] as? Obj,input["length"] as? Int==length else{
+            throw Issue.shot("动作引导图上传不完整，或 H3 时长与定稿不符")
+        }
+        for i in frames.indices {
+            try frames[i].apply(&graph,remote:files[i],frames:length,opening:i==0,slot:ports[i])
+        }
+    }
+}
+
+extension Project {
+    func checkMotionPlan()throws {
+        guard let plan=motionGuides else{return}
+        try plan.validate(nativeFrames ?? 124)
+        guard mode=="参考图视频",api==nil,png != true,shots.count==1,!usesBoards,
+              !anchorsStart,middleGuide==nil,endGuide==nil,(1...9).contains(h3Count),
+              h3Writing?.end==nil || h3Writing?.end==plan.cutEnd,
+              plan.seals?.count==plan.frames.count,Set(plan.seals?.values.map{$0} ?? []).count==plan.frames.count,
+              plan.frames.allSatisfy({plan.seals?[$0.file.path] != nil}) else{
+            throw Issue.shot("动作引导帧与镜头时长、参考图或手动设置冲突，未提交视频")
+        }
     }
 }

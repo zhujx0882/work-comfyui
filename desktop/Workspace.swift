@@ -61,7 +61,7 @@ private struct SingleCaptureButton:View {
                     do {try await d.shootOne(s,request,limit:limit)}
                     catch let held as HeldCapture {
                         let line=d.productionLine
-                        guard !line.pending.isEmpty,line.deferFailure(held,request,d,s) else{throw held}
+                        guard !line.pending.isEmpty,await line.deferFailure(held,request,d,s) else{throw held}
                     }
                 }
             }
@@ -294,7 +294,7 @@ struct ProjectShelf:View {
     @ObservedObject var d:Director
     @ObservedObject var s:Studio
     @State private var query=""
-    @State private var withExperience=false
+    @State private var withExperience=Drama.defaultExperience
     @State private var filter:ShelfMode?
     @AppStorage("studio.home.contentFirst") private var contentFirst=true
     func enter(_ op:()throws->Void){do{try op();s.tab=5}catch{s.error=error.localizedDescription}}
@@ -313,13 +313,13 @@ struct ProjectShelf:View {
         VStack(alignment:.leading,spacing:15){
             HStack(spacing:12){
                 Toggle("拍摄经验库",isOn:$withExperience).toggleStyle(.switch).tint(iris)
-                Text(withExperience ? "仅下次新建项目 · 固定当前经验版本，遵循全局观察设置":"默认关闭 · 新项目沿用原拍摄流程")
+                Text(withExperience ? "新项目默认开启 · 固定当前经验版本，遵循全局观察设置":"仅下一个新项目关闭 · 保留基础质检与修复")
                     .font(.callout).foregroundStyle(.secondary)
                 Spacer()
             }.disabled(s.busy || d.automated)
             HStack(spacing:14){
                 ForEach(ShelfMode.allCases,id:\.self){mode in
-                    Button{enter{try d.newFilm(mode.rawValue,width:s.width,experience:withExperience);withExperience=false}}label:{
+                    Button{enter{try d.newFilm(mode.rawValue,width:s.width,experience:withExperience);withExperience=Drama.defaultExperience}}label:{
                         ShelfStart(mode:mode)
                     }.buttonStyle(.plain).accessibilityLabel("新建"+mode.rawValue)
                 }
@@ -565,7 +565,8 @@ struct DeskPreview:View {
     var body:some View {
         Group {
         if player {
-            GalleryPlayer(url:url,cut:ShotCut(index:i,start:r.start,end:r.end))
+            LocationPlayer(url:url,cut:ShotCut(index:i,start:r.start,end:r.end),
+                           guarded:r.media.map{$0.url==url && r.guardLocationSound($0)} ?? false,allowAudience:r.scriptedAudience)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
                 .overlay(alignment:.topTrailing){Button("返回缩略图"){player=false}.padding(8)}
         }else{
@@ -723,6 +724,7 @@ struct ProductionOrder:Identifiable {
     let width:Int
     let imageFormat:String?
     var repairLimit=0
+    var oneVersion=false
     var key:UUID {
         switch target {case .image(let a):return a.id;case .video(let v):return v.shot.id}
     }
@@ -730,7 +732,7 @@ struct ProductionOrder:Identifiable {
         self.target=target;project=b.id;style=b.style;width=b.width
         switch target {
         case .image(let a):imageFormat=b.quality(for:a.kind).format(a.kind).label;title=a.kind+" · "+a.name+(a.image==nil ? " · 新建":" · 重绘")
-        case .video(let v):imageFormat=nil;title="第 \(v.e+1) "+(b.long ? "章":"集")+" · 第 \(v.i+1) 镜"+(v.shot.takes.isEmpty ? " · 拍摄":" · 重拍")
+        case .video(let v):imageFormat=nil;title="第 \(v.e+1) "+(b.long ? "章":"集")+" · 第 \(v.i+1) 镜"+(v.resume != nil ? " · 续检首帧":v.shot.takes.isEmpty ? " · 拍摄":" · 重拍")
         }
     }
     func validate(_ b:Drama,waiting:Bool=false)throws {
@@ -819,12 +821,24 @@ struct QueueSnapshot {
     #endif
     private var pumping=false
     private var held=Set<UUID>()
-    func deferFailure(_ error:HeldCapture,_ v:SingleCapture,_ d:Director,_ s:Studio)->Bool {
-        guard !s.pause,!d.stop,!Task.isCancelled,s.active==nil,s.pending==nil,s.preparingJob==nil,
-              !s.hasUnsettledOutput,d.book.id==v.project,d.book.parts.indices.contains(v.e),
-              d.book.parts[v.e].shots.indices.contains(v.i) else{return false}
-        let shot=d.book.parts[v.e].shots[v.i]
-        guard shot.id==v.shot.id,shot.job==nil,shot.repairStart==nil else{return false}
+    func deferFailure(_ error:HeldCapture,_ v:SingleCapture,_ d:Director,_ s:Studio)async ->Bool {
+        func current()->Reel? {
+            guard !s.pause,!d.stop,!Task.isCancelled,s.active==nil,s.pending==nil,s.preparingJob==nil,
+                  d.book.id==v.project,d.book.parts.indices.contains(v.e),d.book.parts[v.e].id==v.chapter,
+                  d.book.parts[v.e].shots.indices.contains(v.i) else{return nil}
+            return d.book.parts[v.e].shots[v.i]
+        }
+        guard let shot=current(),shot.id==v.shot.id,shot.job==nil,shot.repairStart==nil else{return false}
+        let related=Set(shot.relatedJobs + (shot.repairAudit ?? []).map(\.job))
+        if let before=error.preflightReceipts {
+            // No launch happened here. A different shot's unchanged receipt
+            // stays pending and still goes through recovery on its own turn.
+            guard let rows=try? s.outstanding(),Set(rows.map(\.receiptKey))==before,
+                  rows.allSatisfy({!related.contains($0.id)}) else{return false}
+        }else{
+            guard await s.canAdvanceAfterHold(project:v.project,related:related) else{return false}
+        }
+        guard current()==shot else{return false}
         held.insert(shot.id)
         mark(shot.id,.blocked,error.reason)
         record("暂缓 · "+error.reason)
@@ -878,11 +892,12 @@ struct QueueSnapshot {
                         try await d.withViews(10){try await d.completeViews(s,a.id)}
                         completed=d.book.art.first(where:{$0.id==a.id})?.image != nil
                     case .video(let v):
-                        try await d.shootOne(s,v,limit:item.repairLimit)
+                        s.status=item.title+" · 核对资产、接镜与送拍条件"
+                        try await d.shootOne(s,v,limit:item.repairLimit,oneVersion:item.oneVersion)
                         completed=d.book.parts[v.e].shots[v.i].takes.count>v.shot.takes.count && d.book.acceptedShot(v.e,v.i)
                     }
                     }catch let failure as HeldCapture {
-                        guard case .video(let v)=item.target,self.deferFailure(failure,v,d,s) else{throw failure}
+                        guard case .video(let v)=item.target,await self.deferFailure(failure,v,d,s) else{throw failure}
                         skipped=true
                     }
                 }
@@ -1014,7 +1029,7 @@ private struct OrderPanel:View {
                 }
             }
             if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}
-            Text("统计本批镜头、资产和手动排队项，同一项修复只计一次。退出应用会清空手动等待项。质检未通过、需修复或单个镜头异常时先跑完本批其余独立镜头，再在问题待处理中集中处理；依赖镜头暂缓，回执不明只核对不重发，手动暂停或停止立即生效。").font(.caption).foregroundStyle(.secondary)
+            Text("统计本批镜头、资产和手动排队项，同一项修复只计一次。退出应用会清空手动等待项。质检未通过、需修复或单个镜头异常时先跑完本批其余独立镜头，再到任务中心的「问题待处理」集中处理；依赖镜头暂缓，回执不明只核对不重发，手动暂停或停止立即生效。").font(.caption).foregroundStyle(.secondary)
         }.padding(20).frame(width:840,height:570)
         .onAppear{chapter=d.episode;video=d.step==2}
         .alert("加入生成队列？",isPresented:Binding(get:{confirm != nil},set:{if !$0{confirm=nil}}),presenting:confirm){item in
@@ -1107,7 +1122,7 @@ extension ProductionOrder {
             if a.pendingImage != nil {return "已有任务"}
         case .video(let v):
             if let (e,i)=d.currentRow,e==v.e,i==v.i {return "正在拍摄"}
-            if v.shot.job != nil {return "已有任务"}
+            if v.shot.job != nil && v.resume==nil {return "已有任务"}
             if !v.shot.included {return "已移出"}
             if v.shot.repairStart != nil || v.shot.qcRepair?.splitAt != nil {return "拆镜待续"}
         }
@@ -1116,14 +1131,17 @@ extension ProductionOrder {
 }
 
 extension ProductionLine {
-    func enqueue(_ batch:[ProductionOrder],_ d:Director,_ s:Studio)throws {
+    func enqueue(_ batch:[ProductionOrder],_ d:Director,_ s:Studio,oneVersion:Bool=false)throws {
         var keys=Set<UUID>()
         for item in batch {
+            if oneVersion {
+                guard case .video(let v)=item.target,v.shot.qcRepair==nil || v.resume != nil,!v.shot.accepted else{throw Issue("试修仅适用于未验收且没有在途修复的镜头。")}
+            }
             guard !contains(item.key),keys.insert(item.key).inserted else{throw Issue(item.title+"已在队列中")}
             if let reason=item.unavailable(d){throw Issue(item.title+" · "+reason)}
             try item.validate(d.book,waiting:true)
         }
-        pending.append(contentsOf:batch.map{var order=$0;order.repairLimit=d.singleRepairLimit;return order})
+        pending.append(contentsOf:batch.map{var order=$0;order.oneVersion=oneVersion;order.repairLimit=oneVersion ? 0:d.singleRepairLimit;return order})
         pump(d,s)
     }
 }

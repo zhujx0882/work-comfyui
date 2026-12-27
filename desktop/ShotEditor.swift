@@ -73,6 +73,7 @@ struct ShotSource:Identifiable {
         boards=m.shots.map{folder.appendingPathComponent(String(format:"分镜图/%02d.png",$0.index))}
         guard clips.allSatisfy({ExhibitAsset(url:$0,label:"").available}) else{return nil}
         var p=Project(address:address,shots:m.shots.map(\.prompt),width:m.width,seconds:m.seconds,mode:"分镜视频")
+        p.stillQwen=QwenStill()
         p.cursor=m.shots.count;p.completed=true;p.creationGoal=folder.lastPathComponent;p.cloudID=cloudID
         base=p
     }
@@ -83,6 +84,7 @@ struct ShotSource:Identifiable {
         let fm=FileManager.default
         let timeline=cuts ?? originalCuts
         try ShotCut.check(timeline,count:clips.count,seconds:seconds)
+        guard base.motionGuides==nil else{throw Issue("此版本使用了按动作时刻绑定的引导图。请回到分镜修改或重拍，重新核对帧号。")}
         let edits=text.map{$0.clean}
         guard text.count==clips.count,!selected.isEmpty,selected.isSubset(of:Set(clips.indices)),
               redraw.isSubset(of:selected),base.usesBoards || redraw.isEmpty,
@@ -94,6 +96,7 @@ struct ShotSource:Identifiable {
         p.extraPictures=base.extraPictures;p.visualGuide=base.visualGuide;p.storyAssets=base.storyAssets;p.creationGoal=base.creationGoal;p.adaptation=base.adaptation;p.cloudID=base.cloudID
         p.middleGuide=base.middleGuide;p.nativeFrames=base.nativeFrames;p.endGuide=updatedGuide(timeline)
         p.dispatchInfo=base.dispatchInfo
+        p.stillQwen=base.stillQwen
         if p.drawsMiddle,let guide=p.middleGuide {p.middleGuide=EndGuide(file:p.board(0),index:guide.index)}
         if p.drawsEnd,let guide=p.endGuide {p.endGuide=EndGuide(file:p.board(0),index:guide.index)}
         p.cuts=timeline
@@ -184,8 +187,10 @@ extension ShotSource {
         var p=Project(address:base.address,shots:prompts,width:base.width,seconds:seconds,mode:base.mode)
         p.middleGuide=base.middleGuide;p.nativeFrames=base.nativeFrames;p.endGuide=updatedGuide(cuts)
         p.dispatchInfo=base.dispatchInfo
+        p.stillQwen=base.stillQwen
         if p.drawsMiddle,let guide=p.middleGuide {p.middleGuide=EndGuide(file:p.board(0),index:guide.index)}
         if p.drawsEnd,let guide=p.endGuide {p.endGuide=EndGuide(file:p.board(0),index:guide.index)}
+        p.motionGuides=base.motionGuides
         p.cuts=cuts;p.extraPictures=base.extraPictures;p.visualGuide=base.visualGuide;p.storyAssets=base.storyAssets;p.creationGoal=base.creationGoal;p.adaptation=base.adaptation
         p.cloudID=base.cloudID;p.cursor=clips.count
         p.revision=ShotRevision(source:name,selected:[],redraw:[])
@@ -230,7 +235,8 @@ extension ShotSource {
         if !ready || (managed && connectedHost != nil && connectedHost==(try? cloudAPI().account.binding)){p.cloudID=boundID}
         let format=quality.format("角色")
         p.png=true;p.stillFormat=format;p.creationGoal=subject
-        p.api=try json(format.graph(prompt,seed:Int.random(in:1...2147483647)))
+        p.stillQwen=QwenStill(stillExclusions)
+        p.api=try json(format.graph(prompt,seed:Int.random(in:1...2147483647),qwen:p.qwen))
         pending=p
     }
 }

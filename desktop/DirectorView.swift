@@ -117,7 +117,7 @@ struct DirectorView:View {
     private var singleAssetNotice:String {
         guard let item=d.book.art.first(where:{$0.id==artID}) else{return ""}
         let label=d.book.quality(for:item.kind).format(item.kind).label
-        let action=item.pendingImage==nil ? "将生成 1 张 FLUX 标准图 · \(label)。":"优先核对原任务。"
+        let action=item.pendingImage==nil ? "将生成 1 张 "+d.book.drawingName+" 标准图 · \(label)。":"优先核对原任务。"
         let look=item.portraitAsset ? "\n"+d.book.portraitLabel(item):""
         return "「\(item.name)」由 \(uses(item)) 镜引用。\(action)可能启动优云并计费。新图更新共享绑定，原文件保留。"+look
     }
@@ -209,6 +209,15 @@ struct DirectorView:View {
                 }label:{Text("\(e+1) / \(d.book.parts.count)  ·  "+part.name).lineLimit(1)}
                 .frame(minWidth:145,maxWidth:270).help(part.name)
                 Spacer(minLength:2)
+                let pending=ShotConcern.collect(d.book).count
+                if pending>0 {
+                    Button{s.showTaskIssues(d.book.id)}label:{
+                        Label("待处理 \(pending)",systemImage:"exclamationmark.circle.fill")
+                            .font(.callout.bold()).lineLimit(1).fixedSize()
+                            .foregroundStyle(TaskPhase.attention.color).padding(.horizontal,10).padding(.vertical,6)
+                            .background(TaskPhase.attention.color.opacity(0.12),in:Capsule())
+                    }.buttonStyle(.plain).help("在任务中心查看本项目的镜头问题、关联任务和修复操作")
+                }
                 Button{finding=true}label:{Label("快速定位   ⌘K",systemImage:"magnifyingglass").foregroundStyle(iris).padding(.horizontal,12).padding(.vertical,7).background(iris.opacity(0.12),in:Capsule())}.buttonStyle(.plain).keyboardShortcut("k")
                 Button("项目资源"){d.resources=ResourceLink(d.book,e)}
                 Button("历史版本"){checked{try d.save();versions=try DramaDB.list(d.book.id);showVersions=true}}
@@ -216,10 +225,10 @@ struct DirectorView:View {
             OrderButton(d:d,s:s,line:d.productionLine)
             }
             let count=part.shots.filter(\.included).count
-            let pending=d.book.work(e..<(e+1),repairing:repairsIncluded).count
+            let picture=d.book.pictureProgress(e..<(e+1))
             let writing=part.pendingWriting
             let story=writing?.failure != nil ? "草稿待处理":(part.script.clean.isEmpty ? "待导入剧本":"\(part.script.count) 字")
-            let shots=count>0 ? "本"+group+" \(count-pending) / \(count) 镜就绪":(writing?.reels.isEmpty==false ? "分镜草稿":"待编排")
+            let shots=count>0 ? "本"+group+" \(picture.count) / \(count) 镜"+(picture.reviewed ? "通过":"有素材"):(writing?.reels.isEmpty==false ? "分镜草稿":"待编排")
             if d.book.parts.count>1 {
                 HStack(spacing:12){
                     Text("选"+group).font(.headline)
@@ -287,8 +296,10 @@ struct DirectorView:View {
                 Text("本次拍摄 · "+shotScope).foregroundStyle(iris)
             }else if !d.all || d.range.contains(e) {
                 if planned>0 {
-                    Text("范围内就绪 \(planned-missing)/\(planned) 镜").monospacedDigit().foregroundStyle(.secondary)
-                    ProgressView(value:Double(planned-missing),total:Double(planned)).tint(aqua).frame(width:74)
+                    let picture=d.book.pictureProgress(d.range)
+                    Text((picture.reviewed ? "画面通过 ":"已有素材 ")+"\(picture.count)/\(planned) 镜").monospacedDigit().foregroundStyle(.secondary)
+                        .help(picture.reviewed ? "统计当前选中、质检通过或人工验收的画面。未包含配音和剪辑验收。":"尚无画面质检记录，仅统计当前可用的候选片。")
+                    ProgressView(value:Double(picture.count),total:Double(planned)).tint(aqua).frame(width:74)
                 }
             }else {Text("当前"+group+"未选中").foregroundStyle(.orange)}
             Spacer(minLength:0)
@@ -349,7 +360,6 @@ struct DirectorView:View {
     var body:some View {
         VStack(alignment:.leading,spacing:10){
             header
-            PendingConcernsPanel(director:d,studio:s,rows:ShotConcern.collect(d.book))
             if !s.busy,let receipt=d.boundNotice,receipt.current(d.book),let file=receipt.item.image {
                 HStack(spacing:12) {
                     VStack(alignment:.leading,spacing:4) {
@@ -416,7 +426,7 @@ struct DirectorView:View {
                 s.perform(stage:"科普成片",production:true){try await d.makeScience(s,scope:scope)}
             }
         }message:{
-            Text("范围共 \(d.range.count) 集。内置首季使用本地图解和固定旁白。涉及 FLUX、H3、云配音或缺图时可能开机计费。已完成镜头按版本复用，逐集导出，不会自动发布。")
+            Text("范围共 \(d.range.count) 集。内置首季使用本地图解和固定旁白。涉及绘图、H3、云配音或缺图时可能开机计费。已完成镜头按版本复用，逐集导出，不会自动发布。")
         }
         .onChange(of:d.reviewPropID,initial:true){_,id in
             if let id {d.reviewPropID=nil;previewCandidate(id)}
@@ -452,7 +462,7 @@ struct DirectorView:View {
                     }
                 }
             }
-        }message:{Text(quote+"\n"+Director.pictureNotice+"\n"+d.libraryViewsNotice)}
+        }message:{if confirm {Text(quote+"\n"+Director.pictureNotice+"\n"+d.libraryViewsNotice)}}
         .alert("生成并绑定资产标准图？",isPresented:Binding(get:{artID != nil},set:{if !$0{artID=nil}})){
             Button("取消",role:.cancel){}
             Button("确认继续"){if let id=artID{s.perform(stage:"标准图生成",production:true){d.stop=false;d.boundNotice=nil;try await d.standard(s,id:id);d.boundNotice=BoundAssetNotice(d.book,id);try await d.withViews(10){try await d.completeViews(s,id)}}}}
@@ -529,16 +539,12 @@ struct DirectorView:View {
                 Button("导入剧本"){
                     if let url=pick([.plainText]){checked{
                         let text=try String(contentsOf:url,encoding:.utf8)
-                        var imported=Drama(title:url.deletingPathExtension().lastPathComponent,long:d.book.long,width:d.book.width,parts:Drama.split(text,long:d.book.long),dynamic:true,multi:true,minimumSeconds:d.book.minimumSeconds ?? 60,sceneLock:true,lockCast:true,alignSpeech:true,smartCut:true)
-                        if d.book.experienceEnabled==true && d.book.art.isEmpty && d.book.parts.allSatisfy({$0.script.clean.isEmpty && $0.shots.isEmpty}){
-                            imported.experienceEnabled=true
-                            imported.experienceVersion=d.book.experienceVersion
-                        }
+                        let imported=d.book.scriptDraft(text,title:url.deletingPathExtension().lastPathComponent)
                         try d.open(imported,new:true)
                     }}
                 }.help("导入 UTF-8 TXT 文件并新建项目")
                 Button("按标题新建分段项目"){checked{
-                    try d.open(Drama(title:d.book.title+" · 分段",long:d.book.long,width:d.book.width,style:d.book.style,parts:Drama.split(part.script,long:d.book.long),dynamic:true,multi:true,minimumSeconds:d.book.minimumSeconds ?? 60,sceneLock:true,lockCast:true,alignSpeech:true,smartCut:true),new:true)
+                    try d.open(d.book.scriptDraft(part.script,title:d.book.title+" · 分段",segmented:true),new:true)
                 }}.disabled(part.script.clean.isEmpty)
 
                 Menu("引入旧片段"){
@@ -634,7 +640,10 @@ struct DirectorView:View {
                 }
                 DisclosureGroup("全局负面提示词 · 自动生效") {
                     VStack(alignment:.leading,spacing:6) {
-                        note("所有画风均限制乱码、字幕、水印、重影、涂抹、错脸、多肢体和意外复制。随主提示词提交。")
+                        if d.book.qwen != nil {
+                            note(QwenStill.label+" · CFG 2 · 独立负面节点 #18")
+                            Text(QwenStill.defects).font(.callout).textSelection(.enabled)
+                        }else{note("旧版绘图沿用主提示词约束。")}
                         TextField("本项目额外排除，如霓虹灯、过度曝光",text:Binding(get:{d.book.excludedVisuals ?? ""},set:{d.book.excludedVisuals=$0.isEmpty ? nil:String($0.prefix(160))}),axis:.vertical)
                             .lineLimit(1...4).disabled(s.busy || s.directing || d.automated)
                         note("最多 160 字，作用于本项目后续生成。仅填写不希望出现的内容，避免与剧情冲突。")
@@ -705,7 +714,7 @@ struct DirectorView:View {
                 if working || d.productionLine.contains(item.id) {
                     queueImages([item],item.image==nil ? "排队生成":"排队重绘")
                 }else{
-                    Button(d.book.regenerationLabel(item)){artID=item.id}.disabled(item.locked).tint(iris)
+                    Button(d.book.regenerationLabel(item,jobs:s.jobs)){artID=item.id}.disabled(item.locked).tint(iris)
                 }
                 Spacer()
                 Button(working ? "详情":"编辑"){editAsset=editAsset==item.id ? nil:item.id}
@@ -827,11 +836,9 @@ struct DirectorView:View {
         }
     }
     private var reviewIDs:[UUID] {
-        var seen=Set<UUID>(),out=[UUID]()
-        for id in ShotConcern.collect(d.book).flatMap(\.assets) where seen.insert(id).inserted {
-            if ShotConcern.lockableAssets([id],d.book).isEmpty == false {out.append(id)}
-        }
-        return out
+        var seen=Set<UUID>()
+        let ids=ShotConcern.collect(d.book).flatMap(\.assets).filter{seen.insert($0).inserted}
+        return ShotConcern.lockableAssets(ids,d.book,jobs:s.jobs).map(\.id)
     }
     var assets:some View {
         let library=showLibrary || part.shots.isEmpty
@@ -852,8 +859,9 @@ struct DirectorView:View {
                     d.message=try d.book.castEnsemble(replaceAutomatic:true)
                     try d.save()
                 }}.help("按全剧角色重新分配自动音色，保留手动指定和已锁定音色。只改设置，需更新配音后重新合成。")
-                if !reviewIDs.isEmpty {
-                    BulkAssetReviewButton(d:d,s:s,ids:reviewIDs,label:"一键复核并锁定点名资产 · \(reviewIDs.count) 项",enabled:!working)
+                let ids=reviewIDs
+                if !ids.isEmpty {
+                    BulkAssetReviewButton(d:d,s:s,ids:ids,label:"一键复核并锁定点名资产 · \(ids.count) 项",enabled:!working)
                 }
                 Button("新增资产"){let item=ArtItem();showLibrary=true;d.book.art.insert(item,at:0);editAsset=item.id}
                 Button("DeepSeek 提取"){s.perform(stage:"资产提取"){try await d.extract(s)}}
@@ -897,7 +905,7 @@ struct DirectorView:View {
                         Spacer()
                         if a.kind != "声线" {
                             if working {queueImages([a],"排队生成标准图")}
-                            else{Button(d.book.regenerationLabel(a)+"…"){afterPrompt=a.id;promptAsset=nil}.solid().disabled(a.locked)}
+                            else{Button(d.book.regenerationLabel(a,jobs:s.jobs)+"…"){afterPrompt=a.id;promptAsset=nil}.solid().disabled(a.locked)}
                         }
                         Button("完成"){promptAsset=nil}.keyboardShortcut(.cancelAction)
                     }
@@ -942,7 +950,7 @@ struct DirectorView:View {
                         }
                         if item.image != nil {GuideButton(d:d,s:s,e:e,i:d.focus,primary:item.id)}
                         Button("绑定参考图…"){if let u=pick([.png,.jpeg]){let id=item.id;s.perform(stage:"绑定前质检"){d.stop=false;try await d.bindChecked(s,id:id,url:u)}}}.disabled(item.locked)
-                        Button(d.book.regenerationLabel(item)+(item.pendingImage==nil ? "…":"")){artID=item.id}.disabled(item.locked || item.kind=="声线")
+                        Button(d.book.regenerationLabel(item,jobs:s.jobs)+(item.pendingImage==nil ? "…":"")){artID=item.id}.disabled(item.locked || item.kind=="声线")
                         Menu("从作品库选择"){
                             ForEach(s.jobs.filter{$0.png==true && $0.completed}){p in
                                 Button(p.prefix+" · "+String((p.shots.first ?? "").prefix(22))){let id=item.id;s.perform(stage:"作品库图片质检"){d.stop=false;try await d.bindChecked(s,id:id,url:p.finalURL,job:p.id)}}
@@ -966,7 +974,7 @@ struct DirectorView:View {
         let review=reviewBatch ? "视觉质检向所选图文模型发送参考图、上一镜或上集出点及本镜抽帧。含 \(pendingRepairs) 镜待修复，每镜最多质检重做 \(d.options.repairs) 次。按动作拆为两段占两次，前段单独质检，合成后复核。\n":""
         let plan=scheduled.samplingSummary(rows,review:reviewBatch)
         let images=d.book.wholeLibrary ? d.book.librarySummary+"。含未引用的最新版本及可修复的已绑定失败图，最多新绘 \(d.options.proposed(for:d.book,scope:d.range).pictures) 张标准图，全剧过检后开拍。\n":notice+plates
-        return images+review+"预计 "+plan+"，以云端可用模型为准。\n尾帧接续 "+String(linked)+" 镜。共处理 \(rows.count) 个镜头，每镜最多 15 秒，含已有任务核对。本轮预计新绘 \(extra) 张 FLUX 首帧或尾帧。补图后重新判断，每次尝试最多绘制一张。发送对应提示词与所选图片，可能启动优云并计费。"+(d.book.retry ? "云端明确失败时，标准图每项最多额外重试 1 次，视频每镜最多额外重试 3 次。":"不自动重试。")+"\n"+String(list.prefix(220))
+        return images+review+"预计 "+plan+"，以云端可用模型为准。\n尾帧接续 "+String(linked)+" 镜。共处理 \(rows.count) 个镜头，每镜最多 15 秒，含已有任务核对。本轮预计新绘 \(extra) 张引导帧，绘图模型为 "+d.book.drawingName+"。补图后重新判断，F2.2 可为同一帧生成多张候选。发送对应提示词与所选图片，可能启动优云并计费。"+(d.book.retry ? "云端明确失败时，标准图每项最多额外重试 1 次，视频每镜最多额外重试 3 次。":"不自动重试。")+"\n"+String(list.prefix(220))
     }
     var generate:some View {
         VStack(alignment:.leading,spacing:10){
@@ -979,7 +987,7 @@ struct DirectorView:View {
                     }
                 }.help("检查所选分集未拍镜头。道具别名和时序核对可能发送本镜画面提示词和候选道具给 DeepSeek，最多 4 次。不会开机或拍摄。")
                 Button("DeepSeek 编排空白分集"){s.perform(stage:"分镜编排"){try await d.plan(s)}}.solid()
-                Toggle(d.book.smartDispatch ? "允许 FLUX 辅助绘图":"FLUX 首帧",isOn:$d.book.boards)
+                Toggle(d.book.smartDispatch ? "允许辅助绘图":"绘制首帧",isOn:$d.book.boards)
                 Spacer();Button("添加镜头"){d.book.parts[e].shots.append(Reel(end:288));d.focus=d.book.parts[e].shots.count-1}
             }
             HStack{
@@ -1004,7 +1012,7 @@ struct DirectorView:View {
             }
             if reviewBatch {
                 Toggle("双质检 · 首检失败后复核",isOn:Binding(get:{d.book.secondReview != false},set:{d.book.secondReview=$0}))
-                note("首检失败时，原图和首检意见交给同一视觉模型再评一次，可能增加费用。仅轻微偏差且总分达 85 分可改判，身份、关键动作和道具等硬伤仍拦截。")
+                note("首检失败时，同一视觉模型按问题类别独立复核原图，可能增加费用。仅轻微偏差且综合分 ≥ \(SecondReview.passingScore) 分可通过。单项至少 15 分，身份与被点名的动作、道具至少 17 分。明确硬伤或证据不足仍拦截。")
             }
             H3Controls(book:$d.book,catalog:s.catalog,reviewing:reviewBatch)
             Toggle("DeepSeek 检查与修复道具别名和动作时序",isOn:$d.options.repairBindings)
@@ -1030,7 +1038,17 @@ struct DirectorView:View {
                 Text(quality.summary).font(.callout).foregroundStyle(iris)
                     .help("统计所选范围首个候选片有质检记录的入选镜头。未检镜头和人工认可不计为质检通过，一镜可有多个问题。")
             }
-            if reviewBatch {note("拍摄前在本机检查出场资产与接续。视觉质检会发送参考图及相邻镜头与跨集接点抽帧，按问题定向修复，可能产生费用。")}
+            if reviewBatch {
+                note("拍摄前在本机检查出场资产与接续。视觉质检会发送参考图及相邻镜头与跨集接点抽帧，按问题定向修复，可能产生费用。")
+                if d.book.smartDispatch && d.book.motionRecovery != false && d.book.boards {
+                    note("精准引导 · 每轮从未通过的视频选取首尾及关键动作共 3–5 帧。首轮 8 步，仍未通过再用 20 步。保留手动指定帧。")
+                    if !Recovery.shared.enabled || d.options.repairs==0 {
+                        note("当前未启用自动重做。")
+                    }else if d.options.repairs==1 {
+                        note("每镜只允许重做 1 次。要连续执行两轮，请将上限设为至少 2 次。")
+                    }
+                }
+            }
             else if d.book.intelligentSampling != false {note("未开启质检，高风险镜头保留 20 步。")}
             DisclosureGroup("额度 · 已预留 \(d.book.parts.reduce(0){$0+$1.spent}) 次视频尝试"){
                 HStack{
@@ -1251,7 +1269,7 @@ struct ReelPanel:View {
                 PromptHistory(title:"拆镜前段 · 提示词与工作流",id:id,jobs:s.jobs)
             }
             if let id=r.failedParts?.last {
-                PromptHistory(title:"上次拆镜未通过 · 提示词与工作流",id:id,jobs:s.jobs)
+                PromptHistory(title:"历史任务 · 提示词与工作流",id:id,jobs:s.jobs)
             }
             JoinNotes(book:d.book,e:e,i:i)
             if r.media != nil && r.job==nil {
@@ -1314,6 +1332,7 @@ struct ReelPanel:View {
                 }
             }
             ShotReferenceGrid(items:d.book.pictures(r)).id(r.id)
+            ShotGuideStrip(s:s,r:r).id(r.id)
             if d.book.sceneLock==true {
                 let group=d.book.group(e,i)
                 Text("同场镜头 "+group.map{String($0+1)}.joined(separator:"、")).font(.headline)
@@ -1367,7 +1386,7 @@ struct ReelPanel:View {
             }
             Stepper("入点 \(r.start) 帧",value:$r.start,in:0...(r.end-1))
             Stepper("出点 \(r.end) 帧 · 24 fps",value:$r.end,in:(r.start+1)...max(r.end,r.usableFrames))
-            ShotPolish(r:$r,width:d.book.width)
+            ShotPolish(r:$r,book:d.book)
             DubEditor(d:d,s:s,r:$r,e:e,i:i)
             TextField("字幕 · 按当前镜头时长自动分行",text:$r.caption,axis:.vertical)
             HStack{

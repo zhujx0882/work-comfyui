@@ -106,7 +106,10 @@ struct PictureReview:Codable,Equatable {
     var verifiedRepair:Bool?
     static func hash(_ url:URL)throws->String {
         guard url.isFileURL,let data=try? Data(contentsOf:url,options:.mappedIfSafe),!data.isEmpty else{throw Issue("图片质检无法读取 "+url.lastPathComponent)}
-        return SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
+        return hashBytes(data)
+    }
+    static func hashBytes(_ data:Data)->String {
+        SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined()
     }
     static func preview(_ url:URL)throws->Obj {
         let options=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:1280] as CFDictionary
@@ -301,6 +304,7 @@ extension Project {
     var staticInputs:[URL] {
         let paths=[picture].compactMap{$0}+(extraPictures ?? [])+(dispatchInfo?.inputs ?? [])
         var files=paths.map{URL(fileURLWithPath:$0)}
+        if let motionGuides {files+=motionGuides.frames.map(\.file)}
         if let mid=middleGuide,!drawsMiddle {files.append(mid.file)}
         if let end=endGuide,!drawsEnd {files.append(end.file)}
         return files
@@ -336,6 +340,13 @@ extension Project {
         var seals=[String:String]()
         for file in p.staticInputs where seals[file.path]==nil {
             let hash=try PictureReview.hash(file)
+            if let frame=p.motionGuides?.frames.first(where:{$0.file==file}) {
+                guard let seal=p.motionGuides?.seals?[frame.file.path],seal==hash else{
+                    throw Issue.shot("动作引导图已改变，请从原镜重新复核")
+                }
+                seals[file.path]=hash
+                continue
+            }
             if let seal=p.sheetSeals?[file.path] {
                 guard hash==seal else{throw Issue("人物组合参考已发生变化，请重新核验原图")}
                 seals[file.path]=hash
@@ -344,7 +355,10 @@ extension Project {
             var ids=Set<UUID>()
             let matched=assets.filter{$0.image?.path==file.path && ids.insert($0.id).inserted}
             if matched.isEmpty {
-                let frame=ArtItem(id:shot.id,kind:"关键帧",name:shot.scene,detail:shot.prompt,image:file)
+                let draw:ShotDispatch.Draw?=file==p.middleGuide?.file ? .middle:
+                    (file==p.endGuide?.file ? .ending:(file==shot.firstFrame ? .opening:nil))
+                let detail=try draw.map{try GuideInstant(shot,$0,index:p.middleGuide?.index).review($0,shot:shot,assets:view.visualAssets(shot))} ?? shot.prompt
+                let frame=ArtItem(id:shot.id,kind:"关键帧",name:shot.scene,detail:detail,image:file)
                 try await inspectPicture(s,frame,style:style)
             }else{
                 for item in matched {try await inspectPicture(s,item,style:style)}
@@ -371,7 +385,9 @@ extension Project {
         let shot=book.parts[e].shots[i],project=book.id
         guard shot.job==nil else{throw Issue("请等待已有任务完成")}
         let file=try book.copyIn(url)
-        let item=ArtItem(id:shot.id,kind:"关键帧",name:shot.scene,detail:shot.prompt,image:file)
+        let draw:ShotDispatch.Draw=slot == .first ? .opening:(slot == .middle ? .middle:.ending)
+        let point=try GuideInstant(shot,draw,index:shot.start+shot.frames/2)
+        let item=ArtItem(id:shot.id,kind:"关键帧",name:shot.scene,detail:point.review(draw,shot:shot,assets:book.visualAssets(shot)),image:file)
         try await inspectPicture(s,item,style:book.look(shot))
         guard project==book.id,book.parts.indices.contains(e),book.parts[e].shots.indices.contains(i),
               book.parts[e].shots[i]==shot,!stop,!s.pause else{throw Issue("分镜已变化，未绑定关键帧")}

@@ -13,6 +13,38 @@ struct StrategyStat: Equatable, Identifiable {
 
 enum LearningLoop {
     // 审计里的方法名称由修复方案生成，统一归一为策略键。
+    // One resolved cycle per shot and phase. Orphans from the capped audit
+    // buffer have no baseline. A cached frame recheck is not a new render.
+    struct Acceptance {
+        let initial:Int, cumulative:Int
+        var count=0, first=0, latest=0
+        mutating func add(_ history:[ShotAudit],stage:String) {
+            var seen=Set<UUID>()
+            let rows=history.reversed().filter{$0.stage==stage && seen.insert($0.job).inserted}.reversed()
+            guard let base=rows.last(where:{$0.round==0}),let final=rows.last,
+                  !base.method.contains("复用复检") else{return}
+            count+=1
+            if base.passed {first+=1}
+            if final.passed {latest+=1}
+        }
+        var meetsTarget:Bool {count>0 && first*100>=count*initial && latest*100>=count*cumulative}
+        func label(_ name:String)->String {
+            guard count>0 else{return name+" · 暂无完整记录"}
+            func metric(_ n:Int)->String {"\(n)/\(count)（\(n*100/count)%）"}
+            return name+" · 首次 "+metric(first)+" · 修复后 "+metric(latest)+" · 目标 \(initial)% / \(cumulative)%"
+        }
+    }
+    static func acceptance(_ book:Drama)->(guides:Acceptance,video:Acceptance) {
+        var guides=Acceptance(initial:80,cumulative:95),video=Acceptance(initial:70,cumulative:90)
+        for part in book.parts {
+            for row in part.shots where row.included {
+                guard let history=row.repairAudit else{continue}
+                for stage in ["首帧","中间帧","尾帧"] {guides.add(history,stage:stage)}
+                video.add(history,stage:"视频")
+            }
+        }
+        return (guides,video)
+    }
     static func tacticKey(_ method: String) -> String? {
         let text = method.lowercased()
         let pairs: [(String, [String])] = [
@@ -29,7 +61,7 @@ enum LearningLoop {
     static func stats(audits: [ShotAudit]) -> [StrategyStat] {
         var counts = [String: (Int, Int)]()
         for audit in audits {
-            guard let key = tacticKey(audit.method) else { continue }
+            guard !audit.method.contains("复用复检"),let key = tacticKey(audit.method) else { continue }
             var pair = counts[key] ?? (0, 0)
             pair.0 += 1
             if audit.passed { pair.1 += 1 }

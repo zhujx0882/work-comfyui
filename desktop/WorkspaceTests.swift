@@ -15,7 +15,9 @@ import ImageIO
     if CommandLine.arguments.contains("--line-test") {
         try await snapshot("busy-shot440",1550,1100,DirectorView(d:d,s:s))
     }
-    try line.enqueue([next],d,s)
+    precondition((try? line.enqueue([picture],d,s,oneVersion:true))==nil)
+    try line.enqueue([next],d,s,oneVersion:true)
+    precondition(line.pending.first?.oneVersion==true && line.pending.first?.repairLimit==0)
     d.step=1
     if CommandLine.arguments.contains("--line-test") {
         try await snapshot("busy-art440",1550,1100,DirectorView(d:d,s:s))
@@ -76,6 +78,16 @@ import ImageIO
     let result=q.productionLine.snapshot(q.book.id)
     precondition(result.count(.blocked)==2 && result.count(.done)==1 && result.count(.active)==0)
     print("PASS held shot skips dependent tail and continues independent shot")
+    do {
+        let report=Inspection(verdict:"fail",reason:"额外路人，道具重复，开口提前",correction:"",issues:["cast","prop","action"])
+        let clip=Take(url:URL(fileURLWithPath:"/unused.mp4"),signature:"failed",inspection:report)
+        let sample=Reel(prompt:"拉远至大全景",takes:[clip],choice:clip.id,status:"暂缓质检 · 单版试修未通过")
+        let trial=Drama(parts:[Chapter(shots:[sample])])
+        let order=ProductionOrder(trial,.video(SingleCapture(trial,0,0)))
+        let row=TrialSelection.Row(order:order,position:"样片",reason:report.reason,count:0,unavailable:nil,unchangedFailure:true)
+        precondition(row.guidance.contains("人数") && row.guidance.contains("件数") && row.guidance.contains("口型"))
+        print("PASS trial shows wide cast, object count and speech alignment guidance together")
+    }
     try await testInlineQueue()
     let driver=Director(),studio=Studio(),line=driver.productionLine
     let art=ArtItem(name:"纸伞"),shot=Reel(prompt:"撑伞")
@@ -139,9 +151,9 @@ import ImageIO
     precondition(schema.frameCount(for:node,seconds:2)==52 && schema.frameCount(for:node,seconds:5)==124)
     precondition(schema.frameCount(for:"unknown",seconds:2)==124)
     var short=Drama(parts:[Chapter(shots:[Reel(prompt:"sea")])],quick:false)
-    precondition(short.grade == .cinema && short.route(short.parts[0].shots[0]).contains("FLUX"))
+    precondition(short.grade == .cinema && short.route(short.parts[0].shots[0]).contains(QwenStill.name))
     short.productionGrade = .normal
-    precondition(short.boards && short.route(short.parts[0].shots[0]).contains("FLUX"))
+    precondition(short.boards && short.route(short.parts[0].shots[0]).contains(QwenStill.name))
     short.boards=false
     precondition(short.route(short.parts[0].shots[0])=="H3 文生视频")
     print("PASS production grades and explicit short frame capability")
@@ -584,6 +596,18 @@ private func testAssetPreview() async throws {
     precondition(!failedResult.repairInstruction.contains("多出"))
     let monitorReason="【结构错误】实际为老式CRT监视器，屏幕仅显示风景画面，缺少设定要求的回放进度条、暂停/按停控件及裁切画面功能；机身旋钮与底部标签为乱码伪文字，非规范简体中文。"
     let monitorNote=RepairNote.instruction(monitorReason)
+    do {
+        let design="安全垫：【构造】片场安全垫；【基准状态】完整。"
+        let note="实际更像捆扎纸箱，具有封箱折线；不是完整片场安全垫，缺少软质缓冲垫体。"
+        let asset=ArtItem(kind:"道具",name:"安全垫",detail:design+note+"放置在桥侧。")
+        precondition(asset.generationDesign.detail==design+"放置在桥侧。" && asset.detail.contains(note))
+        let local=Reel(assetDetails:[asset.id:"纸箱是本镜剧情伪装"])
+        precondition(local.forThisShot(asset.generationDesign).detail=="纸箱是本镜剧情伪装")
+        let ordinary=ArtItem(kind:"道具",name:"纸盒",detail:"实际为木质。外形更像纸盒。")
+        precondition(ordinary.generationDesign==ordinary)
+        precondition(!Drama().propDrawing(asset,level:0,fix:nil).contains("纸箱"))
+        print("PASS isolate rejected asset observations without altering shared design or explicit shot override")
+    }
     precondition(monitorNote.contains("补齐") && monitorNote.contains("无字") && !monitorNote.contains("老式CRT") && !monitorNote.contains("实际为"))
     let frameReport=Inspection(verdict:"fail",reason:"沈绫右手举枪，应保持左手持枪，右手空着。构图完整",correction:"左手持枪，右手空",issues:["action"])
     let framePlan=QualityRepair(frameReport,attempt:1,steps:nil,board:true)
@@ -604,6 +628,14 @@ private func testAssetPreview() async throws {
     let stuckDirector=Director()
     stuckDirector.book=Drama(parts:[Chapter(shots:[Reel()])],art:[monitor])
     let labelBefore=stuckDirector.book.regenerationLabel(monitor)
+    precondition(stuckDirector.book.regenerationLabel(monitor,jobs:[])=="核对并继续")
+    precondition(stuckDirector.book.regenerationLabel(monitor,jobs:[stuck])==labelBefore)
+    precondition(ShotConcern.lockableAssets([monitor.id],stuckDirector.book,jobs:[]).isEmpty)
+    precondition(ShotConcern.lockableAssets([monitor.id],stuckDirector.book,jobs:[stuck]).map(\.id)==[monitor.id])
+    let sections=ShotConcern.grouped(inbox)
+    precondition(sections.map(\.group)==ShotConcern.Group.order.filter{group in inbox.contains{$0.group==group}})
+    precondition(sections.allSatisfy{section in section.rows.map(\.id)==inbox.filter{$0.group==section.group}.map(\.id)})
+    print("PASS issue panel preserves order and only offers release for known unsubmitted jobs")
     let clearMessage=try stuckDirector.discardUnsubmittedPending(monitor.id)
     precondition(clearMessage.contains("监视器") && stuckDirector.book.art[0].pendingImage==nil && labelBefore=="重新生成标准图")
     var receipted=stuck;receipted.id=UUID();receipted.receipt=UUID().uuidString;receipted.status="回执待核对 · 暂不补发";try receipted.save()
@@ -617,6 +649,14 @@ private func testAssetPreview() async throws {
     let good:Obj=["remedy":["tactic":"ownership","still":"桌边仅一枚铜铃，桌面空净","motion":""] as Obj]
     precondition(RemedyRetry.usable(bad,report:report,board:true)==nil)
     precondition(RemedyRetry.usable(good,report:report,board:true)?.tactic=="ownership")
+    precondition(RemedyRetry.choices(report,board:true)==["ownership","blocking","manual"])
+    precondition(RemedyRetry.diagnosis(bad,report:report,board:true).contains("tactic"))
+    let tagged:Obj=["remedy":["tactic":"ownership","still":"@[铜铃] 一枚"] as Obj]
+    precondition(RemedyRetry.usable(tagged,report:report,board:true)==nil)
+    precondition(RemedyRetry.diagnosis(tagged,report:report,board:true).contains("still"))
+    precondition(RemedyRetry.diagnosis(good,report:report,board:false).contains("motion"))
+    precondition(ShotRemedy.tactics(report,board:true).contains("patch"))
+    precondition(ShotRemedy.tactics(report,board:false).contains("patch")==false)
     let corrected=RemedyRetry.correctionInput(["阶段":"首帧","本镜":"x"])
     precondition(corrected["格式纠正"] != nil && corrected["本镜"] as? String=="x")
     var video=Inspection(verdict:"fail",reason:"动作跳变",correction:"稳定",issues:["action"])
@@ -648,7 +688,125 @@ private func testAssetPreview() async throws {
     precondition(dups==[100] && SingleInstance.warning(duplicates:dups)?.contains("100")==true && SingleInstance.warning(duplicates:[]) == nil)
     print("PASS duplicate Zhijia instance detection keeps unrelated apps out")
 }
+@MainActor private func testSavedBoardReview()async throws {
+    let center=Recovery.shared
+    let enabled=center.enabled
+    defer{center.enabled=enabled}
+    center.enabled=true
+    var calls=0
+    let ok:Bool=try await center.retry(.review,"首帧质检") {
+        calls+=1
+        if calls<3 {throw InvalidWriting("写作服务返回空内容")}
+        return true
+    }
+    precondition(ok && calls==3)
+    let still=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer {try? FileManager.default.removeItem(at:still)}
+    try Data([1]).write(to:still)
+    calls=0
+    let defect=try await MotionFrameReview.inspect([still],index:99,validate:{}) { _ in
+        calls+=1
+        if calls<3 {throw InvalidWriting("写作服务返回空内容")}
+        return Inspection(verdict:"fail",reason:"换手错误",correction:"")
+    }
+    precondition(calls==3 && !defect.approved && defect.reason=="换手错误")
+    calls=0
+    do {
+        _=try await MotionFrameReview.inspect([still],index:99,validate:{}) { _ in
+            calls+=1
+            try Data([2]).write(to:still,options:.atomic)
+            throw InvalidWriting("写作服务未返回有效选项")
+        }
+        preconditionFailure("修改过的图片不能继续复核")
+    } catch let issue as Issue {
+        precondition(calls==1 && issue.text.contains("参考图已更改"))
+    }
+    var schemaCalls=[Bool]()
+    let preserved=try await MotionFrameReview.inspect([still],index:160,validate:{}) { repair in
+        schemaCalls.append(repair)
+        if !repair {return try FilmReport.primary(["reason":"门未开","verdict":"fail"])}
+        return try FilmReport.primary(["reason":"门未开","verdict":"fail","correction":"打开门扇"])
+    }
+    precondition(schemaCalls==[false,true] && !preserved.approved && preserved.correction=="打开门扇")
+    print("PASS motion frame recovery, schema repair, unchanged files and no retry of a verdict")
+    for (reason,count) in [("写作服务未返回有效选项",3),("模型返回的 JSON 对象无法解析",2)] {
+        calls=0
+        do {
+            let _:Bool=try await center.retry(.review,"首帧质检") {
+                calls+=1
+                throw InvalidWriting(reason)
+            }
+            preconditionFailure("空回复不能判过")
+        }catch is InvalidWriting {precondition(calls==count)}
+    }
+    calls=0
+    do {
+        let _:Bool=try await center.retry(.review,"首帧质检",stop:{calls>0}) {
+            calls+=1
+            throw InvalidWriting("写作服务返回空内容")
+        }
+        preconditionFailure("暂停不应继续请求")
+    }catch is InvalidWriting {precondition(calls==1)}
+    print("PASS empty visual replies have a bounded retry without relaxing review or ignoring stop")
+    var assigned=Drama(parts:[Chapter(shots:[Reel(prompt:"指定首帧",end:144)])])
+    let image=URL(fileURLWithPath:"Assets/Studio.png")
+    for status in ["写作服务返回空内容","写作服务未返回有效选项","暂缓质检 · "+SavedBoardReview.assignedPending] {
+        assigned.parts[0].shots[0].status=status
+        assigned.parts[0].shots[0].firstFrame=image
+        let concerns=ShotConcern.collect(assigned)
+        precondition(concerns.count==1 && concerns[0].group == .paused && concerns[0].action.contains("无需重绘"))
+        let retry=TrialSelection(assigned,concerns).rows.first!
+        precondition(retry.unavailable==nil && retry.guidance.contains("指定首帧") && retry.route==nil)
+        try retry.order.validate(assigned)
+        assigned.parts[0].shots[0].firstFrame=image.appendingPathExtension("missing")
+        precondition((try? retry.order.validate(assigned))==nil)
+        precondition(TrialSelection(assigned,ShotConcern.collect(assigned)).rows.first?.unavailable?.contains("失效")==true)
+    }
+    assigned.parts[0].shots[0].status="写作服务返回空内容"
+    assigned.parts[0].shots[0].firstFrame=nil
+    precondition(ShotConcern.collect(assigned).isEmpty)
+    assigned.parts[0].shots[0].firstFrame=image
+    assigned.parts[0].shots[0].job=UUID()
+    precondition(!SavedBoardReview.pendingAssignedFrame(assigned.parts[0].shots[0]))
+    print("PASS assigned still review remains selectable without a job, rejects changed or missing files")
+    var b=Drama(parts:[Chapter(shots:[Reel(prompt:"试验",end:144)])])
+    var p=Project(address:"local",shots:["试验"],width:1280,mode:"参考图视频")
+    defer{try? FileManager.default.removeItem(at:p.folder)}
+    b.parts[0].shots[0].job=p.id
+    b.parts[0].shots[0].status="暂缓处理 · 写作服务返回空内容"
+    p.flowProject=b.id;p.directorKey=b.fingerprint(0,0)
+    p.dispatchInfo=ShotDispatch(mode:p.mode,reason:"试验",draw:.opening,anchorPrior:false,target:nil)
+    p.boardReady=true;p.stillSeeds=[1,2];p.videoSeed=1;p.stillDone=2
+    let data=Data("original".utf8)
+    p.stillReserve=StillReserve(cursor:0,winner:0,alternate:1,primaryHash:PictureReview.hashBytes(data),alternateHash:"reserve")
+    p.workflowCalls=["a","b"].map{ key in
+        var c=WorkflowCall(p,graph:[:])
+        c.delivery=PromptDelivery(kind:"CLIPTextEncode",text:"试验",pictures:[],taskID:key,state:.history)
+        return c
+    }
+    try p.save()
+    try data.write(to:p.board(0))
+    let row=TrialSelection(b,ShotConcern.collect(b)).rows.first!
+    precondition(row.unavailable==nil && row.guidance.contains("续检"))
+    try row.order.validate(b)
+    precondition((try? SingleCapture(b,0,0).rows(b))==nil)
+    try Data("changed".utf8).write(to:p.board(0))
+    precondition((try? row.order.validate(b))==nil)
+    try data.write(to:p.board(0))
+    var pending=p;pending.videoToken=UUID()
+    precondition(!pending.awaitingStillReview)
+    pending=p;pending.workflowCalls?[1].delivery?.state = .sent
+    precondition(!pending.awaitingStillReview)
+    pending=p;pending.workflowCalls?[1].frames=144
+    precondition(!pending.awaitingStillReview)
+    pending=p;pending.receipt="live"
+    try pending.save()
+    precondition((try? row.order.validate(b))==nil && SavedBoardReview.read(b,0,0)==nil)
+    print("PASS saved still resumes with verified image-only jobs and stops on changed images or receipts")
+}
+
 @MainActor private func testGalleryShotsAndExport() async throws {
+    try await testSavedBoardReview()
     let fm=FileManager.default
     let folder=fm.temporaryDirectory.appendingPathComponent("gallery-shots-"+UUID().uuidString,isDirectory:true)
     try fm.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -823,7 +981,8 @@ private func testPipelineUpgrade() throws {
     pending.receipt="abc";pending.creationGoal="体检样本 · 第1集 · 镜头 2"
     var failed=Project(address:"local",shots:["x"],width:1280,mode:"参考图视频")
     failed.receipt="def";failed.confirmedFailure="def";failed.creationGoal="体检样本 · 第1集 · 镜头 1"
-    let audit=PipelineAudit.report(auditBook,jobs:[pending,failed])
+    var other=pending;other.flowProject=UUID()
+    let audit=PipelineAudit.report(auditBook,jobs:[pending,failed,other])
     precondition(audit.included==2 && audit.accepted==1 && audit.rootCauses==1 && audit.waiting==0)
     precondition(audit.pendingReceipts==1 && audit.confirmedFailures==1 && audit.unfinishedJobs==2)
     precondition(audit.defectTotals.first?.0=="道具" && audit.defectTotals.first?.1==1)
@@ -857,6 +1016,7 @@ private func testPipelineUpgrade() throws {
     ]
     let ladderBook=Drama(parts:[Chapter(shots:[reviewShot])],art:[asset])
     let suspects=RepairLadder.suspectAssets(ladderBook,0,0,defects:identityReport.defects)
+    precondition(RepairLadder.suspectAssets(ladderBook,0,0,defects:identityReport.defects,evidence:"发带重复").isEmpty)
     precondition(suspects.map(\.id)==[asset.id])
     let stalled=RepairLadder.decide(report:identityReport,stage:"首帧",board:true,audits:reviewShot.repairAudit,used:2,limit:3,suspectAssets:suspects.map(\.id))
     precondition(stalled.failure == .asset && stalled.action == .checkAsset([asset.id]))
@@ -1077,6 +1237,32 @@ private func testPipelineUpgrade() throws {
     let failedReport=Inspection(verdict:"fail",reason:"道具数量错误",correction:"",issues:["prop"])
     var keepTake=Take(url:acceptClip,availableFrames:288,signature:"stale");keepTake.inspection=failedReport
     let otherTake=Take(url:acceptClip,availableFrames:288,signature:"stale")
+    do {
+        let failedDisplay=Inspection(verdict:"fail",reason:"屏内仍正脸，现场已转头，屏幕不同步。",correction:"保持中景",issues:["continuity"])
+        var a=Take(url:acceptClip,availableFrames:288,signature:"this",job:UUID(),inspection:failedDisplay)
+        var b=Take(url:acceptClip,availableFrames:288,signature:"this",job:UUID(),inspection:failedDisplay)
+        var live=Reel(prompt:"One display holds a live close-up. She sits on cushions.",end:288)
+        live.choice=b.id
+        live.takes=[b,b]
+        precondition(live.liveDisplayConflict==nil)
+        live.takes=[a,b]
+        precondition(live.liveDisplayConflict?.contains("2 版")==true && live.liveDisplayConflict?.contains("软垫")==true)
+        let screenBook=Drama(parts:[Chapter(shots:[live])])
+        let context=screenBook.repairBrief(0,0,report:failedDisplay,stage:"视频",sent:"待检查")
+        precondition((context["实时屏幕专项"] as? String)?.contains("保留原有对白")==true)
+        precondition(screenBook.repairBrief(0,0,report:failedDisplay,stage:"首帧",sent:"")["实时屏幕专项"]==nil)
+        a.signature="previous";live.takes=[a,b]
+        precondition(live.liveDisplayConflict==nil)
+        a.signature="this";live.takes=[a,b];live.prompt="A phone screen plays a voice message."
+        precondition(live.liveDisplayConflict==nil)
+        live.prompt="A live feed on a monitor switches to reverse playback."
+        precondition(live.liveDisplayConflict==nil)
+        live.prompt="A live feed on a monitor."
+        b.inspection=Inspection(verdict:"pass",reason:"现场与屏内同步",correction:"")
+        live.takes=[a,b]
+        precondition(live.liveDisplayConflict==nil)
+        print("PASS repeated live monitor mismatch ties guidance to distinct failed takes of the same setup")
+    }
     var acceptShot=Reel(prompt:"@[沈绫] stands.",end:240,refs:[lead.id])
     acceptShot.takes=[keepTake,otherTake];acceptShot.choice=otherTake.id
     acceptShot.status="暂缓质检 · 已暂停自动重绘 · 同类道具问题连续 2 次未通过"
@@ -1089,6 +1275,44 @@ private func testPipelineUpgrade() throws {
     precondition(acceptBook.work(0..<1,repairing:true).isEmpty && acceptBook.work(0..<1).isEmpty)
     precondition(ShotConcern.collect(acceptBook).isEmpty && kept.status.hasPrefix("人工验收"))
     precondition(!kept.needsRepair && kept.qcRepair==nil)
+    var displayBook=acceptBook
+    precondition(displayBook.pictureProgress(0..<1)==(1,true))
+    displayBook.parts[0].shots[0].job=UUID()
+    precondition(displayBook.pictureProgress(0..<1)==(0,true))
+    displayBook.parts[0].shots[0].job=nil
+    displayBook.parts[0].shots[0].manualOK=nil
+    displayBook.parts[0].shots[0].takes[0].signature=displayBook.fingerprint(0,0)
+    displayBook.parts[0].shots[0].takes[0].inspection=nil
+    displayBook.parts[0].shots[0].takes.removeLast()
+    precondition(displayBook.pictureProgress(0..<1)==(1,false))
+    displayBook.parts[0].shots[0].takes[0].inspection=Inspection(verdict:"fail",reason:"动作未完成",correction:"")
+    precondition(displayBook.work(0..<1).isEmpty && displayBook.pictureProgress(0..<1)==(0,true))
+    displayBook.parts[0].shots[0].included=false
+    precondition(displayBook.pictureProgress(0..<1)==(0,false))
+    print("PASS approval count excludes failed candidates even when batch repairs are disabled")
+    var released=acceptBook
+    var child=Reel(prompt:"接上镜",end:120,tail:true)
+    child.status="等待接镜 · 第 1 集第 1 镜通过后续拍"
+    released.parts[0].shots.append(child)
+    var beforeSubmitBook=released
+    beforeSubmitBook.parts[0].shots[1].status=ShotConcern.pausedBeforeSubmit
+    let pausedRows=ShotConcern.collect(beforeSubmitBook)
+    precondition(pausedRows.count==1 && pausedRows.first?.group == .paused && pausedRows.first?.action.contains("核对最新分镜")==true)
+    precondition(ShotConcern.grouped(pausedRows).first?.group == .paused && beforeSubmitBook.parts[0].shots[1].job==nil)
+    beforeSubmitBook.parts[0].shots[1].job=UUID()
+    precondition(ShotConcern.collect(beforeSubmitBook).isEmpty)
+    beforeSubmitBook.parts[0].shots[1].job=nil
+    beforeSubmitBook.parts[0].shots[1].status=""
+    precondition(ShotConcern.collect(beforeSubmitBook).isEmpty)
+    print("PASS changed or paused before submit is visible without reviving the job or collecting untouched shots")
+    let releasedRows=ShotConcern.collect(released)
+    precondition(releasedRows.first?.group == .resumable && TrialSelection(released,releasedRows).rows.first?.id==child.id)
+    released.parts[0].shots[0].job=UUID()
+    precondition(ShotConcern.collect(released).first?.group == .waiting)
+    released.parts[0].shots[0].job=nil
+    released.parts[0].shots[0].revokeManualAcceptance()
+    precondition(ShotConcern.collect(released).last?.group == .waiting)
+    print("PASS accepted predecessor releases only its pending child and stale approvals block again")
     var switched=acceptBook;switched.parts[0].shots[0].chooseTake(otherTake.id)
     precondition(!switched.parts[0].shots[0].manuallyAccepted && switched.work(0..<1).count==1)
     var revoked=acceptBook;revoked.parts[0].shots[0].revokeManualAcceptance()
@@ -1117,6 +1341,14 @@ private func testPipelineUpgrade() throws {
     precondition(ShotGraph.hardDependency(graphBook,0,2) == nil)
     let graphPlan=ShotGraph.order(graphBook,rows:[(0,0),(0,1),(0,2)])
     precondition(graphPlan.ordered.map{$0.1}==[0,2,1] && graphPlan.cycleCount==0)
+    var chained=graphBook
+    chained.parts[0].shots[1].status="等待接镜 · 第 1 集第 1 镜通过后续拍"
+    chained.parts[0].shots[0].status="暂缓质检 · 首帧未通过"
+    chained.parts[0].shots[2].status="暂缓质检 · 首帧未通过"
+    let trial=TrialSelection(chained,ShotConcern.collect(chained))
+    precondition(trial.rows.count==2 && trial.rows.first?.count==1 && trial.rows.first?.id==s0.id)
+    precondition(ShotGraph.order(chained,rows:[(0,2),(0,1),(0,0)]).ordered.map{$0.1}==[0,2,1])
+    print("PASS trial scope excludes dependent shots and prioritizes the waiting chain")
     var jobBook=graphBook;jobBook.parts[0].shots[0].job=UUID()
     precondition(ShotGraph.blockedReasons(jobBook,rows:[(0,1)]).values.contains{$0.contains("回执")})
     // 上游暂缓时的降级开拍：同场连续性与系统自动接尾帧可独立拍，人工尾帧与硬接仍等待。
@@ -1164,4 +1396,85 @@ private func testPipelineUpgrade() throws {
     precondition(LearningLoop.stats(events:[event]).first?.tactic=="ownership")
     precondition(LearningLoop.tacticKey("局部修复 1")=="patch")
     print("PASS learning loop ranks tactics by historical pass rate and aggregates experience events")
+}
+
+@MainActor func testTaskHub(output:URL?)async throws {
+    testTaskBoard()
+    let fresh=Director()
+    for mode in ShelfMode.allCases {
+        try fresh.newFilm(mode.rawValue)
+        precondition(fresh.book.experienceEnabled==true && fresh.book.experienceVersion != nil)
+    }
+    try fresh.newFilm("连续短剧",experience:false)
+    let off=fresh.book.scriptDraft("第一集 出发",title:"导入")
+    precondition(off.experienceEnabled==false)
+    let old=Drama(parts:[Chapter(script:"旧版")])
+    let segment=off.scriptDraft("第一集 分段",title:"新分段",segmented:true)
+    precondition(old.experienceEnabled==nil && old.scriptDraft("新剧本",title:"新剧本").experienceEnabled==true)
+    precondition(segment.experienceEnabled==true && segment.experienceVersion != nil && segment.style==off.style)
+    try fresh.open(off,new:true)
+    try fresh.newFilm("连续短剧")
+    precondition(fresh.book.experienceEnabled==true && fresh.library.first{$0.id==off.id}?.experienceEnabled==false)
+    print("PASS experience defaults on across modes, import, segment, opt-out and reopen")
+    let director=Director(),studio=Studio()
+    director.loading=true
+    var video=Project(address:"",shots:["持伞入场"],width:1280,mode:"参考图视频")
+    video.creationGoal="长街 · 第 2 集 · 回望 · 镜头 5"
+    video.receipt="TEST-SAVED"
+    var image=Project(address:"",shots:["伞面合拢"],width:1280,mode:"文生图")
+    image.png=true
+    var object=ArtItem(kind:"道具",name:"红纸伞")
+    object.pendingImage=image.id
+    var root=Reel(scene:"旧武馆 · 廊下",refs:[object.id])
+    root.status="暂缓质检 · 需先核查参考图资产（红纸伞） · 伞面意外撑开，持握位置与上一镜不一致。"
+    root.takes=[Take(url:video.finalURL,signature:"old",job:video.id)]
+    var dependent=Reel(scene:"长街 · 雨夜")
+    dependent.status="等待接镜 · 第 2 集第 5 镜通过后续拍"
+    var paused=Reel(scene:"河畔 · 日落")
+    paused.status=ShotConcern.pausedBeforeSubmit
+    var manual=Reel(scene:"台阶 · 回头")
+    manual.status="暂缓质检 · 视频质检 · 人物转身方向与上镜相反。"
+    let chapter=Chapter(name:"第 2 集 · 回望",shots:(1...4).map{_ in Reel()}+[root,dependent,manual])
+    director.book=Drama(title:"长街",parts:[Chapter(shots:[paused]),chapter],art:[object])
+    let issues=TaskConcerns(director.book)
+    precondition(issues.items.count==4 && issues.waiting==1 && issues.items.last?.id==dependent.id)
+    let sample=TaskConcerns.Filter(query:"2-5").results(issues.items)
+    precondition(sample.count==1 && sample.first?.id==root.id)
+    precondition(TaskConcerns.Filter(query:"2-50").results(issues.items).isEmpty)
+    precondition(TaskConcerns.Filter(query:"廊下").results(issues.items).first?.id==root.id)
+    precondition(TaskConcerns.Filter(query:"纸伞").results(issues.items).first?.id==root.id)
+    precondition(TaskConcerns.Filter(chapter:chapter.id,group:.video).results(issues.items).map(\.id)==[manual.id])
+    precondition(sample[0].linked(.job(video,live:false)) && sample[0].linked(.job(image,live:true)))
+    var unrelated=video;unrelated.id=UUID()
+    precondition(!sample[0].linked(.job(unrelated,live:false)))
+    precondition(TrialSelection(director.book,sample.map(\.concern)).rows.count==1)
+    studio.showTaskIssues(director.book.id)
+    precondition(studio.tab==1 && studio.taskIssueBook==director.book.id)
+    studio.tab=5
+    precondition(studio.taskIssueBook==nil)
+    print("PASS integrated tasks and shot issues, search, waiting order, bounded trial and links by job ID")
+    guard let output else{return}
+    try FileManager.default.createDirectory(at:output,withIntermediateDirectories:true)
+    _=NSApplication.shared
+    studio.jobs=[video,image]
+    for width in [846,1280] {
+        for problems in [true,false] {
+            if problems {studio.taskIssueSelection=root.id;studio.showTaskIssues(director.book.id)}else{studio.taskIssueBook=nil}
+            let height=width<1000 ? 510:730
+            let rect=NSRect(x:0,y:0,width:width,height:height)
+            let w=NSWindow(contentRect:rect,styleMask:[.borderless],backing:.buffered,defer:false)
+            w.isReleasedWhenClosed=false
+            let panel=TaskCenter(s:studio,feed:FilmFeed(),posts:PublisherStore(),director:director,
+                                  editSource:.constant(nil),retry:.constant(nil),confirm:.constant(false))
+            let host=NSHostingView(rootView:panel.frame(maxWidth:.infinity,maxHeight:.infinity).background(graphite).environment(\.colorScheme,.dark))
+            host.frame=rect;w.contentView=host;host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for:.milliseconds(260))
+            let name=(problems ? "issues":"records")+"-\(width)"
+            guard let rep=host.bitmapImageRepForCachingDisplay(in:host.bounds) else{throw Issue("任务中心渲染失败")}
+            host.cacheDisplay(in:host.bounds,to:rep)
+            try rep.representation(using:.png,properties:[:])!.write(to:output.appendingPathComponent(name+".png"))
+            print("PASS",name,host.bounds.width,host.bounds.height)
+            w.contentView=nil;w.close()
+        }
+    }
 }

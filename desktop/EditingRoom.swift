@@ -1,6 +1,14 @@
 import SwiftUI
 import AVKit
 
+struct FoleyCue:Codable,Equatable {
+    var effect:String
+    var hit:Int
+    func valid(_ length:Int)->Bool {
+        effect != "无" && EditPiece.sounds.contains(effect) && (0..<length).contains(hit)
+    }
+}
+
 struct EditPiece:Codable,Equatable,Identifiable {
     var id=UUID()
     var source:UUID
@@ -9,9 +17,47 @@ struct EditPiece:Codable,Equatable,Identifiable {
     var high:Int
     var locked=false,mute=false,style="继承",music="跟随剧情",effect="无",hit=0,transition="继承",note=""
     var keepInk:Bool?,useEmbedded:Bool?
+    // The first cue stays in effect/hit so old timelines need no migration.
+    var extraSounds:[FoleyCue]?
+    static let cueLimit=6
+    var soundCues:[FoleyCue] {
+        get { (effect=="无" ? []:[FoleyCue(effect:effect,hit:hit)])+(extraSounds ?? []) }
+        set {
+            effect=newValue.first?.effect ?? "无";hit=newValue.first?.hit ?? 0
+            extraSounds=newValue.count>1 ? Array(newValue.dropFirst()):nil
+        }
+    }
+    var validSounds:Bool {
+        let cues=soundCues
+        return hit>=0 && hit<length && cues.count<=Self.cueLimit && cues.enumerated().allSatisfy{n,cue in
+            cue.valid(length) && !cues.prefix(n).contains(cue)
+        }
+    }
+    mutating func suggestSounds(_ row:Obj) {
+        guard soundCues.isEmpty else{return}
+        let proposed=[row]+(row["additionalSounds"] as? [Obj] ?? [])
+        var cues=[FoleyCue]()
+        for item in proposed.prefix(Self.cueLimit) {
+            guard let name=item["effect"] as? String,let frame=item["hit"] as? Int else{continue}
+            let cue=FoleyCue(effect:name,hit:frame)
+            guard cue.valid(length),!cues.contains(where:{$0.effect==name && (name=="雨声" || abs($0.hit-frame)<6)}) else{continue}
+            cues.append(cue)
+        }
+        soundCues=cues.sorted{$0.hit<$1.hit}
+    }
+    func divided(at frame:Int)->[Self] {
+        var a=self,b=self
+        a.high=low+frame;b.low=a.high;b.id=UUID()
+        a.soundCues=soundCues.filter{$0.hit<frame}
+        b.soundCues=soundCues.compactMap{cue in
+            guard cue.hit>=frame || cue.effect=="雨声" else{return nil}
+            return FoleyCue(effect:cue.effect,hit:max(0,cue.hit-frame))
+        }
+        return [a,b]
+    }
     var length:Int {high-low}
     static let moods=["跟随剧情","舒缓","紧张","悲伤","燃点","留白"]
-    static let sounds=["无","破风","金属碰撞","脚步","雨声"]
+    static let sounds=["无","破风","金属碰撞","木棍敲击","脚步","雨声"]
     static let looks=["经典","日系动画","高对比","上方避让"]
     static func mood(_ r:Reel)->String {
         let t=(r.beat?.purpose ?? "")+r.exitText+r.prompt
@@ -28,9 +74,9 @@ extension Chapter {
         if let editSources,editSources != shots.filter(\.included).map(\.id) {throw Issue(name+" 原始镜头发生变化，请重置时间线。")}
         var out=self
         guard !cuts.isEmpty,Set(cuts.map(\.source)).isSubset(of:Set(shots.filter(\.included).map(\.id))) else{throw Issue(name+" 剪辑素材已失效，请重置时间线。")}
-        out.shots=try cuts.map{ c in
+        out.shots=try cuts.enumerated().map{ index,c in
             guard var r=shots.first(where:{$0.id==c.source}),c.take==r.choice,c.length>0,c.low>=r.start,c.high<=r.end else{throw Issue(name+" 选片或入出点已变化，请复核时间线。")}
-            guard c.hit>=0,c.hit<c.length else{throw Issue("请调整音效落点")}
+            guard c.validSounds else{throw Issue("请检查第 \(index+1) 段音效名称、重复落点或越界帧")}
             if (r.start != c.low || r.end != c.high) && !r.canSlice {throw Issue(name+" 含对白、关键帧或音效的镜头需要完整保留。")}
             r.start=c.low;r.end=c.high;r.editPiece=c
             if c.transition != "继承"{r.cutEffect=c.transition}
@@ -53,7 +99,7 @@ extension Drama {
 }
 
 enum PostAudio {
-    static func duck(_ windows:[Range<Int>],_ bg:AVMutableAudioMixInputParameters,_ level:Float,_ bounds:Range<Int>) {
+    static func duck(_ windows:[Range<Int>],_ bg:AVMutableAudioMixInputParameters,_ level:Float,_ bounds:Range<Int>,ratio:Float=0.32) {
         var merged=[Range<Int>]()
         for span in windows.sorted(by:{$0.lowerBound<$1.lowerBound}) {
             let w=span.clamped(to:bounds)
@@ -64,34 +110,48 @@ enum PostAudio {
         }
         for w in merged {
             let a=max(bounds.lowerBound,w.lowerBound-4),b=min(bounds.upperBound,w.upperBound+10)
-            let quiet=level*0.32
+            let quiet=level*ratio
             if a<w.lowerBound {bg.setVolumeRamp(fromStartVolume:level,toEndVolume:quiet,timeRange:CMTimeRange(start:SeriesMix.time(a),end:SeriesMix.time(w.lowerBound)))}
             else{bg.setVolume(quiet,at:SeriesMix.time(a))}
             if b>w.upperBound {bg.setVolumeRamp(fromStartVolume:quiet,toEndVolume:level,timeRange:CMTimeRange(start:SeriesMix.time(w.upperBound),end:SeriesMix.time(b)))}
         }
     }
     static func sound(_ c:EditPiece,_ folder:URL)throws->URL {
-        let n=min(c.length-c.hit,c.effect=="雨声" ? c.length:15)*1000
-        guard n>0,c.hit>=0 else{throw Issue("音效位置超出镜头")}
-        var samples=[Int16](),seed:UInt32=42,low=0.0
-        for j in 0..<n {
-            seed=seed &* 1664525 &+ 1013904223
-            let t=Double(j)/24000,x=Double(seed)/2147483648-1
-            low=0.85*low+0.15*x
-            let wave:Double
-            switch c.effect {
-            case "金属碰撞":wave=(sin(8321*t)+sin(13830*t)*0.5+x*exp(-70*t))*exp(-7*t)
-            case "脚步":wave=(sin(540*t)+2*low)*exp(-22*t)
-            case "雨声":wave=x*0.16+low*0.2
-            default:wave=low*2*sin(Double.pi*Double(j)/Double(n))
-            }
-            samples.append(Int16(clamping:Int(wave*7800*min(1,Double(n-j)/200))))
+        guard c.validSounds,let start=c.soundCues.map(\.hit).min() else{throw Issue("音效位置超出镜头")}
+        // 24 kHz at 24 fps. Sum overlaps before inserting a single clip so
+        // an impact during rain cannot ripple the rest of the composition.
+        var bus=[Double]()
+        for cue in c.soundCues {
+            let offset=(cue.hit-start)*1000
+            let n=min(c.length-cue.hit,cue.effect=="雨声" ? c.length:15)*1000
+            if bus.count<offset+n {bus.append(contentsOf:repeatElement(0,count:offset+n-bus.count))}
+            render(cue,n,offset,&bus)
         }
+        let peak=bus.reduce(1.0){max($0,abs($1))}
+        let gain=min(7800,25000/peak)
+        let samples=bus.map{Int16(clamping:Int($0*gain))}
         let url=folder.appendingPathComponent(UUID().uuidString+".wav")
         var wav=ReferenceMedia.wav(samples.withUnsafeBytes{Data($0)})
         for (offset,hz) in [(24,UInt32(24000)),(28,UInt32(48000))] {wav.replaceSubrange(offset..<offset+4,with:withUnsafeBytes(of:hz.littleEndian){Data($0)})}
         try wav.write(to:url)
         return url
+    }
+    private static func render(_ cue:FoleyCue,_ n:Int,_ offset:Int,_ bus:inout [Double]) {
+        var seed:UInt32=42,low=0.0
+        for j in 0..<n {
+            seed=seed &* 1664525 &+ 1013904223
+            let t=Double(j)/24000,x=Double(seed)/2147483648-1
+            low=0.85*low+0.15*x
+            let wave:Double
+            switch cue.effect {
+            case "金属碰撞":wave=(sin(8321*t)+sin(13830*t)*0.5+x*exp(-70*t))*exp(-7*t)
+            case "木棍敲击":wave=(sin(2980*t)+0.6*sin(5920*t)+x*exp(-190*t))*exp(-31*t)
+            case "脚步":wave=(sin(540*t)+2*low)*exp(-22*t)
+            case "雨声":wave=x*0.16+low*0.2
+            default:wave=low*2*sin(Double.pi*Double(j)/Double(n))
+            }
+            bus[offset+j]+=wave*min(1,Double(n-j)/200)
+        }
     }
     static func captions(_ text:String,_ start:Double,_ end:Double,_ file:URL,lead:Double=0)->[Subtitle] {
         let fallback=Subtitle.split(text,from:start,to:end)
@@ -117,9 +177,9 @@ enum PostAudio {
 }
 
 enum PostCheck {
-    static func write(_ url:URL,_ frames:Int,_ rows:[[String:String]],_ cues:[Subtitle],_ folder:URL)async throws {
+    static func write(_ url:URL,_ frames:Int,_ rows:[[String:String]],_ cues:[Subtitle],_ folder:URL,speechWarnings:[String]=[])async throws {
         let asset=AVURLAsset(url:url)
-        var lines=["成片质检 · 24 fps · "+String(frames)+" 帧"],issues=[String]()
+        var lines=["成片质检 · 24 fps · "+String(frames)+" 帧"],issues=speechWarnings
         var end=0.0
         for c in cues {
             if c.start<end-0.001 || c.end<=c.start || c.end>Double(frames)/24+0.05 {throw Issue("字幕时间异常 · "+c.text)}
@@ -207,10 +267,9 @@ struct EditingRoom:View {
     }
     private func split(_ c:EditPiece){
         guard frame>=6,c.length-frame>=6,!c.locked,reel(c)?.canSlice==true else{return}
-        var a=c,b=c,list=clips
-        a.high=c.low+frame;b.low=a.high;b.id=UUID()
-        if c.hit<frame {b.effect="无";b.hit=0}else{a.effect="无";a.hit=0;b.hit-=frame}
-        list.replaceSubrange(index...index,with:[a,b]);apply(list);selected=b.id
+        var list=clips
+        let split=c.divided(at:frame)
+        list.replaceSubrange(index...index,with:split);apply(list);selected=split[1].id
     }
     private func seek(_ c:EditPiece,_ n:Int) {
         guard let url=reel(c)?.media?.url else{return}
@@ -247,6 +306,35 @@ struct EditingRoom:View {
             apply(next);info="已应用音乐和音效建议 · 剪点供复核，可撤销"
         }
     }
+    private func changeSounds(_ c:EditPiece,_ update:(inout [FoleyCue])->Void) {
+        var next=clips
+        guard let i=next.firstIndex(where:{$0.id==c.id}),next[i]==c,!c.locked else{return}
+        update(&next[i].soundCues)
+        guard next[i].validSounds else{info="同一帧已有这项音效，请移动游标";return}
+        let cursor=frame
+        apply(next);frame=cursor
+    }
+    private func soundEditor(_ c:EditPiece)->some View {
+        let at=min(max(0,frame),c.length-1)
+        return VStack(alignment:.leading,spacing:6) {
+            Menu("＋ 音效 · 游标 \(at) 帧") {
+                ForEach(EditPiece.sounds.dropFirst(),id:\.self){name in
+                    Button(name){changeSounds(c){$0.append(FoleyCue(effect:name,hit:at))}}
+                }
+            }.disabled(c.soundCues.count>=EditPiece.cueLimit)
+            ForEach(Array(c.soundCues.enumerated()),id:\.offset){n,cue in
+                HStack(spacing:6){
+                    Button(cue.effect){seek(c,cue.hit)}.help("定位到本段音效")
+                    Stepper("\(cue.hit) 帧",value:Binding(get:{cue.hit},set:{value in
+                        changeSounds(c){$0[n].hit=value}
+                    }),in:0...max(0,c.length-1))
+                    Button{changeSounds(c){$0.remove(at:n)}}label:{Image(systemName:"minus.circle")}.help("移除这项音效")
+                }.controlSize(.small)
+            }
+            if reel(c)?.effect != nil {Text("另有导入音效").font(.caption)}
+            if !c.soundCues.isEmpty {Text("点击名称定位 · 每段最多 \(EditPiece.cueLimit) 处").font(.caption).foregroundStyle(.secondary)}
+        }
+    }
     private func inspector(_ c:EditPiece)->some View {
         VStack(alignment:.leading,spacing:9){
             Toggle("锁定片段",isOn:field(\.locked,c))
@@ -264,8 +352,7 @@ struct EditingRoom:View {
                 Picker("字幕",selection:field(\.style,c)){ForEach(["继承"]+EditPiece.looks,id:\.self){Text($0)}}
                 Picker("转场",selection:field(\.transition,c)){ForEach(["继承","硬切","淡入","淡出"],id:\.self){Text($0)}}
                 Picker("配乐",selection:field(\.music,c)){ForEach(EditPiece.moods,id:\.self){Text($0)}}
-                Picker("音效",selection:field(\.effect,c)){ForEach(EditPiece.sounds,id:\.self){Text($0)}}
-                if c.effect != "无" {Stepper("落点 "+String(c.hit)+" 帧",value:field(\.hit,c),in:0...max(0,c.length-1))}
+                soundEditor(c)
                 Button("在游标处分割"){split(c)}.disabled(frame<6 || c.length-frame<6 || reel(c)?.canSlice != true)
                 if reel(c)?.canSlice != true {Text("对白、音效或关键帧受保护").font(.caption)}
                 Button("从剪辑中移除"){var next=clips;next.remove(at:index);apply(next)}.disabled(clips.count<2 || clips.dropFirst(index).contains{$0.locked})
@@ -273,16 +360,28 @@ struct EditingRoom:View {
             if !c.note.isEmpty {Text(c.note).foregroundStyle(violet)}
         }.frame(width:245)
     }
+    private func laneTitle(_ lane:Int,_ i:Int,_ c:EditPiece)->String {
+        let r=reel(c)
+        switch lane {
+        case 0:return (c.locked ? "锁 ":"")+String(i+1)+" · "+String(format:"%.2fs",Double(c.length)/24)
+        case 1:return r?.voice==nil ? "":(r?.caption ?? "录音")
+        case 2:return r?.caption ?? ""
+        case 3:
+            var sounds=c.soundCues.sorted{$0.hit<$1.hit}.map(\.effect)
+            if r?.effect != nil {sounds.append("导入音效")}
+            return sounds.joined(separator:" · ")
+        default:return part.music==nil ? "待配乐":(part.musicKey==nil ? "外部配乐":c.music)
+        }
+    }
     private func track(_ lane:Int,_ color:Color)->some View {
         HStack(spacing:2){
             Text(["视频","对白","字幕","音效","配乐"][lane]).frame(width:54)
             ForEach(Array(clips.enumerated()),id:\.element.id){ i,c in
-                let r=reel(c)
-                let names=[(c.locked ? "锁 ":"")+String(i+1)+" · "+String(format:"%.2fs",Double(c.length)/24),r?.voice==nil ? "":(r?.caption ?? "录音"),r?.caption ?? "",c.effect=="无" ? (r?.effect==nil ? "":"导入音效"):c.effect,part.music==nil ? "待配乐":(part.musicKey==nil ? "外部配乐":c.music)]
+                let title=laneTitle(lane,i,c)
                 Button{selected=c.id;seek(c,0)}label:{
-                    Text(names[lane]).font(.callout).lineLimit(1).padding(.horizontal,5)
+                    Text(title).font(.callout).lineLimit(1).padding(.horizontal,5)
                         .frame(width:max(48,Double(c.length)*zoom/24),height:lane==0 ? 39:29,alignment:.leading)
-                        .background(color.opacity(names[lane].isEmpty ? 0.05:(index==i ? 0.5:0.21)),in:RoundedRectangle(cornerRadius:6))
+                        .background(color.opacity(title.isEmpty ? 0.05:(index==i ? 0.5:0.21)),in:RoundedRectangle(cornerRadius:6))
                         .overlay(RoundedRectangle(cornerRadius:6).stroke(index==i ? color:.clear))
                 }.buttonStyle(.plain).draggable(c.id.uuidString).dropDestination(for:String.self){ ids,_ in move(ids.first ?? "",i)}
             }
@@ -324,7 +423,7 @@ struct EditingRoom:View {
                             Button("配音与字幕预览"){previewCut(false)}
                         }
                     }
-                    inspector(c)
+                    ScrollView {inspector(c)}.frame(width:268,height:355)
                 }
                 HStack {
                     Toggle("画内字幕检测与安全裁边",isOn:Binding(get:{d.book.filterInk != false},set:{d.book.filterInk=$0}))
@@ -349,7 +448,7 @@ struct EditingRoom:View {
                 HStack{
                     Picker("全剧字幕",selection:Binding(get:{d.book.globalCaption ?? "经典"},set:{d.book.globalCaption=$0})){ForEach(EditPiece.looks,id:\.self){Text($0)}}
                     Picker("本集字幕",selection:Binding(get:{part.captionLook ?? "继承"},set:{d.book.parts[e].captionLook=$0=="继承" ? nil:$0})){ForEach(["继承"]+EditPiece.looks,id:\.self){Text($0)}}
-                    Toggle("对白时压低配乐",isOn:Binding(get:{part.mixAssist ?? true},set:{d.book.parts[e].mixAssist=$0}))
+                    Toggle("对白时压低配乐与音效",isOn:Binding(get:{part.mixAssist ?? true},set:{d.book.parts[e].mixAssist=$0}))
                 }
                 Text("配乐情绪用于自动配乐，保留导入音乐。剪辑顺序独立于拍摄顺序。").font(.caption).foregroundStyle(.secondary)
             }else{Text("选入镜头后即可开始剪辑")}
@@ -369,11 +468,20 @@ extension Drama {
         var next=snapshot.pieces
         let rows:[Obj]=next.enumerated().map{ i,c in
             let r=snapshot.shots.first{$0.id==c.source}
-            return ["i":i,"frames":c.length,"beat":r?.beat?.line ?? "","action":String((r?.prompt ?? "").prefix(220)),"dialogue":String((r?.caption ?? "").prefix(120))]
+            var row:Obj=["i":i,"frames":c.length,"beat":r?.beat?.line ?? "","action":String((r?.framePrompt ?? "").prefix(220)),"dialogue":String((r?.caption ?? "").prefix(480))]
+            if let r,let beats=try? ShotCues.intervals(r.framePrompt,end:r.end) {
+                row["beats"]=beats.compactMap{beat -> Obj? in
+                    let cut=beat.span.clamped(to:c.low..<c.high)
+                    guard !cut.isEmpty else{return nil}
+                    return ["from":cut.lowerBound-c.low,"toExclusive":cut.upperBound-c.low,"action":String(ShotCues.plain(beat.text).prefix(180))]
+                }
+            }
+            row["keepSound"]=c.locked || r?.effect != nil || !c.soundCues.isEmpty
+            return row
         }
 
             let writer=try s.unifiedWriter()
-            let rules="根据动作起落、轴线、前后镜、对白停顿给每段剪辑建议。返回 {items:[{i:整数,music:舒缓或紧张或悲伤或燃点或留白,effect:无或破风或金属碰撞或脚步或雨声,hit:镜内帧号,note:40字内剪点建议}]}。仅明确动作才加音效。保留对白和反应，不添加剧情。"
+            let rules="根据动作起落、轴线、前后镜、对白停顿给每段剪辑建议。返回 {items:[{i:整数,music:舒缓或紧张或悲伤或燃点或留白,effect:无或破风或金属碰撞或木棍敲击或脚步或雨声,hit:镜内帧号,additionalSounds:[{effect:音效名,hit:镜内帧号}],note:40字内剪点建议}]}。按 beats 逐个动作核对声源与时点，24帧每秒，结束帧不含。首个落点放 effect、hit，后续最多5项，动作不明确或 keepSound 为真时用无、0、空数组。金属实际相撞才用金属碰撞，木质棍杆相击用木棍敲击。仅在动作有明确次数和时点时逐次安排，举起或即将相碰均无撞击。雨声只需一次。说话特写及情绪停顿留白，保留反应，不添加剧情。"
             let result=try await writer.client.writingReply(model:writer.model,rules:rules,input:["shots":rows,"continuity":context])
             guard let items=result["items"] as? [Obj],items.count==next.count else{throw Issue("素材变化或建议不完整，保留时间线")}
             var seen=Set<Int>()
@@ -385,7 +493,7 @@ extension Drama {
                 if next[i].locked {continue}
                 next[i].note=String(note.prefix(100))
                 if next[i].music=="跟随剧情" {next[i].music=m}
-                if next[i].effect=="无" {next[i].effect=sound;next[i].hit=at}
+                if sound != "无",rows[i]["keepSound"] as? Bool == false {next[i].suggestSounds(row)}
             }
 
         return next

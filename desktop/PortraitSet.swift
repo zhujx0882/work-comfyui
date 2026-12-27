@@ -33,7 +33,9 @@ extension Drama {
     }
     mutating func assignViews(_ e:Int,_ i:Int) {
         let shot=parts[e].shots[i]
-        guard shot.job==nil else{return}
+        // A queued AddGuide retry is bound to this exact failed take and
+        // its selected views. Do not silently choose another portrait.
+        guard shot.job==nil,shot.qcRepair?.motionRound==nil else{return}
         var selected=[UUID:UUID]()
         if sixViews,smartDispatch,shot.firstFrame==nil,shot.photo==nil,shot.guideID==nil,look(shot)==style {
             let cast=identity(shot)
@@ -281,6 +283,48 @@ extension Drama {
         return (out,seal)
     }
 
+    /// Apply only to a new H3 job once the final reference slots, including
+    /// the prior-frame offset, are known. Never mutate an asset or a receipt.
+    func scopeWardrobe(_ p:inout Project,_ check:CaptureCheck,_ r:Reel) {
+        guard p.receipt==nil,p.workflowCalls?.isEmpty != false,p.mode=="参考图视频",
+              let writing=p.h3Writing,let mapping=writing.costumeOwner,!mapping.isEmpty,
+              let guide=p.visualGuide,r.photo==nil,r.guideID==nil,r.firstFrame==nil,
+              !StillWardrobe.changing(r.captureOnly) else{return}
+        let offset=writing.roles.first=="prior" ? 1:0
+        var lines=guide.components(separatedBy:"\n")
+        for (slot,owner) in mapping {
+            let i=slot-1-offset,j=owner-1-offset
+            guard check.refs.indices.contains(i),check.refs.indices.contains(j) else{continue}
+            let actor=check.refs[j],look=check.refs[i]
+            guard actor.kind=="角色",!actor.groupRole,look.kind=="造型",
+                  look.name.hasPrefix(actor.name+"·"),
+                  (look.name+look.detail).range(of:"短打|布褂|练功服|训练服|运动服|校服|制服|套装|长袍|长衫|衣衫|外套|铠甲|轻甲|盔甲|裙装|【外衣】|【内搭】",options:.regularExpression) != nil,
+                  check.refs.filter({$0.kind=="角色" && $0.name==actor.name}).count==1,
+                  let verified=StillWardrobe.selected(actor.name,from:visualAssets(r),in:r,at:r.end-1),
+                  verified.id==look.id,let file=verified.image,look.image==file,
+                  let qc=lastCheck(look.id),qc.result.approved,qc.file==file,
+                  qc.context.contains(verified.reviewLine),qc.digest==(try? PictureReview.hash(file)) else{continue}
+            let matches=lines.indices.filter{lines[$0]==actor.line}
+            guard matches.count==1,let line=matches.first else{continue}
+            if smartDispatch,check.refs.filter({$0.kind=="角色"}).count>1,
+               !check.refs.contains(where:{$0.kind=="角色" && $0.groupRole}) {
+                let existing=p.h3Writing?.wardrobeOnlySlots ?? []
+                p.h3Writing?.wardrobeOnlySlots=Set(existing+[slot]).sorted()
+            }
+            if let plan=r.qcRepair,!plan.board,plan.defects.contains(.identity) {
+                var slots=p.h3Writing?.verifiedWardrobeSlots ?? []
+                if !slots.contains(slot) {slots.append(slot)}
+                p.h3Writing?.verifiedWardrobeSlots=slots.sorted()
+            }
+            let scoped=H3Writing.scopedRole(lines[line],actor:actor.name,look:look.name)
+            guard scoped != lines[line] else{continue}
+            lines[line]=scoped
+            if p.h3Writing?.scopedRoles==nil {p.h3Writing?.scopedRoles=[:]}
+            p.h3Writing?.scopedRoles?[actor.id]=scoped
+        }
+        p.visualGuide=lines.joined(separator:"\n")
+    }
+
     func stageCapture(_ p:inout Project,_ check:CaptureCheck,_ e:Int,_ i:Int,anchor:URL?,plan:ShotDispatch)throws {
         let r=parts[e].shots[i],cast=identity(r)
         let edition=flowEdition
@@ -295,6 +339,31 @@ extension Drama {
         try p.applyCapture(staged,r,anchor:anchor)
         if edition>=2,p.mode=="参考图视频" {
             p.h3Writing?.bindCostumes(check)
+            if edition>=8,p.receipt==nil,p.workflowCalls?.isEmpty != false {
+                scopeWardrobe(&p,check,r)
+                if smartDispatch,anchor==nil,r.photo==nil,r.guideID==nil,r.many != false,
+                   r.firstFrame==nil,r.lastFrame==nil,r.middleGuide==nil,plan.draw==nil,
+                   r.earlySpeechOnly(check.spoken) {
+                    p.h3Writing?.guardSpeechStart=true
+                }
+                let shot=r.captureOnly
+                if smartDispatch,check.spoken.isEmpty,!cast.isEmpty,
+                   check.refs.contains(where:{$0.kind=="道具" && $0.name.contains("手机")}),
+                   shot.framePrompt.range(of:#"(?i)voice[- ]message|语音消息|语音留言"#,options:.regularExpression) != nil,
+                   let speech=try? partsForSpeech(r),!speech.isEmpty,
+                   speech.allSatisfy({line in
+                       guard let id=line.who,let voice=art.first(where:{$0.id==id}) else{return false}
+                       return !cast.contains(where:{$0.voiceIdentity==voice.voiceIdentity})
+                   }) {
+                    p.h3Writing?.postDubPhone=true
+                }
+                let wrist=p.h3Writing?.fixedWrist(shot,check.refs)
+                p.h3Writing?.wrist=wrist
+                if r.photo==nil,r.guideID==nil,r.firstFrame==nil,anchor==nil,
+                   let inventory=r.qcRepair?.openingTable(shot,check.refs) {
+                    p.visualGuide=[p.visualGuide ?? "",inventory].joined(separator:"\n")
+                }
+            }
         }
         if edition>=5,let handoff=r.continuity {
             let states=[("position",handoff.position),("pose",handoff.pose),("facing",handoff.facing)]
@@ -305,6 +374,7 @@ extension Drama {
         }
         if !slots.isEmpty {p.h3Writing?.sheetSlots=slots;p.sheetSeals=seals}
         if smartDispatch {p.dispatchInfo=bindDispatch(plan,e,i,primary:anchor,refs:check.refs,edition:edition)}
+        if p.usesBoards {p.stillQwen=qwen}
         if plan.draw == .middle {
             guard let index=p.dispatchInfo?.guideIndex,index<r.end-1 else{throw Issue("中间帧缺少有效动作段，请重新编排本镜。")}
             p.middleGuide=EndGuide(file:p.board(0),index:index)

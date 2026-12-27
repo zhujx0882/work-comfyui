@@ -4,7 +4,7 @@ import SwiftUI
 // Never infer a live cloud job from a receipt or a status string saved on disk.
 enum TaskPhase:Int,CaseIterable {
     case running,attention,finished
-    var name:String {["进行中","待处理","已完成"][rawValue]}
+    var name:String {["进行中","待核对","已完成"][rawValue]}
     var symbol:String {["waveform.path","exclamationmark.circle","checkmark.circle"][rawValue]}
     var color:Color {[iris,Color(red:1,green:0.76,blue:0.44),Color(red:0.46,green:0.86,blue:0.73)][rawValue]}
 }
@@ -258,6 +258,53 @@ struct TaskCenter:View {
     @State private var following:String?
     @State private var removal:TaskRemoval?
     @State private var showTrash=false
+    @State private var showHistory=false
+    @State private var issueFilter=TaskConcerns.Filter()
+    private var showingIssues:Bool {s.taskIssueBook==director.book.id}
+    private func openIssue(_ id:UUID) {
+        issueFilter=TaskConcerns.Filter();s.taskIssueSelection=id
+        s.showTaskIssues(director.book.id)
+    }
+    private func openJob(_ id:String) {
+        phase=nil;medium = .any;query="";selection=id
+        s.taskIssueBook=nil
+    }
+    private func tabButton(_ title:String,_ icon:String,_ count:Int,_ problems:Bool)->some View {
+        let selected=showingIssues==problems
+        let tint=problems && count>0 ? TaskPhase.attention.color:iris
+        return Button{
+            if problems {s.showTaskIssues(director.book.id)}else{s.taskIssueBook=nil}
+        }label:{
+            HStack(spacing:7) {
+                Label(title,systemImage:icon).fontWeight(.semibold)
+                Text(String(count)).font(.callout.bold().monospacedDigit()).padding(.horizontal,7).padding(.vertical,2)
+                    .foregroundStyle(tint).background(tint.opacity(0.15),in:Capsule())
+            }.lineLimit(1).fixedSize().padding(.horizontal,12).frame(height:36)
+                .foregroundStyle(selected ? tint:ink)
+                .background(selected ? tint.opacity(0.12):Color.clear,in:RoundedRectangle(cornerRadius:10))
+                .overlay(RoundedRectangle(cornerRadius:10).stroke(selected ? tint.opacity(0.46):Color.clear))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private func navigation(_ board:TaskBoard,_ issues:TaskConcerns)->some View {
+        HStack(spacing:10) {
+            tabButton("任务记录","list.bullet.rectangle",board.all.count,false).help("全部项目的图片、视频和后台任务")
+            tabButton("问题待处理","exclamationmark.circle",issues.items.count,true).help(director.book.title+" · 当前项目全部集，按镜头计数")
+            Spacer(minLength:4)
+            if showingIssues,let live=board.all.first(where:{$0.phase == .running}) {
+                Button{openJob(live.id)}label:{
+                    if case .job(let job,_)=live,let sample=s.sampling,sample.total>0,job.receipt==sample.receipt {
+                        Label("采样 \(sample.percent)%",systemImage:"waveform.path").monospacedDigit()
+                    }else{Label("查看进行中",systemImage:"waveform.path")}
+                }.help(live.title)
+            }
+            RepairStatsButton(book:director.book,jobs:s.jobs)
+            Button("修复记录"){showHistory=true}.popover(isPresented:$showHistory) {
+                RepairHistory(expanded:true).frame(width:650).padding(16)
+            }
+            Button{Evo.open(s,"",3)}label:{Label("实验室",systemImage:"flask")}.help(EvoLab.status)
+        }
+    }
     private var board:TaskBoard {
         TaskBoard(jobs:s.jobs,active:s.active,preparing:s.preparingJob,film:feed.item,now:feed.now,hidden:s.removedTasks)
     }
@@ -271,31 +318,59 @@ struct TaskCenter:View {
         let board=self.board
         let matching=board.results(medium:medium,query:query)
         let visible=matching.filter{phase==nil || $0.phase==phase}
-        let groups=TaskSection.list(visible,library:director.resourceBooks)
+        let groups=showingIssues ? []:TaskSection.list(visible,library:director.resourceBooks)
         let current=TaskBoard.focus(visible,selected:selection,following:following)
-        VStack(spacing:14){
-            toolbar(matching,visible,board.removed.count)
-            HStack{
-                Button("独立实验 · "+EvoLab.status){Evo.open(s,"",3)}
-                RepairStatsButton(book:director.book,jobs:s.jobs)
+        let issues=TaskConcerns(director.book)
+        VStack(spacing:10){
+            navigation(board,issues)
+            if showingIssues {
+                IssueDesk(d:director,s:s,issues:issues,tasks:board.all,filter:$issueFilter,selected:$s.taskIssueSelection,
+                          showJob:openJob,showTasks:{s.taskIssueBook=nil})
+            }else{
+                toolbar(matching,visible,board.removed.count)
+                if let batch=s.shotBatch {
+                    ShotBatchPanel(batch:batch,live:s.sampling,director:director,showIssue:openIssue){s.shotBatch=nil}
+                }
+                records(board,groups,current,issues)
             }
-            RepairHistory()
-            if let batch=s.shotBatch {
-                ShotBatchPanel(batch:batch,live:s.sampling,director:director,studio:s){s.shotBatch=nil}
-            }
-            if s.shotBatch==nil || s.shotBatch?.bookID != director.book.id {
-                let saved=ShotConcern.collect(director.book)
-                if !saved.isEmpty {ShotConcernButton(director:director,studio:s,rows:saved)}
-            }
+        }.padding(.horizontal,10).padding(.bottom,6)
+        .onChange(of:director.book.id){_,_ in
+            s.taskIssueSelection=nil;issueFilter=TaskConcerns.Filter();s.taskIssueBook=nil
+        }
+        .alert(item:$removal){ request in
+            Alert(title:Text("删除任务记录？"),message:Text(request.description),
+                  primaryButton:.destructive(Text("移入回收站")){remove(request)},secondaryButton:.cancel(Text("取消")))
+        }
+        .sheet(isPresented:$showTrash){trashPanel}
+        .onChange(of:current?.phase == .running ? current?.id:nil,initial:true){_,id in
+            if let id {following=id}
+        }
+    }
+    @ViewBuilder private func records(_ board:TaskBoard,_ groups:[TaskSection],_ current:TaskEntry?,_ issues:TaskConcerns)->some View {
             if let current {
                 GeometryReader { box in
                     HStack(alignment:.top,spacing:16) {
                         taskList(groups,current.id)
                             .frame(width:max(328,min(490,box.size.width*0.355)))
-                        TaskInspector(entry:current,link:groups.first(where:{$0.items.contains{$0.id==current.id}})?.link,
+                        VStack(alignment:.leading,spacing:8) {
+                            let links=issues.items.filter{$0.linked(current)}
+                            if let first=links.first {
+                                if links.count==1 {
+                                    Button{openIssue(first.id)}label:{
+                                        Label("查看本镜问题 · "+first.concern.location,systemImage:"exclamationmark.circle.fill")
+                                            .lineLimit(1).foregroundStyle(TaskPhase.attention.color)
+                                    }.buttonStyle(.plain)
+                                }else{
+                                    Menu("关联问题 · "+String(links.count)+" 镜"){
+                                        ForEach(links){item in Button(item.concern.location){openIssue(item.id)}}
+                                    }.fixedSize()
+                                }
+                            }
+                            TaskInspector(entry:current,link:groups.first(where:{$0.items.contains{$0.id==current.id}})?.link,
                                       director:director,s:s,feed:feed,posts:posts,
                                       editSource:$editSource,retry:$retry,confirm:$confirm,removal:$removal)
                             .id(current.id)
+                        }
                     }
                 }
             } else {
@@ -310,15 +385,6 @@ struct TaskCenter:View {
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity).background(surface,in:RoundedRectangle(cornerRadius:16))
             }
-        }.padding(.horizontal,10).padding(.bottom,6)
-        .alert(item:$removal){ request in
-            Alert(title:Text("删除任务记录？"),message:Text(request.description),
-                  primaryButton:.destructive(Text("移入回收站")){remove(request)},secondaryButton:.cancel(Text("取消")))
-        }
-        .sheet(isPresented:$showTrash){trashPanel}
-        .onChange(of:current?.phase == .running ? current?.id:nil,initial:true){_,id in
-            if let id {following=id}
-        }
     }
     private var trashPanel:some View {
         let rows=board.removed
@@ -421,9 +487,14 @@ struct TaskCenter:View {
                         }
                     }
                 }.padding(.trailing,4).padding(1)
-            }.onChange(of:current){_,id in
-                guard selection != id,let group=groups.first(where:{$0.items.contains{$0.id==id}}) else{return}
-                proxy.scrollTo(group.items.count>1 && !expanded.contains(group.id) ? group.id:id,anchor:.top)
+            }.onChange(of:current,initial:true){old,id in
+                guard old==id || selection != id,let group=groups.first(where:{$0.items.contains{$0.id==id}}) else{return}
+                if group.items.count>1,selection==id {
+                    expanded.insert(group.id)
+                    DispatchQueue.main.async {proxy.scrollTo(id,anchor:.center)}
+                }else{
+                    proxy.scrollTo(group.items.count>1 && !expanded.contains(group.id) ? group.id:id,anchor:.top)
+                }
             }
         }
     }
@@ -802,6 +873,236 @@ private struct TaskInspector:View {
             Button("连接并继续…"){s.pending=p;confirm=true}
         }else{
             Button("去连接"){s.tab=2}
+        }
+    }
+}
+
+// A task is a receipt. A concern belongs to a shot and can span many attempts.
+// Keep both identities even when a job finishes, is hidden, or has several takes.
+struct TaskConcerns {
+    struct Item:Identifiable {
+        let concern:ShotConcern,bookID:UUID
+        let episode:Int,shot:Int,scene:String,assetNames:[String],jobs:Set<UUID>
+        var id:UUID {concern.id}
+        var code:String {"\(episode+1)-\(shot+1)"}
+        func matches(_ query:String)->Bool {
+            let key=query.clean
+            if key.isEmpty {return true}
+            if key.range(of:"^[0-9]+[-－][0-9]+$",options:.regularExpression) != nil {
+                return code==key.replacingOccurrences(of:"－",with:"-")
+            }
+            let text=[code,concern.location,concern.reason,concern.action,concern.group.rawValue]+assetNames
+            return text.contains{$0.localizedCaseInsensitiveContains(key)}
+                || jobs.contains{$0.uuidString.localizedCaseInsensitiveContains(key)}
+        }
+        func linked(_ entry:TaskEntry)->Bool {
+            guard case .job(let job,_)=entry else{return false}
+            return jobs.contains(job.id) || (job.flowProject==bookID && job.guideRecipe?.target==id)
+        }
+    }
+    let items:[Item]
+    var rows:[ShotConcern]{items.map(\.concern)}
+    var waiting:Int {items.filter{$0.concern.waiting}.count}
+    init(_ book:Drama) {
+        let rows=ShotConcern.collect(book)
+        let assets=Dictionary(book.art.map{($0.id,$0)},uniquingKeysWith:{a,_ in a})
+        items=rows.compactMap { row in
+            guard let e=book.parts.firstIndex(where:{$0.id==row.part}),
+                  let i=book.parts[e].shots.firstIndex(where:{$0.id==row.id}) else{return nil}
+            let reel=book.parts[e].shots[i]
+            let refs=row.assets.compactMap{assets[$0]}
+            let jobs=Set(reel.relatedJobs+refs.compactMap(\.pendingImage))
+            return Item(concern:row,bookID:book.id,episode:e,shot:i,scene:reel.scene,assetNames:refs.map(\.name),jobs:jobs)
+        }
+    }
+    struct Filter {
+        var chapter:UUID?
+        var group:ShotConcern.Group?
+        var query=""
+        var active:Bool {chapter != nil || group != nil || !query.clean.isEmpty}
+        func results(_ list:[Item])->[Item] {
+            list.filter{ item in
+                (chapter==nil || item.concern.part==chapter)
+                    && (group==nil || item.concern.group==group)
+                    && item.matches(query)
+            }
+        }
+    }
+}
+
+private struct IssueDesk:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    let issues:TaskConcerns
+    let tasks:[TaskEntry]
+    @Binding var filter:TaskConcerns.Filter
+    @Binding var selected:UUID?
+    let showJob:(String)->Void
+    let showTasks:()->Void
+    @State private var trial:TrialSelection?
+    private var canLocate:Bool {!s.directing && !d.automated}
+    private var canRepair:Bool {canLocate && !s.busy}
+    private let gold=TaskPhase.attention.color
+    private func locate(_ item:TaskConcerns.Item,asset:UUID?=nil) {
+        let row=item.concern
+        guard canLocate,s.taskIssueBook==d.book.id,
+              let e=d.book.parts.firstIndex(where:{$0.id==row.part}),
+              let i=d.book.parts[e].shots.firstIndex(where:{$0.id==row.id}),
+              asset.map({id in d.book.art.contains{$0.id==id}}) ?? true else{return}
+        d.episode=e;d.focus=i;d.locateAsset=asset;d.step=asset==nil ? 2:1
+        s.tab=5
+    }
+    private func reset(){filter=TaskConcerns.Filter();selected=nil}
+    var body:some View {
+        let visible=filter.results(issues.items)
+        let current=visible.first{$0.id==selected} ?? visible.first
+        VStack(alignment:.leading,spacing:10) {
+            if !issues.items.isEmpty {
+                controls(visible)
+                if let current {
+                    GeometryReader{box in
+                        HStack(alignment:.top,spacing:14) {
+                            issueList(visible,current.id).frame(width:min(420,max(270,box.size.width*0.35)))
+                            inspector(current).id(current.id)
+                        }
+                    }
+                }else {
+                    empty("没有符合筛选条件的镜头",button:"清除筛选",action:reset)
+                }
+            }else {
+                empty("当前项目没有待处理的分镜问题",button:"查看任务记录",action:showTasks)
+            }
+        }.sheet(item:$trial){TrialSheet(d:d,s:s,plan:$0)}
+    }
+    private func empty(_ text:String,button:String,action:@escaping ()->Void)->some View {
+        VStack(spacing:14) {
+            Image(systemName:issues.items.isEmpty ? "checkmark.circle":"magnifyingglass")
+                .font(.system(size:32)).foregroundStyle(aqua)
+            Text(text).font(.title3.bold())
+            Button(button,action:action)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).background(surface,in:RoundedRectangle(cornerRadius:14))
+    }
+    private func controls(_ visible:[TaskConcerns.Item])->some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack(spacing:10) {
+                Text(d.book.title).lineLimit(1).font(.headline).help(d.book.title)
+                Text("需处理 \(issues.items.count-issues.waiting) · 等待上游 \(issues.waiting)").foregroundStyle(.secondary)
+                Spacer(minLength:4)
+                Button("选择试修…"){trial=TrialSelection(d.book,visible.map(\.concern))}
+                    .disabled(!canRepair || !visible.contains{!$0.concern.waiting})
+                    .help("只从当前筛选结果选择，每镜最多一版，确认后才提交")
+                BulkConcernRepairButton(d:d,s:s,rows:issues.rows,label:"全项目修复并续拍 · \(issues.items.count) 镜…")
+                    .disabled(filter.active)
+                    .help(filter.active ? "清除筛选后可处理全项目。仅修复筛选中的镜头，请用选择试修。":"先核对范围和费用，再开始修复")
+            }.monospacedDigit()
+            HStack(spacing:8) {
+                Picker("集数",selection:$filter.chapter) {
+                    Text("全部集").tag(UUID?.none)
+                    ForEach(d.book.parts.indices,id:\.self){e in
+                        let id=d.book.parts[e].id
+                        let n=issues.items.filter{$0.concern.part==id}.count
+                        if n>0 || id==filter.chapter {Text("第 \(e+1) 集 · \(n)").tag(Optional(id))}
+                    }
+                }.labelsHidden().frame(width:122)
+                Picker("原因",selection:$filter.group) {
+                    Text("全部原因").tag(ShotConcern.Group?.none)
+                    ForEach(ShotConcern.Group.order,id:\.self){g in
+                        let count=issues.items.filter{$0.concern.group==g && (filter.chapter==nil || filter.chapter==$0.concern.part)}.count
+                        if count>0 || filter.group==g {Text(g.rawValue+" · "+String(count)).tag(Optional(g))}
+                    }
+                }.labelsHidden().frame(width:162)
+                HStack {
+                    Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
+                    TextField("搜镜号、场景、资产或原因，如 2-5",text:$filter.query).textFieldStyle(.plain)
+                }.padding(.horizontal,10).frame(height:30).background(soft,in:RoundedRectangle(cornerRadius:8))
+                Text("\(visible.count) 镜").foregroundStyle(.secondary).monospacedDigit()
+                Button("清除筛选",action:reset).disabled(!filter.active)
+            }
+        }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:14))
+    }
+    private func issueList(_ items:[TaskConcerns.Item],_ current:UUID)->some View {
+        ScrollViewReader {proxy in
+            ScrollView {
+                LazyVStack(spacing:8) {
+                    ForEach(items){item in
+                        issueCard(item,item.id==current).id(item.id)
+                    }
+                }.padding(2)
+            }.onChange(of:current,initial:true){old,id in
+                if old==id || id != selected {proxy.scrollTo(id,anchor:.center)}
+            }
+        }
+    }
+    private func issueCard(_ item:TaskConcerns.Item,_ active:Bool)->some View {
+        let row=item.concern
+        let color:Color=row.waiting ? .secondary:(row.group == .resumable ? aqua:gold)
+        return Button{selected=item.id}label:{
+            VStack(alignment:.leading,spacing:7) {
+                HStack {
+                    Text(item.code).font(.headline.monospacedDigit()).foregroundStyle(active ? iris:ink)
+                    Text(row.group.rawValue).font(.caption.bold()).foregroundStyle(color)
+                    Spacer()
+                    if !item.assetNames.isEmpty {Label(String(item.assetNames.count),systemImage:"photo").font(.caption)}
+                }
+                Text(item.scene).fontWeight(.medium).lineLimit(1)
+                Text(row.reason).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            }.padding(13).frame(maxWidth:.infinity,alignment:.leading)
+                .background(active ? iris.opacity(0.14):surface,in:RoundedRectangle(cornerRadius:12))
+                .overlay(RoundedRectangle(cornerRadius:12).stroke(active ? iris:ink.opacity(0.06),lineWidth:active ? 1.5:1))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).help(row.reason).accessibilityLabel(row.location+" · "+row.group.rawValue)
+            .accessibilityAddTraits(active ? .isSelected:[])
+    }
+    private func inspector(_ item:TaskConcerns.Item)->some View {
+        let row=item.concern
+        let related=tasks.filter(item.linked)
+        return ScrollView {
+            VStack(alignment:.leading,spacing:12) {
+                VStack(alignment:.leading,spacing:8) {
+                    HStack(spacing:8){
+                        Label(row.group.rawValue,systemImage:row.waiting ? "clock":"wrench.and.screwdriver").foregroundStyle(row.waiting ? ink:gold).bold()
+                        Spacer()
+                        if row.waiting {
+                            if let previous=d.book.previousIndex(item.episode,item.shot),
+                               let parent=issues.items.first(where:{$0.episode==previous.0 && $0.shot==previous.1}),
+                               row.reason.hasPrefix("等待接镜") {
+                                Button("查看上游 · "+parent.code){reset();selected=parent.id}
+                            }
+                        }else{
+                            Button("试修此镜…"){trial=TrialSelection(d.book,[row])}.solid().disabled(!canRepair)
+                        }
+                    }
+                    Text(row.action.clean.isEmpty ? ShotConcern.groupHint(row.group):row.action)
+                        .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                        .help(ShotConcern.groupHint(row.group))
+                    if !canRepair {Text(canLocate ? "生成任务进行中，可先核对问题与历史任务。":"正在拍摄，可查看原因。暂停或结束后可定位和修复。").font(.caption).foregroundStyle(gold)}
+                }.padding(14).background(soft,in:RoundedRectangle(cornerRadius:12))
+                ConcernRow(d:d,s:s,row:row,canLocate:canLocate,locateShot:{locate(item)},locateAsset:{locate(item,asset:$0)})
+                if !related.isEmpty {
+                    VStack(alignment:.leading,spacing:8) {
+                        Text("关联任务 · \(related.count)").font(.headline)
+                        ForEach(related){entry in
+                            Button{showJob(entry.id)}label:{
+                                HStack(spacing:8) {
+                                    Text(entry.badge).foregroundStyle(entry.phase.color)
+                                    Text(entry.title).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Text(entry.date,format:.dateTime.month().day().hour().minute()).font(.caption.monospacedDigit())
+                                    Image(systemName:"chevron.right")
+                                }.padding(.vertical,5).contentShape(Rectangle())
+                            }.buttonStyle(.plain).help(entry.title)
+                        }
+                    }.padding(14).background(surface,in:RoundedRectangle(cornerRadius:12))
+                }
+                DisclosureGroup("查看全剧质检通过率") {
+                    let rates=LearningLoop.acceptance(d.book)
+                    ForEach([false,true],id:\.self){video in
+                        let m=video ? rates.video:rates.guides
+                        Label(m.label(video ? "视频":"引导帧"),systemImage:m.meetsTarget ? "checkmark.circle":"chart.bar")
+                    }
+                    Text("按每镜各阶段最近一次明确结果统计，含历史版本，复用复检不重复计数。").font(.caption).foregroundStyle(.secondary)
+                }.padding(12)
+            }.frame(maxWidth:.infinity,alignment:.leading)
         }
     }
 }

@@ -91,6 +91,59 @@ struct IdleWatch {
             return job.confirmedFailure != id
         }
     }
+
+    // A missing history row is insufficient when a recoverable file can survive a reboot.
+    func verifyNoRemoteOutput(_ job:Project,_ c:Client)async throws {
+        let label=String(job.id.uuidString.prefix(8))+" 第 "+String(job.cursor+1)+" 镜"
+        guard let id=job.receipt,try await c.get("history/"+id).isEmpty else{
+            throw Issue(label+" 有云端记录，请在任务中心核对结果和下载")
+        }
+        if let token=job.videoToken {
+            guard let tunnel,try await tunnel.locateVideo(token)==nil else{
+                throw Issue(label+" 有待核对视频，优先找回正式文件")
+            }
+        }
+    }
+
+    // Read-only, valid for this handoff only. Never retire a receipt for download or power management.
+    func canAdvanceAfterHold(project:UUID,related:Set<UUID>)async ->Bool {
+        do {
+            let jobs=try outstanding()
+            if jobs.isEmpty {return true}
+            guard managed,ready,let owner=lease,owner.id==boundID,let c=client,let host=connectedHost,
+                  owner.epoch>0,Double(owner.epoch)<=Date().timeIntervalSince1970 else{return false}
+            var endpoint=Studio.loop
+            #if TESTING
+            if let testTransport {endpoint=testTransport.root.absoluteString}
+            #endif
+            guard c.root.absoluteString==endpoint else{return false}
+            func snapshot(_ rows:[Project])throws->[String:Date] {
+                var stamps=[String:Date]()
+                for job in rows {
+                    let stamp=try job.file.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate
+                    guard job.address==endpoint,job.flowProject != project,!related.contains(job.id),
+                          let stamp,stamp.timeIntervalSince1970+120<Double(owner.epoch) else{
+                        throw Issue("当前任务或本次开机的回执待核对")
+                    }
+                    stamps[job.receiptKey]=stamp
+                }
+                return stamps
+            }
+            let expected=try snapshot(jobs)
+            for job in jobs {
+                guard !Task.isCancelled,!pause,lease==owner,connectedHost==host else{return false}
+                try await verifyNoRemoteOutput(job,c)
+            }
+            guard try await c.idle(),!Task.isCancelled,!pause,ready,managed,lease==owner,
+                  boundID==owner.id,connectedHost==host,client?.root==c.root,
+                  try snapshot(outstanding())==expected else{return false}
+            receiptNote="已核对 \(jobs.count) 条其他任务的历史回执，未发现待取回结果 · 保留原记录"
+            return true
+        }catch{
+            receiptNote="回执未核实 · "+error.localizedDescription
+            return false
+        }
+    }
     // A terminal failure ends only the local submission loop. No POST, interrupt or
     // deletion here. Use the ordinary queue, download, GPU and boot identity checks.
     @discardableResult
@@ -438,7 +491,7 @@ struct IdleWatch {
                 else if board {job.boardReady=true}
                 else {
                     job.cursor+=1;job.videoToken=nil;job.cleanupRequested=nil
-                    if job.usesBoards {job.boardReady=nil;job.remoteImage=nil;job.stillSeeds=nil;job.stillDone=nil}
+                    if job.usesBoards {job.boardReady=nil;job.remoteImage=nil;job.stillSeeds=nil;job.stillDone=nil;job.stillReserve=nil}
                 }
                 job.receipt=nil;job.confirmedFailure=nil
                 job.status="已找回并校验 · 等待继续或合成"

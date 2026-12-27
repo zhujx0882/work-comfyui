@@ -140,7 +140,7 @@ extension Project {
     func board(_ index:Int)->URL {folder.appendingPathComponent(String(format:"分镜-%03d.png",index+1))}
     func boardGraph(_ names:[String]?=nil)->Obj {
         if let plan=dispatchInfo,let text=plan.text {return dispatchBoard(plan,ScreenLanguage.apply(text),names)}
-        return frameFormat.graph(ScreenLanguage.apply(firstFrameText(cursor)),seed:Int.random(in:1...2147483647))
+        return frameFormat.graph(ScreenLanguage.apply(firstFrameText(cursor)),seed:Int.random(in:1...2147483647),qwen:qwen)
     }
     func firstFrameText(_ index:Int)->String {
         "Cinematic first frame, single shot, no lettering or panels. "+guided(shots[index].components(separatedBy:.newlines).first ?? "")

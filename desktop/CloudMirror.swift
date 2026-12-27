@@ -71,6 +71,9 @@ struct CloudWorkflow:Identifiable {
                     texts.append(Line(id:key+" · "+type+" · "+field,value:value))
                 }
             }
+            if key=="18",type=="PrimitiveStringMultiline",input?.kind==QwenStill.node,let negative=input?.negative {
+                texts.append(Line(id:"18 · 负面提示词 → 4 · negative_prompt",value:negative))
+            }
             if type=="CLIPTextEncode" || type=="CLIPTextEncodeFlux" || type.hasPrefix("MiniMaxH3") || type.hasPrefix("TextEncodeQwen") {
                 if let value=values.first as? String,!value.isEmpty {texts.append(Line(id:key+" · "+type,value:value))}
             }
@@ -92,12 +95,17 @@ struct CloudWorkflow:Identifiable {
         }
         if let input {
             let flux=(graph["9"] as? Obj)?["class_type"] as? String=="Flux2Scheduler"
-            title=input.isVideo ? (input.kind.contains("Reference") ? "H3 多参考视频":"H3 视频"):(flux ? "FLUX 绘图":"图像工作流")
+            title=input.isVideo ? (input.kind.contains("Reference") ? "H3 多参考视频":"H3 视频"):(flux ? "FLUX 绘图":input.kind==QwenStill.node ? QwenStill.label:"图像工作流")
             var ordered=[Line]()
             for (n,slot) in input.pictures.enumerated(){
                 let name=input.isVideo ? String(slot.split(separator:"=",maxSplits:1).last ?? ""):slot
                 guard Self.isImage(name) else{continue}
-                let tag=slot.hasPrefix("86=") || slot.hasPrefix("first_frame=") ? "首帧":slot.hasPrefix("88=") ? "尾帧":slot.hasPrefix("90=") ? "中间关键帧 · "+String(format:"%.2f 秒",Double(input.middleIndex ?? 0)/24):"参考图 \(n+1)"
+                let tag:String
+                if let indices=input.motionIndices,let j=["90=","92=","94="].firstIndex(where:slot.hasPrefix),indices.indices.contains(j+1) {
+                    tag="中间关键帧 \(j+1) · 第 \(indices[j+1]) 帧 · "+String(format:"%.2f 秒",Double(indices[j+1])/24)
+                }else{
+                    tag=slot.hasPrefix("86=") || slot.hasPrefix("first_frame=") ? "首帧":slot.hasPrefix("88=") ? "尾帧":slot.hasPrefix("90=") ? "中间关键帧 · "+String(format:"%.2f 秒",Double(input.middleIndex ?? 0)/24):"参考图 \(n+1)"
+                }
                 ordered.append(Line(id:tag,value:name))
             }
             images=ordered+images.filter{line in !ordered.contains(where:{$0.value==line.value})}
@@ -282,12 +290,16 @@ struct MirrorDetail:View {
                 if let local {
                     Text(local.0).font(.headline)
                     if let input=item.input {
-                        let match=local.1.text.utf8.elementsEqual(input.text.utf8)
+                        let match=local.1.samePrompts(as:input)
                         let refs=local.1.samePictures(as:input)
                         HStack {
                             Text(match ? "提示词逐字一致":"提示词有差异").foregroundStyle(match ? Color.mint:.orange)
                             Text(refs ? "输入图引用顺序一致":"输入图引用有差异").foregroundStyle(refs ? Color.mint:.orange)
                             Text(local.1.kind==input.kind ? "节点一致":"节点不同")
+                            if let chain=local.1.qwenChain {
+                                let same=chain==input.qwenChain
+                                Text(same ? "千问工作流一致":"千问工作流有差异").foregroundStyle(same ? Color.mint:.orange)
+                            }
                             if let chain=local.1.h3Chain {
                                 let same=chain==input.h3Chain
                                 Text(same ? "模型与采样一致":"模型或采样不同，需核对").foregroundStyle(same ? Color.mint:.orange)
@@ -296,6 +308,9 @@ struct MirrorDetail:View {
                         HStack(alignment:.top,spacing:14){
                             PromptField(title:"智驾定稿 · \(local.1.text.count) 字符",text:.constant(local.1.text),frozen:true)
                             PromptField(title:"优云节点 · \(input.text.count) 字符",text:.constant(input.text),frozen:true)
+                        }
+                        if let negative=local.1.negative {
+                            PromptField(title:"智驾定稿 · 负面提示词",text:.constant(negative),frozen:true)
                         }
                     }else{Text("云端未返回可核对的节点，无法确认一致性。").foregroundStyle(.orange)}
                 }else{Text("没有对应的本机提交记录，仅展示优云返回的内容。").foregroundStyle(.secondary)}
@@ -434,13 +449,20 @@ struct FlowPanel:View {
             VStack(alignment:.leading,spacing:16){
                 HStack{Text("拍摄工作流 · 版本管理").font(.title2.bold());Spacer();Button("完成"){open=false}}
                 Text("当前工程 "+d.book.title+" · "+FlowVersions.label(d.book.flowEdition)).bold()
-                Picker("本项目 FLUX 引导帧",selection:Binding(get:{StillEdition.current(d.book.id)},set:{value in
+                Picker("本项目绘图模型",selection:Binding(get:{d.book.legacyDrawing==true},set:{legacy in
+                    guard !locked else{return}
+                    d.book.legacyDrawing=legacy ? true:nil
+                })) {
+                    Text(QwenStill.label+" · 独立负面提示词").tag(false)
+                    Text("旧版 · FLUX.2 Klein / 千问 Turbo").tag(true)
+                }.disabled(locked)
+                Picker("引导帧构图策略",selection:Binding(get:{StillEdition.current(d.book.id)},set:{value in
                     guard !locked else{return}
                     UserDefaults.standard.set(value,forKey:StillEdition.key(d.book.id));revision+=1
                 })) {
                     ForEach(StillEdition.labels.indices,id:\.self){v in Text(StillEdition.labels[v]).tag(v)}
                 }.disabled(locked)
-                Text("FLUX 与视频版本独立设置。智能调度绘制引导帧时，F2 每帧向 DeepSeek 发送分镜、资产文字和质检摘要，最多两次，可能产生费用。只影响新建任务。").font(.callout).fixedSize(horizontal:false,vertical:true)
+                Text("绘图与视频版本独立。新绘资产和引导帧使用所选模型，局部换装保留原工作流。智能调度绘制引导帧时，F2 每帧向 DeepSeek 发送分镜、资产文字和质检摘要，最多两次，可能产生费用。只影响新建任务。").font(.callout).fixedSize(horizontal:false,vertical:true)
                 ScrollView { VStack(spacing:6) { ForEach(FlowVersions.available,id:\.self){i in
                     HStack {
                         VStack(alignment:.leading,spacing:6){

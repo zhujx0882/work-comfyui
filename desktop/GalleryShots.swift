@@ -41,7 +41,9 @@ enum ShotClipExport {
         guard let take=r.media else{throw Issue("第 \(i+1) 镜尚未选中版本")}
         guard r.start>=0,r.end>r.start,r.end<=r.usableFrames else{throw Issue("第 \(i+1) 镜的裁剪范围无效")}
         guard FileManager.default.fileExists(atPath:take.url.path) else{throw Issue("第 \(i+1) 镜所选版本文件缺失")}
-        let asset=AVURLAsset(url:take.url)
+        let asset:AVAsset
+        if r.guardLocationSound(take) {asset=try await LocationSpeech.protectedAsset(take.url,allowAudience:r.scriptedAudience).0}
+        else {asset=AVURLAsset(url:take.url)}
         guard let video=try await asset.loadTracks(withMediaType:.video).first else{throw Issue("所选版本不是可导出的视频")}
         let vr=try await video.load(.timeRange)
         let cut=CMTimeRange(start:CMTimeAdd(vr.start,SeriesMix.time(r.start)),duration:SeriesMix.time(r.frames))
@@ -61,7 +63,7 @@ enum ShotClipExport {
         if !exported {try await encode(asset:asset,cut:cut,to:tmp)}
         try GalleryExport.install(tmp,to:destination)
     }
-    private static func encode(asset:AVURLAsset,cut:CMTimeRange,to url:URL)async throws {
+    private static func encode(asset:AVAsset,cut:CMTimeRange,to url:URL)async throws {
         let composition=AVMutableComposition()
         guard let video=try await asset.loadTracks(withMediaType:.video).first,
               let out=composition.addMutableTrack(withMediaType:.video,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw Issue("无法创建片段导出轨道")}
@@ -136,6 +138,36 @@ enum ShotClipExport {
     }
 }
 
+struct GalleryVersion:Identifiable {
+    let take:Take
+    let index:Int
+    var id:UUID {take.id}
+
+    static func ordered(_ takes:[Take],newestFirst:Bool)->[GalleryVersion] {
+        // Keep the stored version number and identity when reversing display order.
+        let indices=newestFirst ? Array(takes.indices.reversed()):Array(takes.indices)
+        return indices.map{GalleryVersion(take:takes[$0],index:$0)}
+    }
+    private static let formatter:DateFormatter = {
+        let f=DateFormatter()
+        f.locale=Locale(identifier:"en_US_POSIX")
+        f.timeZone = .autoupdatingCurrent
+        f.dateFormat="yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
+    var stamp:String {
+        if let exact=take.generatedAt {
+            return (take.editedFrom?.isEmpty==false ? "本地修复 ":"生成 ")+Self.formatter.string(from:exact)
+        }
+        if take.url.isFileURL,
+           let info=try? take.url.resourceValues(forKeys:[.contentModificationDateKey,.isRegularFileKey,.isSymbolicLinkKey]),
+           info.isRegularFile==true,info.isSymbolicLink != true,let date=info.contentModificationDate {
+            return "生成约 "+Self.formatter.string(from:date)
+        }
+        return "生成时间未知"
+    }
+}
+
 struct GalleryEpisodeShots:View {
     @ObservedObject var director:Director
     @ObservedObject var studio:Studio
@@ -149,6 +181,8 @@ struct GalleryEpisodeShots:View {
     @State private var error=""
     @State private var burn=true
     @State private var pendingAccept:(Reel,Take)?
+    @State private var newestFirst=true
+    private let columns=[GridItem(.adaptive(minimum:200,maximum:260),spacing:12,alignment:.topLeading)]
 
     private var book:Drama? {director.resourceBooks.first{$0.id==project}}
     private var part:Chapter? {book?.parts.first{$0.id==chapter}}
@@ -163,7 +197,10 @@ struct GalleryEpisodeShots:View {
         .sheet(item:$preview){item in
             VStack(alignment:.leading,spacing:12){
                 HStack{Text(item.label).bold().lineLimit(2);Spacer();Button("关闭"){preview=nil}.keyboardShortcut(.cancelAction)}
-                if item.video {GalleryPlayer(url:item.url,playOnOpen:true)}else{GalleryImage(file:item,pixels:1440)}
+                if item.video {
+                    let shot=part?.shots.first{r in r.takes.contains{$0.url==item.url && r.guardLocationSound($0)}}
+                    LocationPlayer(url:item.url,playOnOpen:true,guarded:shot != nil,allowAudience:shot?.scriptedAudience ?? false)
+                }else{GalleryImage(file:item,pixels:1440)}
             }.padding(16).frame(width:860,height:560).background(graphite).preferredColorScheme(.dark)
         }
         .alert("人工验收版本 \(pendingAccept.map{versionNumber($0.0,$0.1)} ?? 0)？",
@@ -207,8 +244,15 @@ struct GalleryEpisodeShots:View {
                 Button("合成本集并导出…"){compose(download:true)}.disabled(busy || studio.busy || included==0)
             }
             if busy {ProgressView().controlSize(.small)}
-            Text("合成本集只使用每个镜头当前选中的版本；未入选镜头不参与合成。同一镜头可左右并排预览各版本并点击选用。")
-                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("点击缩略图预览，点击版本号选用。标有「约」的时间根据本机文件修改时间估算。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                Spacer(minLength:4)
+                Picker("版本顺序",selection:$newestFirst){
+                    Text("新版在前").tag(true)
+                    Text("旧版在前").tag(false)
+                }.pickerStyle(.segmented).labelsHidden().frame(width:172)
+            }
         }
     }
     private func status(_ text:String,color:Color)->some View {
@@ -252,6 +296,7 @@ struct GalleryEpisodeShots:View {
         return VStack(alignment:.leading,spacing:10){
             HStack(spacing:10){
                 Text("第 \(i+1) 镜").font(.headline)
+                Text("\(r.takes.count) 版").font(.caption.bold()).foregroundStyle(iris)
                 Text(String(format:"%.2f 秒",Double(r.frames)/24)).font(.caption).foregroundStyle(.secondary)
                 if !r.included {Text("未入选").font(.caption).foregroundStyle(.orange)}
                 Spacer()
@@ -264,22 +309,21 @@ struct GalleryEpisodeShots:View {
             Text(r.scene.clean.isEmpty ? r.prompt:r.scene+" · "+r.prompt)
                 .font(.callout).foregroundStyle(.secondary).lineLimit(2)
             if r.takes.isEmpty {
-                Text("暂无生成版本。生成或重拍后，多个版本会在这里左右排列预览。")
+                Text("暂无生成版本。生成或重拍后可在这里预览各版。")
                     .font(.callout).foregroundStyle(.secondary).padding(.vertical,6)
             }else{
-                ScrollView(.horizontal,showsIndicators:true){
-                    HStack(alignment:.top,spacing:12){
-                        ForEach(r.takes.indices,id:\.self){j in
-                            takeCard(book,part,e,i,r,j,r.takes[j])
-                        }
-                    }.padding(.vertical,2)
-                }
+                LazyVGrid(columns:columns,alignment:.leading,spacing:12){
+                    ForEach(GalleryVersion.ordered(r.takes,newestFirst:newestFirst)){version in
+                        takeCard(book,part,e,i,r,version)
+                    }
+                }.frame(minWidth:0,maxWidth:.infinity,alignment:.leading)
             }
         }.padding(14).background(surface,in:RoundedRectangle(cornerRadius:14))
     }
-    private func takeCard(_ book:Drama,_ part:Chapter,_ e:Int,_ i:Int,_ r:Reel,_ j:Int,_ take:Take)->some View {
+    private func takeCard(_ book:Drama,_ part:Chapter,_ e:Int,_ i:Int,_ r:Reel,_ version:GalleryVersion)->some View {
+        let take=version.take,j=version.index,stamp=version.stamp
         let chosen=take.id==r.choice
-        let file=ExhibitAsset(url:take.url,label:"\(part.name) · 第 \(i+1) 镜 · 版本 \(j+1)")
+        let file=ExhibitAsset(url:take.url,label:"\(part.name) · 第 \(i+1) 镜 · 版本 \(j+1) · "+stamp)
         let available=file.available
         let status=takeStatus(r,take)
         let acceptedHere=r.manualOK==take.id && chosen
@@ -287,14 +331,14 @@ struct GalleryEpisodeShots:View {
         return VStack(alignment:.leading,spacing:7){
             Button{preview=file}label:{
                 ZStack(alignment:.topTrailing){
-                    GalleryImage(file:file,pixels:420).frame(width:184,height:104).clipped().clipShape(RoundedRectangle(cornerRadius:8))
+                    GalleryImage(file:file,pixels:500).aspectRatio(16.0/9,contentMode:.fit).clipShape(RoundedRectangle(cornerRadius:8))
                     if chosen {
                         Label("已选",systemImage:"checkmark.circle.fill").font(.caption2.bold()).foregroundStyle(graphite)
                             .padding(.horizontal,6).padding(.vertical,4).background(iris,in:Capsule()).padding(6)
                     }
                     if !available {Text("文件缺失").font(.caption2.bold()).foregroundStyle(.white).padding(4).background(.black.opacity(0.7),in:RoundedRectangle(cornerRadius:5)).padding(6)}
                 }
-            }.buttonStyle(.plain).disabled(!available)
+            }.buttonStyle(.plain).disabled(!available).accessibilityLabel(file.label)
             HStack(spacing:8){
                 Button{select(book,part,e,i,r,take)}label:{
                     Label("版本 \(j+1)",systemImage:chosen ? "checkmark.circle.fill":"circle")
@@ -303,6 +347,9 @@ struct GalleryEpisodeShots:View {
                 Spacer(minLength:0)
                 Button("预览"){preview=file}.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).disabled(!available)
             }
+            Text(stamp).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.85).help(stamp)
+            if let method=take.editMethod {Text(method).font(.caption2).lineLimit(2).help(method)}
             if let status {Text(status.text).font(.caption2).foregroundStyle(status.color).lineLimit(1).help(status.text)}
             if acceptedHere {
                 Button("撤销验收"){accept(r,take,false)}.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
@@ -314,7 +361,7 @@ struct GalleryEpisodeShots:View {
                     .disabled(!canAccept)
                     .help(r.job != nil ? "本镜有未核对的任务，请先到任务中心核对。":"选用该版本作为成片，之后批次、一键修复和设定变化都不再复拍。")
             }
-        }.padding(8).frame(width:200,alignment:.leading)
+        }.padding(8).frame(minWidth:0,maxWidth:.infinity,alignment:.leading)
             .background(chosen ? iris.opacity(0.12):graphite.opacity(0.6),in:RoundedRectangle(cornerRadius:12))
             .overlay(RoundedRectangle(cornerRadius:12).stroke(chosen ? iris:Color.white.opacity(0.08),lineWidth:chosen ? 2:1))
     }
@@ -326,10 +373,8 @@ struct GalleryEpisodeShots:View {
                 Text("尚未按集合成。点击上方「按集合成」会使用每个镜头当前选中的版本生成成片；「合成本集并导出…」可直接保存到所选位置。")
                     .font(.callout).foregroundStyle(.secondary)
             }else{
-                ScrollView(.horizontal,showsIndicators:true){
-                    HStack(alignment:.top,spacing:12){
-                        ForEach(list,id:\.self){url in exportCard(url,book,part)}
-                    }.padding(.vertical,2)
+                LazyVGrid(columns:columns,alignment:.leading,spacing:12){
+                    ForEach(list,id:\.self){url in exportCard(url,book,part)}
                 }
             }
         }.padding(14).background(surface,in:RoundedRectangle(cornerRadius:14))

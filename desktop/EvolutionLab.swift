@@ -57,6 +57,7 @@ enum LabVideo {
 struct EvoSession:Codable {
     var id=UUID(),start=Date(),baseline:Date?,end:Date?,epoch:Int?,machine="",job:UUID?,pair="",side="",rate:Double?
     var firstJob:UUID?,yielded:Bool?,missingSample:Bool?
+    var manualStart:Bool?,finishNote:String?,workflow:String?
     func charge(_ day:Date,_ now:Date)->Double {
         let calendar=Calendar.current
         let dayStart=calendar.startOfDay(for:day)
@@ -82,7 +83,7 @@ struct LabDay:Codable {
         let cal=Calendar.current
         func today(_ t:Date)->Bool {cal.isDate(t,inSameDayAs:date)}
         let done=sessions.filter{$0.end.map(today)==true && $0.job != nil && $0.missingSample != true}
-        let count=done.reduce(0){$0+($1.firstJob==nil ? 1:2)}
+        let count=done.count + sessions.filter{$0.end.map(today)==true && $0.firstJob != nil}.count
         let seconds=Int(sessions.reduce(0){$0+$1.charge(date,Date())})
         let n=plans.filter{today($0.date)}.count
         let releases=versions.filter{$0.number>0 && today($0.when)}.count
@@ -276,6 +277,7 @@ enum EvoLab {
     static func finishStopped(_ db:EvoDB,_ run:EvoSession)throws {
         guard run.end != nil else{throw Issue("关机时间未确认")}
         try db.write {
+            if try db.list("session",EvoSession.self,run.id.uuidString).first?.end != nil {return}
             var closed=run
             do {
                 try reconcile(db,run)
@@ -283,25 +285,34 @@ enum EvoLab {
             } catch {
                 closed.missingSample=true
                 let reason="已关机 · 样片或回执待核对，暂停该课题，保留任务号"
-                guard let row=try db.list("pair",EvoPair.self,run.pair).first,
-                      var rule=try db.list("candidate",EvoRule.self,row.rule).first else{throw error}
-                if rule.state=="验证中" {
+                if let row=try db.list("pair",EvoPair.self,run.pair).first,
+                   var rule=try db.list("candidate",EvoRule.self,row.rule).first,rule.state=="验证中" {
                     rule.state="待核对";rule.reason=reason
                     try db.put("candidate",rule.id,rule)
                 }
                 try db.put("state","status",reason)
             }
             try db.put("session",run.id.uuidString,closed)
+            try LabReport.record(db,closed)
         }
     }
     @MainActor static func tick(_ db:EvoDB,manual:Bool=false,interval:IdleInterval?=nil)async throws {
         let gate=try MaintenanceLock("evolution.lock")
         defer{withExtendedLifetime(gate){}}
         do {
+            let began=Date()
             try await work(db,manual:manual,interval:interval)
+            // The worker has already surrendered the production lock and GPU.
+            do {
+                try await LabReport.backfill(db)
+                try await LabReport.reviewNew(db,since:began)
+            }catch{
+                try? LabDay.record(db,"报告复核待处理 · "+LabReport.safeReason(error))
+            }
             try LabDay.record(db,try db.list("state",String.self,"status").first ?? "等待")
         } catch {
             let note=error is Issue ? "未继续 · "+String(error.localizedDescription.prefix(120)):"网络或数据异常，等待核验"
+            try? await LabReport.backfill(db)
             try? LabDay.record(db,note)
             throw error
         }
@@ -331,13 +342,8 @@ enum EvoLab {
     @MainActor static func verifyHistory(_ s:Studio,_ client:Client,_ owner:Lease,_ expected:[String:Date])async throws {
         guard try receipts(s,epoch:owner.epoch)==expected else{throw Issue("正式回执已变化，重新等待空闲")}
         for job in try s.outstanding() {
-            let label=String(job.id.uuidString.prefix(8))+" 第 "+String(job.cursor+1)+" 镜"
-            guard expected[job.receiptKey] != nil,let id=job.receipt,!productionWaiting else{throw Issue("正式任务变化，暂停实验")}
-            let history=try await client.get("history/"+id)
-            guard history.isEmpty else{throw Issue(label+" 有云端记录，请在任务中心核对结果和下载")}
-            if let token=job.videoToken {
-                guard let tunnel=s.tunnel,try await tunnel.locateVideo(token)==nil else{throw Issue(label+" 有待核对视频，优先找回正式文件")}
-            }
+            guard expected[job.receiptKey] != nil,!productionWaiting else{throw Issue("正式任务变化，暂停实验")}
+            try await s.verifyNoRemoteOutput(job,client)
         }
         guard try receipts(s,epoch:owner.epoch)==expected else{throw Issue("核对期间正式回执变化，暂停实验")}
     }
@@ -489,7 +495,12 @@ enum EvoLab {
         var p=try sample(side)
         var run=EvoSession(machine:m.id,pair:pair.id,side:side,rate:rate)
         if let borrowed {run.epoch=borrowed.epoch;run.baseline=observed?.due}
-        func save()throws {try db.put("session",run.id.uuidString,run)}
+        run.manualStart=manual
+        run.workflow=video ? LabVideo.version:"角色图 · 2048 × 3072"
+        func save()throws {
+            try db.put("session",run.id.uuidString,run)
+            if run.end != nil {try LabReport.record(db,run)}
+        }
         try db.write{
             guard !productionWaiting,canRun(try db.config(),try db.list("session",EvoSession.self)) else{throw Issue("预算已变化")}
             guard try receipts(s,epoch:referenceEpoch)==prior else{throw Issue("开机前正式任务变化")}
@@ -533,6 +544,12 @@ enum EvoLab {
             }
             guard try await api.describe().epoch==run.epoch else{throw Issue("实例批次已变化")}
             let handover=productionWaiting
+            if run.job==nil || run.side=="A" {
+                if handover {run.finishNote="正式任务等待，结束本轮实验"}
+                else if Date()>=(deadline ?? Date.distantFuture) {run.finishNote="临近实验时段截止，保留收尾时间"}
+                else if let state=try? db.config(),!state.enabled || !state.experiment {run.finishNote="实验已暂停"}
+                else {run.finishNote="本轮未满足继续派发条件，请核对额度与策略状态"}
+            }
             if handover {run.yielded=true}
             else {try await s.stopCloud()}
             run.end=Date()
@@ -540,7 +557,12 @@ enum EvoLab {
             let output=run.job==nil ? "未提交样片":run.firstJob==nil ? "已下载 "+run.side:"已下载 A/B"
             try db.put("state","status",output+(handover ? " · 已让出优云给正式任务":" · 已确认关机"))
         }catch{
+            run.finishNote=LabReport.safeReason(error)
             if run.epoch==nil,let lease=s.lease,lease.id==m.id,lease.epoch != m.epoch{run.epoch=lease.epoch;try save()}
+            if run.epoch==nil,run.job==nil,s.active==nil,let machine=try? await api.describe(),machine.id==m.id,machine.state=="Stopped" {
+                // A failed start is not chargeable experimental uptime.
+                run.end=Date();run.baseline=run.end;try save()
+            }
             if run.epoch != nil && run.job==nil && s.active==nil {
                 if productionWaiting {
                     run.yielded=true;run.end=Date();try save()
@@ -548,6 +570,7 @@ enum EvoLab {
                     run.end=Date();try save()
                 }
             }
+            if run.end==nil {try save()}
             if run.job != nil,var stopped=try db.list("candidate",EvoRule.self,rule.id).first,stopped.state=="验证中" {
                 stopped.state="待核对";stopped.reason="实验中断，保留本地编号。未自动重发。";try db.put("candidate",rule.id,stopped)
             }
@@ -567,7 +590,14 @@ enum EvoLab {
             for key in keys.keys.sorted(){print(String(key.prefix(8)))}
             return
         }
-        if op=="--evo-test"{try tests();return}
+        if op=="--evo-test"{try tests();try LabReport.tests();return}
+        if op=="--evo-reports" {
+            let db=try EvoDB()
+            try await LabReport.backfill(db)
+            let all=try db.list("labReport",LabReport.self)
+            print("实验报告",all.count,"样片",all.reduce(0){$0+$1.createdCount})
+            return
+        }
         if op=="--evo-preview"{print(try Evo.scan(true,reset:true));return}
         let db=try EvoDB()
         if op=="--evo-tick" || op=="--evo-now"{
@@ -1130,7 +1160,7 @@ enum RefLabReplay {
             try SamplingPolicy.validate(g)
             try trial.validateH3(g)
             guard let delivery=PromptDelivery.read(g,video:true),delivery.text==text,
-                  Array(delivery.pictures.prefix(images.count))==images.enumerated().map({"ref_images.ref_image_\($0.offset+1)="+$0.element}) else{throw Issue("实验图提示词或图序不一致")}
+                  Array(delivery.pictures.prefix(images.count))==images.enumerated().map({H3Inputs.port($0.offset)+"="+$0.element}) else{throw Issue("实验图提示词或图序不一致")}
             return (text,g)
         }
     }

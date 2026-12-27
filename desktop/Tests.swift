@@ -4,6 +4,17 @@ import AppKit
 
 @main struct Smoke {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--ports-test") {
+            try testH3Ports()
+            try await testGuideHistory()
+            try testQwenStill()
+            return
+        }
+        if CommandLine.arguments.contains("--task-hub-test") {
+            defer {try? FileManager.default.removeItem(at:Project.library)}
+            try await testTaskHub(output:CommandLine.arguments.count==3 ? URL(fileURLWithPath:CommandLine.arguments[2]):nil)
+            return
+        }
         if CommandLine.arguments.contains("--line-test") {
             defer {try? FileManager.default.removeItem(at:Project.library)}
             try await testProductionLine()
@@ -49,6 +60,8 @@ import AppKit
             try probe.validateH3(graph)
             precondition(PromptDelivery.read(graph,video:true)?.text==word)
             precondition(b.h3Lines(b.parts[0].shots[1]).map(\.text)==["你又让一只手！我明天就要上擂台了！","好。最后一招，娘用两只手接。"])
+            precondition(b.h3Lines(b.parts[0].shots[1]).map(\.number)==[1,2])
+            precondition(check.spoken.map(\.number)==[1])
             precondition(b.h3Lines(b.parts[0].shots[3]).count==1)
             print("PASS 2-4 exact spoken content, H3 graph delivery, multi-speaker and offscreen separation")
             for (e,part) in b.parts.enumerated() {
@@ -122,6 +135,122 @@ import AppKit
             print("PASS 1-2 two speakers, 6-frame silence, manual delay, overlap and overflow")
             return
         }
+        if CommandLine.arguments.contains("--temporal-test") {
+            let drama=try JSONDecoder().decode(Drama.self,from:Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments.last!)))
+            precondition(drama.parts.count>=3 && drama.parts[2].shots.count>3 && drama.parts[0].shots.count>5)
+            precondition(drama.visualAssets(drama.parts[2].shots[3].captureOnly).contains{$0.pageRole == .ending})
+            let turn=drama.parts[2].shots[3].captureOnly
+            let pages=drama.visualAssets(turn)
+            if pages.contains(where:{$0.pageRole == .ending}) {
+                let arc=PropSurface.PageTurn(turn,pages)
+                precondition(arc != nil)
+                let at=arc!.reveal
+                precondition(PropSurface.state(turn,pages,0).hasPrefix("翻页前"))
+                precondition(PropSurface.state(turn,pages,at-1).hasPrefix("翻页中"))
+                precondition(PropSurface.state(turn,pages,at).hasPrefix("末页已展示"))
+                precondition(PropSurface.PageTurn(turn,pages+pages)==nil)
+                let times=ShotCues.samples(0..<turn.end,shot:turn,prior:true)
+                precondition(times.contains(where:{abs($0-at/2)<=2}))
+                precondition(times.contains(0) && times.contains(turn.end-1))
+                let name=pages.first{$0.pageRole == .ending}!.name
+                let cn=Reel(prompt:"@["+name+"] [0%] 她翻动最后一页。[40%] 露出两名小人，下面留白。",end:100)
+                precondition(PropSurface.PageTurn(cn,pages)?.reveal==40)
+                var still=cn
+                still.prompt=cn.prompt.replacingOccurrences(of:"翻动最后一页",with:"没有翻动最后一页")
+                precondition(PropSurface.PageTurn(still,pages)==nil)
+                let g=try MotionGoal(turn,at:0,assets:pages)
+                precondition(g.detail.contains("翻页前") && !g.detail.contains("末页已展示"))
+                let final=try MotionGoal(turn,at:at,assets:pages)
+                let terminal=pages.first{$0.pageRole == .ending}!
+                precondition(!g.admits(terminal) && final.admits(terminal))
+                print("PASS 3-4 prior leaf, moving leaf, final art and sampled turn",at,times)
+            }
+            let corridor=drama.parts[2].shots[7]
+            let start=try MotionGoal(corridor,at:0,assets:[])
+            let moving=try MotionGoal(corridor,at:77,assets:[])
+            let revealed=try MotionGoal(corridor,at:125,assets:[])
+            precondition(!start.narrowEntrance && !moving.narrowEntrance && moving.detail.contains("门扇明显打开"))
+            precondition(!moving.detail.contains("palm-width gap") && revealed.detail.contains("门已打开"))
+            let holding=try MotionGoal(corridor,at:160,assets:[])
+            precondition(holding.doorOpened && holding.detail.contains("六位女武师") && holding.reusePose(after:77))
+            let gate=drama.parts[2].shots[0]
+            let gap=try MotionGoal(gate,at:0,assets:[])
+            let cross=try MotionGoal(gate,at:gate.end/2,assets:[])
+            precondition(gap.narrowEntrance && !cross.narrowEntrance && !cross.detail.contains("palm-width slit"))
+            precondition(!MotionGoal.opensDoors("She does not push the doors open."))
+            precondition(!MotionGoal.doorway("枪与盾相隔一掌宽，背后是两扇门。"))
+            precondition(MotionGoal.doorway("两扇门间仅余一掌宽门缝。"))
+            print("PASS 3-1 real door gap and 3-8 prop gap isolated across beats")
+            let pair=drama.parts[1].shots
+            precondition(!drama.cutBetween(pair[4],pair[5]))
+            var cut=pair[5]
+            cut.link?.transition="time"
+            precondition(drama.cutBetween(pair[4],cut))
+            cut=pair[5]
+            cut.prompt="次日换景，"+cut.prompt
+            precondition(drama.cutBetween(pair[4],cut))
+            cut=pair[5]
+            cut.link?.light="晚霞"
+            precondition(drama.cutBetween(pair[4],cut))
+            var staged=drama
+            staged.schedulePending([(1,5)])
+            precondition(staged.parts[1].shots[5].tail && staged.parts[1].shots[5].autoTail==true)
+            let entry=try MotionGoal(pair[5],at:0,assets:[],phase:.opening)
+            precondition(entry.heldAtEntry && ShieldContact.required(entry.detail))
+            precondition(!MotionGoal.holdingShield("The spear butt is not pressed into the shield."))
+            precondition(!MotionGoal.holdingShield("枪尾尚未抵住盾牌"))
+            let toss=try MotionGoal(pair[5],at:79,assets:[])
+            precondition(!toss.detail.contains("pressed into") && toss.detail.contains("from upper right") && toss.detail.contains("spins high"))
+            let caught=try MotionGoal(pair[5],at:265,assets:[])
+            precondition(caught.viewChange != nil && !caught.detail.contains("medium-wide") && caught.detail.contains("catches"))
+            let finalCatch=try MotionGoal(pair[5],at:311,assets:[])
+            precondition(finalCatch.reusePose(after:265) && !finalCatch.reusePose(after:79) && finalCatch.sustain==nil)
+            print("PASS 2-6 release and camera push do not reset contact")
+            print("PASS 2-6 same morning, approved prior frame and shield contact preserved")
+            let hug=try MotionGoal(drama.parts[3].shots[4],at:230,assets:[],phase:.contact)
+            precondition(hug.contact?.partRule.contains("拥抱")==true && hug.viewChange != nil)
+            precondition(!ActionEvent.embrace("She refuses the embrace.") && !ActionEvent.embrace("The shaft hits the shield."))
+            print("PASS 4-5 embrace contact separated from weapon impact")
+            let courtyard=drama.reviewSource(3,1)
+            let previous=MotionGoal.entryContext(courtyard,index:0)
+            precondition(previous.contains("crescent stone") && !previous.contains("沈绫") && !previous.contains("枪"))
+            precondition(MotionGoal.entryContext(courtyard,index:1).isEmpty && MotionGoal.entryContext(nil,index:0).isEmpty)
+            precondition(MotionGoal.sideAudit("foreground left, on screen right").isEmpty)
+            precondition(MotionGoal.sideAudit("her right-temple").contains("鼻中线"))
+            precondition(MotionGoal.sideAudit("左手握住").contains("肩、肘、腕"))
+            print("PASS direction and static set at confirmed entry",previous.prefix(82))
+            let rescue=drama.parts[0].shots[5]
+            let before=try MotionGoal(rescue,at:0,assets:[])
+            let settle=try MotionGoal(rescue,at:rescue.end-1,assets:[])
+            precondition(rescue.prompt.contains("Pull back"))
+            do {
+                precondition(before.detail.contains("Only") && !settle.detail.contains("Only"))
+                precondition(!settle.detail.contains("hem caught") && settle.detail.contains("后脑"))
+                precondition(settle.reusePose(after:204) && !settle.reusePose(after:0))
+                let after=try MotionGoal(rescue,at:204,assets:[])
+                precondition(!after.detail.contains("hem caught") && !after.detail.contains("本镜收势"))
+                let binding=try MotionGoal(rescue,at:176,assets:drama.visualAssets(rescue))
+                precondition(binding.reusePose(after:139) && !binding.reusePose(after:67))
+                precondition(binding.detail.contains("Tang 对应已有角色「唐小满」") && binding.detail.contains("灰色练功服"))
+                precondition(GuideInstant.actionAliases("Tang lies nearby.",actors:["唐小满","唐掌柜"]).isEmpty)
+                precondition(GuideInstant.actionAliases("“Tang lies nearby.”",actors:["唐小满"]).isEmpty)
+                precondition(GuideInstant.actionAliases("Tang Xiaoman turns her head.",actors:["唐掌柜","唐小满"])["Tang Xiaoman"]=="唐小满")
+                precondition(GuideInstant.actionAliases("Tang Xiaoman turns.",actors:["唐小满","唐小曼"]).isEmpty)
+                precondition(GuideInstant.actionAliases("Tang Xue turns.",actors:["唐小满"]).isEmpty)
+                precondition(GuideInstant.actionAliases("Tang’s head",actors:["唐小满"])["Tang"]=="唐小满")
+                print("PASS 1-6 action owner, wardrobe, post-rescue pose and ambiguous aliases")
+                let pins=try MotionPoint.plan(rescue)
+                precondition((4...5).contains(pins.count))
+                precondition(pins.contains(where:{$0.required && (14..<86).contains($0.index)}))
+                precondition(pins.contains(where:{$0.required && (86..<158).contains($0.index)}))
+                precondition(settle.detail.contains("已脱困") && !before.detail.contains("已脱困"))
+                let negative=try ShotCues.intervals("[0%] She fails to break free. [50%] She rolls clear.",end:80)
+                precondition(EscapeBeat(negative)==nil)
+                print("PASS release and roll anchors",pins.map(\.index))
+                print("PASS 1-6 opening crop excluded, last visible pose carried from frame 204")
+            }
+            return
+        }
         if CommandLine.arguments.contains("--screen-test") {
             try await testScreenReplay()
             let dir=URL(fileURLWithPath:CommandLine.arguments.last!)
@@ -134,6 +263,14 @@ import AppKit
             let replay=try drama.replayPlan(0,6)!
             let bookShot=drama.parts[2].shots[1]
             let objects=drama.visualAssets(bookShot)
+            if let picture=objects.first(where:{$0.pageRole == .portrait}) {
+                let direct=Reel(prompt:"The closed @["+picture.name+"] lies on a table.\n[0%] The volume slides. [15%] Shen opens it to a single large ink portrait. [70%] She closes the book.",end:288)
+                precondition(PropSurface.state(direct,objects,0).hasPrefix("合拢"))
+                precondition(PropSurface.state(direct,objects,90).hasPrefix("书已翻开"))
+                precondition(PropSurface.state(direct,objects,242).hasPrefix("合拢"))
+                precondition(PropSurface.directPage(direct,[picture,picture],90)==nil)
+                precondition(!PropSurface.sequence(objects,direct.prompt))
+            }
             let checkBook=drama.captureCheck(2,1)
             precondition(!checkBook.prompt.contains("girl repeated") && checkBook.prompt.contains("red-hairband"))
             precondition(!checkBook.refs.contains(where:{$0.boundVolume}))
@@ -1246,7 +1383,7 @@ import AppKit
             for format in StillFormat.allCases {try liveCatalog.validate(format.graph("check",seed:8))}
             print("PASS cached cloud node schemas for all image sizes")
         }
-        print("PASS drawing and film writer, unchanged rejection, separate drafts, FLUX PNG download and restore")
+        print("PASS drawing and film writer, unchanged rejection, separate drafts, Qwen PNG download and restore")
         let imitation=Studio()
         imitation.client=c;imitation.catalog=cat;imitation.ready=true;imitation.testWriter=c
         imitation.mode="视频模仿";imitation.key="mock";imitation.secondsText="7"
@@ -1262,7 +1399,7 @@ import AppKit
         let mimicMovie=Project.read().first{$0.imitation}!
         let steps=mimicMovie.workflowCalls!
         precondition(steps.map(\.shot)==[1,1,2,2])
-        precondition(steps[0].models==["flux-2-klein-9b-fp8.safetensors"] && steps[1].models==[m.base])
+        precondition(steps[0].models==["qwen_image_2.1_bf16.safetensors"] && steps[0].samplingSteps==25 && steps[1].models==[m.base])
         precondition(steps[0].name.contains("分镜绘图") && steps[1].name.contains("首帧视频"))
         var sample=mimicMovie
         sample.completed=false;sample.cursor=0;sample.receipt="test";sample.workflowCalls=[steps[0]]
@@ -1271,7 +1408,7 @@ import AppKit
         precondition(sample.currentCall==nil && sample.workflowLine.contains("H3"))
         sample.workflowCalls?.append(steps[1]);sample.receipt="new"
         precondition(sample.currentCall==steps[1])
-        print("PASS workflow name, API filename, H3 / LoRA, FLUX handoff and saved calls")
+        print("PASS workflow name, API filename, H3 / LoRA, Qwen handoff and saved calls")
         let seconds=try await AVURLAsset(url:mimicMovie.finalURL).load(.duration).seconds
         precondition(mimicMovie.completed && abs(seconds-7)<0.05 && mimicMovie.adaptation=="小船靠岸")
         for i in 0...1 {precondition(FileManager.default.fileExists(atPath:mimicMovie.board(i).path))}
@@ -1293,7 +1430,7 @@ import AppKit
         try await testDirector(c,cat,p)
         try await testGuideStudio(c,cat)
         try await testDispatch(c,cat)
-        print("PASS local movie extraction, ASR, vision, FLUX → H3, 7s assembly, image receipt resume")
+        print("PASS local movie extraction, ASR, vision, Qwen → H3, 7s assembly, image receipt resume")
         print("PASS: endpoint checks, missing nodes, graph validation, missing receipt, no resubmit on restore, two shots, \(duration.seconds)s, \(size), audio=\(audio.count)")
     }
 }
@@ -1371,6 +1508,21 @@ private func testIdleReceipt()throws {
 }
 
 private func testShotRemedies()throws {
+    let cast=ArtItem(name:"六位女武师"),otherGroup=ArtItem(name:"六名女武师"),wrong=ArtItem(name:"五名女武师")
+    let cue=Reel(prompt:"@[六位女武师] stand on stage.",refs:[cast.id])
+    let show=Drama(parts:[Chapter(shots:[cue])],art:[cast,otherGroup,wrong])
+    func armed(_ still:String)->QualityRepair {
+        var reply=Inspection(verdict:"fail",reason:"灰衣常服与黑甲人物重复",correction:"",issues:["cast"])
+        reply.remedy=ShotRemedy(tactic:"identity",still:still,motion:"")
+        return QualityRepair(show.namedRepair(reply,0,0),attempt:1,steps:nil,board:true)!
+    }
+    let staged=armed("六名女武师各有不同面孔，左右各三位")
+    precondition(staged.remedy?.still=="六位女武师各有不同面孔，左右各三位")
+    try show.validateRemedy(staged,0,0)
+    for bad in ["@[六名女武师]","另有六名女武师","十六名女武师","五名女武师","六名女武师·靛青练功服"] {
+        do{try show.validateRemedy(armed(bad),0,0);fatalError("unsafe group alias")}catch is Issue{}
+    }
+    print("PASS group classifier in repair prose only, counts, second group, outfit and explicit asset remain protected")
     var report=Inspection(verdict:"fail",reason:"鸡腿多出一只",correction:"青瓷碗旁一只鸡腿",issues:["prop"])
     let answer:Obj=["tactic":"patch","region":[540,460,640,570],"still":"碗右侧仅一只鸡腿","motion":"沈绫随后入画"]
     report.remedy=ShotRemedy.read(answer,report:report,board:true)
@@ -1414,7 +1566,632 @@ private func testShotRemedies()throws {
     print("PASS scoped visual remedy, retry strategy, isolated mask, 8 steps, receipt ordering and repair attribution")
 }
 
+
+private func testGuideGates()throws {
+    let board=ArtItem(kind:"道具",name:"场记板",detail:"【基准状态】合上，斜纹拍杆")
+    let startCard=ShotLink(entry:"场记板两片合拢，演员向后退",transition:"cut",place:"片场",light:"白天",hook:"")
+    var clap=Reel(prompt:"An open @[场记板] at camera left.\n[0%] The slate snaps shut and slides off left.",refs:[board.id],link:startCard)
+    let guide=Drama(parts:[Chapter(shots:[clap])],art:[board]).captureCheck(0,0).guide
+    precondition(guide.contains("场记板拍杆张开，演员向后退") && !guide.contains("【基准状态】合上") && guide.contains("斜纹拍杆"))
+    clap.link?.transition="match"
+    precondition(clap.openingClap([board])==nil && clap.captureEntry(nil)==startCard.entry)
+    clap.link=startCard
+    clap.assetDetails=[board.id:"合上"]
+    precondition(clap.openingClap([board])==nil)
+    clap.assetDetails=nil
+    clap.prompt="A closed @[场记板].\n[0%] It stays closed. [50%] An open @[场记板] is shown."
+    precondition(clap.openingClap([board])==nil)
+    let phone=ArtItem(kind:"道具",name:"手机")
+    let panel=ArtItem(kind:"道具",name:"平板电脑")
+    let devices=Drama(art:[phone,panel])
+    let story="At a table. [0%] Payment chime. [80%] Inside the small upright phone alone a replay thumbnail, floating heart icons and one pinned comment bubble appear. The large monitor keeps the landscape."
+    var mobile=Reel(prompt:story,end:264,refs:[phone.id])
+    let scoped=devices.displayInstructions(mobile).joined()
+    precondition(scoped.contains("8.79s–11.00s") && scoped.contains("Screen bounds by interval.") && !scoped.contains(DeviceUI.notice.layout))
+    let bound=H3Writing.insetReactions(story)
+    precondition(bound.contains("within a masked column") && bound.contains("monitor keeps the landscape"))
+    precondition(H3Writing.insetReactions("手机屏内上浮的爱心。").contains("内边缘"))
+    let ambient="Inside the phone, replay. Outside there are floating heart icons."
+    precondition(H3Writing.insetReactions(ambient)==ambient)
+    var screenTest=Project(address:"test",shots:[story],width:1280,mode:"首帧视频")
+    screenTest.visualGuide=scoped
+    precondition(screenTest.h3Text(0,H3Writing()).contains("within a masked column"))
+    screenTest.visualGuide=DeviceUI.notice.layout
+    precondition(screenTest.h3Text(0,H3Writing()).contains("floating heart icons"))
+    mobile.refs.append(panel.id)
+    precondition(!devices.displayInstructions(mobile).joined().contains("Screen bounds by interval."))
+    mobile.refs=[phone.id]
+    mobile.screenChoice(phone.id,DeviceCue(mode:.off))
+    precondition(devices.displayInstructions(mobile).joined().contains(DeviceUI.off.layout))
+    let actor=ArtItem(kind:"角色",name:"阿白",detail:"高束发")
+    let look=ArtItem(kind:"造型",name:"阿白·青白短打",detail:"青白短打",image:URL(fileURLWithPath:"/tmp/look.png"))
+    var costumed=Reel(prompt:"@[阿白] in blue-white training clothes. [0%] 站立",refs:[actor.id,look.id])
+    costumed.firstFrame=URL(fileURLWithPath:"/tmp/guide.png")
+    let instant=try GuideInstant(costumed,.opening,index:nil)
+    precondition(instant.review(.opening,shot:costumed,assets:[actor,look]).contains("青白短打"))
+    costumed.assetDetails=[actor.id:"穿礼服"]
+    precondition(!instant.review(.opening,shot:costumed,assets:[actor,look]).contains("青白短打"))
+    let change="Printed surface of a poster. [0.00s–4.54s] Pull back to a full house. [4.54s–7.17s] Hold. [7.17s–7.79s] Focus shifts from the flat poster to the stage."
+    let timing=H3Writing.printToStage(change)
+    precondition(timing?.contains("Only at 7.17s")==true && timing?.contains("occupied")==true)
+    precondition(H3Writing.printToStage(change.replacingOccurrences(of:"Hold.",with:"She steps to center."))==nil)
+    precondition(H3Writing.printToStage("Printed surface of a poster. [0.00s–4.54s] Hold.")==nil)
+    let group=ArtItem(kind:"角色",name:"六位女武师",detail:"三人一侧")
+    var spec=H3Writing(roles:["prior","角色"],names:["",group.name])
+    spec.bindCostumes(CaptureCheck(guide:"",prompt:"",refs:[group],fixes:[],risks:[],blockers:[]))
+    precondition(spec.ensembleSlots==nil)
+    var previous=spec
+    previous.ensembleSlots=[2]
+    let replay=try JSONDecoder().decode(H3Writing.self,from:JSONEncoder().encode(previous))
+    precondition(replay.ensembleSlots==[2])
+    let crossed=StillLayout(frame:0,composition:"正面三人",people:[
+        .init(name:"甲",zone:"左",pose:"面向画面右",hands:"右手食指触碰手机，另一只手空手自然垂下",outfit:"马甲"),
+        .init(name:"乙",zone:"中",pose:"面向镜头",hands:"空手",outfit:"短打")],
+        objects:[.init(name:"手机",count:1,location:"乙身前木台")],priority:[])
+    var spatial=QwenFocus(crossed,style:"动画")
+    spatial.separatePlanes(crossed)
+    precondition(spatial.cues.joined().contains("右手食指") && spatial.avoid.joined().contains("甲左手触碰手机"))
+    let shot=Reel(prompt:"在原地。\n[0%] 甲举手。[50%] 甲落手。",end:120)
+    let start=try GuideInstant(shot,.opening,index:nil)
+    let middle=try GuideInstant(shot,.middle,index:64)
+    precondition(start.index==0 && !start.moment.contains("落手") && middle.moment.contains("落手"))
+    precondition((try? GuideInstant(shot,.middle,index:120))==nil)
+    let opening=StillLayout(frame:0,composition:"固定全景",people:[
+        .init(name:"甲",zone:"左",pose:"站立",hands:"空手",outfit:"高束马尾系发带")],
+        objects:[.init(name:"场记板",count:1,location:"画边")],priority:[])
+    var pick=QwenFocus(opening,style:"动画")
+    pick.preserveDetails(opening,moment:"holder outside the crop",hair:["甲":"高马尾扎朱红发带"])
+    precondition(pick.avoid.joined().contains("握板") && pick.avoid.joined().contains("发箍"))
+    var other=QwenFocus(opening,style:"动画")
+    other.preserveDetails(opening,moment:"holder outside the crop, hand visible, headband",hair:["甲":"高马尾扎朱红发带"])
+    precondition(!other.avoid.joined().contains("握板") && !other.avoid.joined().contains("发箍"))
+
+    var job=Project(address:"test",shots:["同一镜"],width:1280,mode:"参考图视频")
+    job.stillQwen=QwenStill();job.flowProject=UUID();job.directorKey="same-shot"
+    job.dispatchInfo=ShotDispatch(mode:job.mode,reason:"测试",draw:.opening,anchorPrior:false,target:nil,text:"特写",inputs:[],stillEdition:3,layout:opening)
+    var source=job;source.id=UUID()
+    var new=job;new.id=UUID()
+    let fm=FileManager.default
+    try fm.createDirectory(at:source.folder,withIntermediateDirectories:true)
+    defer {for folder in [source.folder,new.folder] {try? fm.removeItem(at:folder)}}
+    let data=Data("approved-frame".utf8)
+    try data.write(to:source.board(0))
+    source.imageSeals=[source.board(0).path:PictureReview.hashBytes(data)]
+    var delivery=PromptDelivery(kind:QwenStill.node,text:"特写",pictures:[],negative:QwenStill.defects)
+    delivery.state = .history
+    source.recordWorkflow(source.boardGraph([]),delivery:delivery)
+    let proof=ShotAudit(job:source.id,stage:"首帧",round:0,method:"初次",passed:true,defects:[],reason:"",change:"")
+    let failure=ShotAudit(job:UUID(),stage:"首帧",round:0,method:"初次",passed:false,defects:["动作"],reason:"",change:"")
+    let retried=ShotAudit(job:UUID(),stage:"首帧",round:1,method:"重绘",passed:true,defects:[],reason:"",change:"")
+    var rates=LearningLoop.Acceptance(initial:80,cumulative:95)
+    rates.add([retried],stage:"首帧")
+    rates.add([proof,failure,retried,retried],stage:"首帧")
+    precondition(rates.count==1 && rates.first==0 && rates.latest==1 && !rates.meetsTarget)
+    var changed=job;changed.stillQwen=QwenStill("不同的负面词")
+    let mismatch=try changed.reuseGuide(from:source,audit:proof)
+    let noProof=try job.reuseGuide(from:source,audit:failure)
+    let reused=try new.reuseGuide(from:source,audit:proof)
+    precondition(!mismatch && !noProof && reused && new.boardReady==true && new.reusedGuide==source.id && new.receipt==nil)
+    try Data("drift".utf8).write(to:source.board(0))
+    let invalid=try job.reuseGuide(from:source,audit:proof)
+    let copy=try Data(contentsOf:new.board(0))
+    precondition(!invalid && copy==data)
+}
+private func testQwenStill()throws {
+    try testGuideGates()
+    let staged=StillLayout(frame:61,composition:"全景，木桌居中",people:[
+        .init(name:"甲",zone:"左",pose:"站立",hands:"空手",outfit:"深色衣"),
+        .init(name:"乙",zone:"右",pose:"站立",hands:"空手",outfit:"长衫")],objects:[
+        .init(name:"花",count:7,location:"发间1朵；盆内平散6朵。"),
+        .init(name:"木棍",count:1,location:"木桌边，杆尾触地。")],priority:[])
+    var focus=QwenFocus(staged,style:"Hand-drawn cel animation")
+    precondition(focus.outfitOwner(staged,issue:"甲下装颜色不符。")?.name=="甲")
+    precondition(focus.outfitOwner(staged,issue:"甲和乙的衣服不符。")==nil)
+    focus.pair(actor:"甲",zone:"左",face:1,outfit:4)
+    focus.wardrobe("甲",from:"甲穿棕色九分裤；乙黑衣")
+    let focused=focus.applying(to:"Single mid-action pose.\n原构图")
+    precondition(focused.hasPrefix("Single mid-action pose.\n") && focused.hasSuffix("\n原构图"))
+    for flag in ["图4","棕色九分裤","两排各3件","地面"] {precondition(focused.contains(flag))}
+    let real=QwenFocus(staged,style:"现代写实")
+    precondition(!real.avoid.joined().contains("实拍照片") && real.cues.count<focus.cues.count)
+    func framing(_ shot:String,_ name:String,_ position:String)->String {
+        let layout=StillLayout(frame:0,composition:shot,people:staged.people,
+            objects:[.init(name:name,count:1,location:position)],priority:[])
+        return QwenFocus(layout,style:"动画").cues.joined()
+    }
+    for shot in ["腰部以上三人中景","半身构图","Waist-up three-shot"] {
+        let cue=framing(shot,"圆盾","绑在左前臂，完整在画内")
+        precondition(cue.contains("上半身景别") && !cue.contains("从头到脚"))
+    }
+    precondition(!framing("下半身特写","护膝","完整在画内").contains("上半身"))
+    precondition(framing("全景","木棍","右手持上端，底端距湿砖一掌").contains("一掌宽的空隙"))
+    for state in ["底端已经触地","底端出画，底端距湿砖一掌","左手离地一掌，右手竖握上端"] {
+        precondition(!framing("中远景","木棍",state).contains("一掌宽的空隙"))
+    }
+    precondition(!framing("手部特写","木棍","底端离地一掌").contains("一掌宽的空隙"))
+    print("PASS Qwen waist-up framing, in-frame props and suspended staff clearance")
+    print("PASS Qwen targeted repair, stage preservation, separated counts and wardrobe attribution")
+    var b=Drama()
+    b.excludedVisuals="多余的花束\n高曝光"
+    var p=Project(address:"test",shots:["动态"],width:1280,mode:"参考图视频")
+    p.stillQwen=b.qwen;p.videoSeed=321
+    var plan=ShotDispatch(mode:"参考图视频",reason:"测试",draw:.opening,anchorPrior:false,target:nil)
+    plan.inputs=["甲","乙","丙"];plan.text="石阶全景"
+    p.dispatchInfo=plan
+    let names=["a.png","b.png","c.png"]
+    let graph=p.boardGraph(names)
+    let request=try p.preparedRequest(graph,id:"sample",boardImages:names,start:nil,end:nil)
+    guard let delivery=request.1 else{throw Issue("千问缺少核验记录")}
+    precondition(delivery.kind==QwenStill.node && delivery.negative==QwenStill.defects+"\n多余的花束\n高曝光")
+    precondition(delivery.pictures==names && delivery.check(graph))
+    let frozen=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(p))
+    b.legacyDrawing=true;b.excludedVisuals="新设置"
+    precondition(b.qwen==nil && delivery.check(frozen.boardGraph(names)))
+    precondition(WorkflowCall(p,graph:graph).samplingSteps==25 && WorkflowCall(p,graph:graph).seed==321)
+    var mirror=CloudWorkflow(id:"sample",phase:"运行中",title:"")
+    mirror.unpack(graph)
+    precondition(mirror.input?.negative==delivery.negative && mirror.texts.contains{$0.value==delivery.negative})
+    for (id,key,bad) in [("18","value","错字" as Any),("4","negative_prompt",""),("9","cfg",1),
+                          ("9","steps",8),("9","negative",["4",0]),("9","positive",["4",1]),
+                          ("1","unet_name","Qwen/qwen_image_2.1_turbo_int8_convrot.safetensors"),
+                          ("4","images.image_2",["100",0]),("4","images.image_1",["104",0])] {
+        var altered=graph,n=graph[id] as! Obj,fields=n["inputs"] as! Obj
+        fields[key]=bad;n["inputs"]=fields;altered[id]=n
+        precondition(!delivery.check(altered))
+        precondition((try? p.preparedRequest(altered,id:"test",boardImages:names,start:nil,end:nil))==nil)
+    }
+    plan.patch=ShotPatch(source:UUID(),hash:"fixture",box:[540,460,640,570])
+    p.dispatchInfo=plan
+    let refs=names+["mask.png"],patch=p.boardGraph(refs)
+    let checked=try p.preparedRequest(patch,id:"test",boardImages:refs,start:nil,end:nil)
+    precondition(checked.1?.pictures==refs && PromptDelivery.fields(patch,"4")?["images.image_4"]==nil)
+    precondition(PromptDelivery.fields(patch,"134")?["left"] as? Int==12)
+    var edge=p
+    edge.dispatchInfo?.patch=ShotPatch(source:UUID(),hash:"edge",box:[0,430,263,880])
+    let feather=PromptDelivery.fields(edge.boardGraph(refs),"134")
+    precondition(feather?["left"] as? Int==0 && feather?["right"] as? Int==12)
+    edge.dispatchInfo?.patch=ShotPatch(source:UUID(),hash:"edge",box:[780,790,1000,1000])
+    let corner=PromptDelivery.fields(edge.boardGraph(refs),"134")
+    precondition(corner?["bottom"] as? Int==0 && corner?["right"] as? Int==0 && corner?["top"] as? Int==12)
+    p.stillQwen=nil
+    precondition(PromptDelivery.read(p.boardGraph(refs),video:false)?.kind=="CLIPTextEncode")
+    if let path=ProcessInfo.processInfo.environment["ZJ_QWEN_CATALOG"] {
+        let c=Catalog(nodes:try obj(Data(contentsOf:URL(fileURLWithPath:path))))
+        for f in StillFormat.allCases {
+            let g=f.graph("测试",seed:312,qwen:QwenStill())
+            try c.validate(g)
+            precondition(PromptDelivery.read(g,video:false)?.pictures==[])
+        }
+        try c.validate(graph);try c.validate(patch)
+        print("PASS live Qwen schema, all aspect ratios, multiple refs and local patch")
+    }
+    print("PASS Qwen standard 25, nonzero negative branch, frozen graph, wire validation, mirror and legacy")
+}
+
+private func testH3Ports()throws {
+    try testMotionGuides()
+    let m=Models(base:"b",clip:"c",video:"v",audio:"a")
+    let schema:Obj=["prefix":"ref_image_","max":9]
+    let definition:Obj=["input":["optional":["ref_images":["COMFY_AUTOGROW_V3",["template":schema]] as [Any]]]]
+    for count in 1...9 {
+        let names=(1...count).map{"ref\($0).png"}
+        let text="Picture test <Picture \(count)>"
+        let graph=m.graph(text,1280,image:names[0],seed:3,ref:true,more:Array(names.dropFirst()),finalPrompt:text)
+        var fields=PromptDelivery.fields(graph,"8")!
+        try H3Inputs.validate(fields,definition:definition)
+        let record=PromptDelivery.read(graph,video:true)!
+        precondition(record.text==text && record.pictures==names.enumerated().map{"ref_images.ref_image_\($0.offset)="+$0.element})
+        fields[H3Inputs.port(9)]=fields.removeValue(forKey:H3Inputs.port(0))
+        precondition((try? H3Inputs.validate(fields,definition:definition))==nil)
+    }
+    var p=Project(address:"local",shots:["demo"],width:1280,mode:"参考图视频")
+    p.picture="0";p.extraPictures=(1...8).map{String($0)};p.receipt="old";p.videoToken=UUID()
+    var call=WorkflowCall(p,graph:[:])
+    call.delivery=PromptDelivery(kind:H3Inputs.node,text:"demo",pictures:(1...9).map{H3Inputs.port($0)+"=file"},taskID:"old")
+    p.workflowCalls=[call]
+    precondition(!p.legacyPortFailure)
+    p.confirmedFailure="other"
+    precondition(!p.legacyPortFailure)
+    p.confirmedFailure="old"
+    precondition((try? p.checkReceipt())==nil && p.legacyPortFailure)
+    var changed=p;changed.workflowCalls?[0].delivery?.taskID="different"
+    precondition(!changed.legacyPortFailure)
+    changed=p;changed.completed=true
+    precondition(!changed.legacyPortFailure)
+    changed=p;changed.workflowCalls?[0].delivery?.state = .history
+    precondition(!changed.legacyPortFailure)
+    try p.repairLegacyPorts()
+    precondition(p.receipt==nil && p.confirmedFailure==nil && p.videoToken==nil && p.repairedPortReceipt=="old")
+    precondition(p.workflowCalls==[call] && !p.legacyPortFailure)
+    let event:Obj=["prompt_id":"test","node_type":H3Inputs.node,"exception_message":"got an unexpected keyword argument 'ref_images.ref_image_9'"]
+    let history:Obj=["test":["status":["status_str":"error","messages":[["execution_error",event] as [Any]]] as Obj]]
+    do {_ = try Client.output(history,"test",png:false);preconditionFailure()}
+    catch let problem as Issue {precondition(problem.isolatedShot && problem.text.contains("节点参数"))}
+    let prop=ArtItem(kind:"道具",name:"白蜡长枪")
+    var shot=Reel(prompt:"A very wide shot of the entrance.\n[0%] @[白蜡长枪] enters and holds.",handoff:"白蜡长枪托住木匾",refs:[prop.id])
+    let book=Drama(parts:[Chapter(shots:[shot])],art:[prop])
+    precondition(ShotSimplify.continuityTags(shot)==["白蜡长枪"])
+    do {
+        _=try ShotSimplify.validate(book,0,0,reply:["opening":"Door.","motion":"[0%] Hold."])
+        preconditionFailure()
+    }catch let error as Issue {precondition(error.text.contains("必需资产"))}
+    func line(_ name:String,_ marker:String)->H3Line {
+        H3Line(actor:name,number:1,text:"好",start:0,end:1,marker:marker)
+    }
+    let firstTurn=line("甲","A"),replyTurn=line("乙","B")
+    try ShotSimplify.preserveDialogue([firstTurn,replyTurn],[firstTurn,line("乙","C")])
+    try ShotSimplify.preserveDialogue([],[])
+    for changed in [[firstTurn,line("乙","A")],[replyTurn,firstTurn],[firstTurn]] {
+        do {try ShotSimplify.preserveDialogue([firstTurn,replyTurn],changed);preconditionFailure()} catch is Issue {}
+    }
+    let roleLine="角色 甲 · 甲：【眉眼】细眉，【常服】黑色短打，【色材】黑，【发型】长发"
+    let scoped=H3Writing.scopedRole(roleLine,actor:"甲",look:"甲·白色练功服")
+    precondition(scoped.contains("甲·白色练功服") && scoped.contains("细眉") && scoped.contains("长发") && !scoped.contains("黑"))
+    precondition(H3Writing.scopedRole(roleLine,actor:"乙",look:"乙·便服")==roleLine)
+    let gate=ArtItem(kind:"场景",name:"旧馆门口",detail:"旧木门，门槛外临街")
+    var crossing=Reel(prompt:"Wide at @[旧馆门口]. [35%] She crosses the sill on the right.",refs:[gate.id])
+    precondition(crossing.needsEntranceSet(gate))
+    crossing.prompt="@[场景｜旧馆门口]。她跨进门槛。"
+    precondition(crossing.needsEntranceSet(gate))
+    crossing.prompt="@[旧馆门口]。两人站立。\n对白：请跨进门槛。"
+    precondition(!crossing.needsEntranceSet(gate))
+    crossing.prompt="她跨进门槛。"
+    precondition(!crossing.needsEntranceSet(gate))
+    var wardrobe=H3Writing(roles:["prior","角色","造型"],names:["","乙","乙·靛青布褂"],costumeOwner:[3:2])
+    precondition(wardrobe.verifiedGarment(3,owner:2)==nil)
+    wardrobe.verifiedWardrobeSlots=[3]
+    precondition(wardrobe.verifiedGarment(3,owner:2)=="靛青布褂" && wardrobe.verifiedGarment(2,owner:1)==nil)
+    wardrobe.names[2]="甲·靛青布褂"
+    precondition(wardrobe.verifiedGarment(3,owner:2)==nil)
+    wardrobe.names[2]="乙·<Picture 1>白色布褂"
+    precondition(wardrobe.verifiedGarment(3,owner:2)==nil)
+    var owners=H3Writing(roles:["角色","角色","角色","造型","造型"],names:["沈绫","唐小满","赵凯","沈绫·青白短打","赵凯·黑马甲"],costumeOwner:[4:1,5:3])
+    let cue="<Picture 1> 沈绫 <Picture 2> 唐小满 <Picture 3> 赵凯\n[0.00s–1.21s] Zhao silently raises one finger. Shen turns right.\n[1.21s–4.21s] <d>Zhao lifts a hand.</d>"
+    precondition(owners.bindActionOwners(cue)==cue)
+    owners.wardrobeOnlySlots=[4,5]
+    let bound=owners.bindActionOwners(cue)
+    precondition(owners.fittedLook(5,owner:3)=="黑马甲" && owners.fittedLook(5,owner:2)==nil)
+    precondition(bound.contains("] <Picture 3> silently raises one finger. <Picture 1> turns") && bound.contains("<d>Zhao lifts a hand.</d>"))
+    owners.names[1]="赵海"
+    precondition(owners.bindActionOwners(cue).contains("Zhao silently raises"))
+    precondition(owners.bindActionOwners("[0.00s–1.21s] Shen turns right.").contains("Shen turns"))
+    let msg=H3Writing.silentMessage("A voice-message alert cuts in; an aged standard Mainland Mandarin voice begins from the speaker. The aged voice resumes.")
+    precondition(!msg.contains("voice begins") && msg.contains("playback resumes") && msg.contains("voice-message alert"))
+    let gesture=H3Writing.silentMessage("The actor watches, lips parting to speak.")
+    precondition(gesture.contains("lips part briefly") && !gesture.contains("to speak"))
+    print("PASS verified wardrobe-only slots, explicit actor action ownership, distinct offscreen message playback")
+    let doorReport=Inspection(verdict:"fail",reason:"门缝构图不符，两扇门间距约与展开双臂等宽",correction:"检查开度",issues:["framing"])
+    var mixup=Inspection(verdict:"fail",reason:"出现额外人物，动作主体归属错误。",correction:"",issues:["cast","action"])
+    precondition(mixup.stagingAdvice?.contains("谁动手")==true)
+    mixup.issues=["prop"]
+    mixup.reason="转身后黑色护腕数量重复"
+    precondition(mixup.stagingAdvice?.contains("同一件")==true)
+    mixup.correction=mixup.reason
+    mixup.reason="木棍形状不符"
+    precondition(mixup.stagingAdvice==nil)
+    mixup.reason="递向对手时道具重复"
+    precondition(mixup.stagingAdvice?.contains("原位置留空")==true)
+    mixup.verdict="pass"
+    precondition(mixup.stagingAdvice==nil)
+    print("PASS staging tips use observed cast action and prop defects without turning suggestions into evidence")
+    func reviewGap(_ reason:String)throws->Inspection {
+        var report=doorReport
+        let check=SecondReview(identity:20,action:20,props:20,continuity:20,image:20,minorOnly:true,usable:true,blockers:[],reason:reason,addressed:["framing"])
+        try report.reconcile(check)
+        return report
+    }
+    let unrelated=try reviewGap("两侧裁切 1.1%，人物和枪头均完整。")
+    let matched=try reviewGap("首帧两扇木门之间仅留一掌宽门缝，两人之间地砖连续。")
+    precondition(doorReport.checkDoorGap && unrelated.verdict=="fail" && unrelated.strictReason==doorReport.reason && matched.approved)
+    try testSpeechStartRepair()
+    let release=Reel(prompt:"A medium view of the actor in the courtyard.\n[0%] She holds the stick. [80%] Ye sets the @[木棍] down beside her feet.",handoff:"木棍已放在脚边")
+    precondition(ShotSimplify.mustSetDown(release))
+    precondition(!ShotSimplify.setsDown("Ye keeps the stick upright."))
+    let actor=ArtItem(name:"唐小满"),rod=ArtItem(kind:"道具",name:"练功木枪")
+    var carry=Reel(prompt:"@[唐小满] at right.\n[0%] She gathers @[练功木枪]. [75%] She faces the gate.",handoff:"方位：右；持物：小满持木枪；情绪：警觉。",refs:[actor.id,rod.id])
+    func grips(_ shot:Reel,_ at:Int,_ extra:[ArtItem]=[])throws->[StillGrip] {
+        try StillGrip.capture(shot,assets:[actor,rod]+extra,at:at,cues:ShotCues.intervals(shot.framePrompt,end:shot.end))
+    }
+    let late=try grips(carry,100)
+    precondition(late==[StillGrip(actor:"唐小满",prop:"练功木枪")])
+    let still=StillLayout(frame:100,composition:"全景",people:[.init(name:"唐小满",zone:"右",pose:"站立",hands:"左手空手下垂，右手空手下垂",outfit:"灰衣")],objects:[],priority:[])
+    do {try late[0].validate(still);preconditionFailure()} catch let issue as Issue {precondition(issue.text.contains("持物"))}
+    let early=try grips(carry,2),ambiguous=try grips(carry,100,[ArtItem(kind:"道具",name:"备用木枪")])
+    precondition(early.isEmpty && ambiguous.isEmpty)
+    carry.prompt+=" [90%] Both gazes drop and settle on the contract."
+    let gazes=try grips(carry,100)
+    precondition(gazes==late)
+    carry.prompt+=" [94%] She releases the wooden pole."
+    let changing=try grips(carry,100)
+    precondition(changing.isEmpty)
+    var take=Take(url:URL(fileURLWithPath:"/sample.mp4"),signature:"sample",job:UUID())
+    var zoom=Reel(prompt:"Medium shot.\n[0%] Cue to push in. [35%] The camera begins pulling steadily back. [75%] Both full figures appear in a wide 24mm frame.")
+    zoom.beat=Beat(purpose:"对镜发问",scale:"中景起幅约35mm，后拉至24mm大全景",axis:"",cut:"全身")
+    let move=ShotSimplify.LensMove.required(zoom)
+    precondition(move == .pullBack)
+    try move!.validate(zoom,"[0%] Camera dollies back to a wide view.")
+    for motion in ["[0%] Camera stays in the same medium setup.","[0%] Camera pulls back.","[0%] They pull back into the wide frame.","[0%] Camera does not pull back to a wide view."] {
+        do {try move!.validate(zoom,motion);preconditionFailure()} catch let issue as Issue {precondition(issue.text.contains("运镜"))}
+    }
+    zoom.beat?.scale="缓推至特写"
+    precondition(ShotSimplify.LensMove.required(zoom)==nil)
+    zoom.movementText="[0%] Camera pushes in on her hands in a close-up."
+    precondition(ShotSimplify.LensMove.required(zoom) == .pushIn)
+    shot.takes=[take];shot.choice=take.id;shot.status="已下载"
+    precondition(shot.needsRecoveredReview)
+    shot.status="已恢复下载"
+    precondition(shot.needsRecoveredReview)
+    shot.status="暂缓处理 · "+FilmReport.legacy
+    precondition(shot.needsRecoveredReview)
+    shot.status="暂缓处理 · "+FilmReport.prefix+"缺少 correction。已保留素材，请补做质检。"
+    precondition(shot.needsRecoveredReview)
+    precondition(Recovery.Step.review.reason(Issue(FilmReport.prefix+"缺少 reason")) != nil)
+    precondition((try? FilmReport.primary(["verdict":"pass","reason":"构图正确"]))==nil)
+    precondition((try? FilmReport.primary(["verdict":"pass","reason":"","correction":""]))==nil)
+    precondition((try? FilmReport.primary(["verdict":"fail","reason":"多出道具","correction":"保留一件"]))?.verdict=="fail")
+    shot.job=UUID()
+    precondition(!shot.needsRecoveredReview)
+    shot.job=nil;shot.status="暂缓处理 · 其他原因"
+    precondition(!shot.needsRecoveredReview)
+    shot.status="暂缓处理 · "+FilmReport.legacy
+    take.inspection=Inspection(verdict:"pass",reason:"通过",correction:"")
+    shot.takes=[take]
+    precondition(!shot.needsRecoveredReview)
+    print("PASS H3 ports 1–9, receipt guards, recovered review and continuity protection")
+}
+
+private func testSpeechStartRepair()throws {
+    let embrace="The same pair remains embraced. She lifts her head."
+    precondition(H3Writing.holdsEmbrace(embrace))
+    precondition(!H3Writing.holdsEmbrace(embrace+" Then they separate."))
+    precondition(!H3Writing.holdsEmbrace("她望着门外。\n对白：甲：他们始终相拥。"))
+    precondition(!H3Writing.holdsEmbrace("两人短暂拥抱。"))
+    func route(_ end:Bool,_ defects:[VisualIssue],_ stale:Bool=false,_ lines:[H3Line]=[])->TrialRoute? {
+        TrialRoute.suggest(prompt:embrace,evidence:"拥抱中断",issues:defects,opening:true,ending:end,lines:lines,unchanged:stale)
+    }
+    precondition(route(false,[.action,.continuity]) == .prepareEnd)
+    precondition(route(true,[.action,.continuity]) == .paired)
+    precondition(route(true,[.action,.continuity],true) == nil)
+    precondition(route(true,[.action,.identity]) == .multiple)
+    let fast=H3Line(actor:"甲",number:1,text:"这句需要多留一点时间。",start:0,end:24,marker:"")
+    precondition(route(true,[.action],false,[fast]) == .checkTiming)
+    print("PASS trial contact guidance, release, unchanged and dialogue guard")
+    let shortBreath=LocationSpeech.Window(start:0,end:0.975,score:0.72)
+    precondition(LocationSpeech.exclusions([shortBreath]).isEmpty)
+    let audience:[LocationSpeech.Window]=[.init(start:5.85,end:6.82,score:0.08,audience:0.82),
+        .init(start:6.09,end:7.06,score:0.1,audience:0.56),.init(start:6.34,end:7.31,score:0.08,audience:0.55)]
+    precondition(LocationSpeech.exclusions(audience).first?.contains(6.8)==true)
+    precondition(LocationSpeech.exclusions(Array(audience.prefix(2))).isEmpty)
+    precondition(LocationSpeech.exclusions(audience,allowAudience:true).isEmpty)
+    let chatter=LocationSpeech.Window(start:6.58,end:7.55,score:0.98)
+    precondition(LocationSpeech.exclusions(audience+[chatter]).count==1)
+    precondition(LocationSpeech.exclusions(audience+[chatter],allowAudience:true).count==1)
+    precondition(Reel(prompt:"观众欢呼").scriptedAudience && Reel(prompt:"The crowd cheers.").scriptedAudience)
+    precondition(!Reel(prompt:"禁止人群欢呼。No cheering.").scriptedAudience)
+    let tail=LocationSpeech.exclusions([shortBreath,.init(start:8.29,end:9.26,score:0.94),
+                                      .init(start:8.53,end:9.50,score:0.73),.init(start:9.60,end:10.57,score:0.99)])
+    precondition(tail.count==1 && tail[0].contains(9.55))
+    let trimmed=CMTimeRange(start:CMTime(value:7,timescale:1),end:CMTime(value:12,timescale:1))
+    let kept=LocationSpeech.kept(trimmed,excluding:tail)
+    precondition(kept.count==2 && kept[0].start==trimmed.start && kept[1].end==trimmed.end)
+    precondition(abs(kept[0].end.seconds-8.19)<0.001 && abs(kept[1].start.seconds-10.72)<0.001)
+    precondition(LocationSpeech.kept(trimmed,excluding:[0..<15]).isEmpty)
+    precondition(LocationSpeech.kept(trimmed,excluding:[0..<2,15..<17])==[trimmed])
+    print("PASS localized speech rejection keeps breathing and preserves trimmed source timing")
+    var levels=[Double](repeating:-65,count:60)
+    for i in 12..<27 {levels[i] = -10}
+    precondition(SpeechTiming.rise(levels,near:29,after:0,until:60)==12)
+    precondition(SpeechTiming.rise(levels,near:29,after:25,until:60)==nil)
+    var take47=[Double](repeating:-62,count:288)
+    for n in [180,271] {for i in n..<n+5 {take47[i] = -14}}
+    let bookmarks=[0,1].map{SpeechTiming.check([144..<216,216..<288],$0,take47)}
+    precondition(bookmarks.compactMap(\.lateBookmark)==[180,271] && bookmarks.allSatisfy{$0.warning && $0.rise==nil})
+    precondition(SpeechTiming.check([144..<178,178..<288],0,take47).lateBookmark==nil)
+    let early=SpeechTiming.check([nil,29..<60],1,levels)
+    precondition(early.rise==12 && early.warning && early.span?.lowerBound==29)
+    precondition(SpeechTiming.check([0..<25,29..<60],1,levels).rise==nil)
+    precondition(SpeechTiming.check([nil],0,levels).span==nil)
+    levels=[Double](repeating:-62,count:60)
+    levels[21] = -6
+    precondition(SpeechTiming.rise(levels,near:29,after:0,until:60)==nil)
+    var values=[Double?](repeating:0.04,count:60)
+    for i in 30..<39 {values[i]=0.2}
+    precondition(SpeechTiming.confirmedMouth(values,cue:29,rise:30,after:0,until:58)==30)
+    precondition(SpeechTiming.confirmedMouth(values,cue:29,rise:12,after:0,until:58)==nil)
+    precondition(SpeechTiming.confirmedMouth([],cue:29,rise:30,after:0,until:58)==nil)
+    precondition(SpeechTiming.confirmedMouth(values,cue:29,rise:nil,after:0,until:58)==nil)
+    let line=H3Line(actor:"甲",number:1,text:"等一下。",start:29,end:101,marker:"[1.21s–4.21s]")
+    let actor=ArtItem(name:"甲")
+    let listener=ArtItem(name:"乙")
+    var dialogue=Reel(prompt:"[0%] Two women wait. [35%] Ye speaks, looking at Shen. [70%] Show the book. [80%] Ye finishes speaking.",caption:"甲：等一下。")
+    dialogue.refs=[listener.id,actor.id]
+    let cast=[listener,actor]
+    precondition(SpeechTiming.turns(dialogue,cast,[actor.id]).first! == 42..<84)
+    precondition(SpeechTiming.cueIssues(dialogue,cast).missing.isEmpty)
+    dialogue.prompt="[0%] @[甲] speaks. [35%] @[乙] stops speaking. [70%] @[甲] listens."
+    dialogue.caption="甲：等一下。\n乙：好。\n画外导演：下一条。"
+    precondition(SpeechTiming.cueIssues(dialogue,cast).missing==["第 2 句「乙」"])
+    dialogue.prompt="[0%] @[甲] speaks. [35%] @[乙] replies. [70%] @[甲] speaks."
+    dialogue.caption="甲：等一下。\n乙：好。\n甲：请进。"
+    var scene=Drama()
+    scene.art=cast;scene.alignSpeech=true
+    precondition(scene.h3Lines(dialogue).map(\.number)==[1,2,1])
+    precondition(SpeechTiming.cueIssues(dialogue,cast).missing.isEmpty)
+    dialogue.lineMoods=[dialogue.deliveryKey(1):"轻声"]
+    let acted=scene.h3Lines(dialogue)
+    precondition(acted[0].mood==nil && acted[1].mood=="轻声" && acted[2].mood==nil)
+    precondition(acted[1].direction(H3Writing(),reference:false).contains("says softly <d>[Chinese] 好。</d>"))
+    var call=dialogue
+    call.caption="甲（电话音）：等一下。\n乙：好。\n甲（画外音）：请进。"
+    call.prompt="[0%] @[甲] waits. [35%] @[乙] replies. [70%] @[甲] listens."
+    let phone=try scene.partsForSpeech(call)
+    precondition(phone.map(\.who)==[actor.id,listener.id,actor.id] && phone[0].text=="等一下。")
+    precondition(scene.h3Lines(call).map(\.actor)==["乙"])
+    let planRows=SpeechTiming.cueIssues(call,cast).plan
+    precondition(planRows.compactMap{$0["mode"] as? String}==["仅配音","本人开口","仅配音"])
+    precondition(planRows[0]["actor"] as? String=="甲" && planRows[1]["startFrame"] as? Int==42)
+    print("PASS matching role on and off camera, no lip command for phone or voice-over")
+    var c=EditPiece(source:UUID(),low:40,high:136)
+    let later:[[String:Any]]=[["effect":"脚步","hit":27],["effect":"脚步","hit":29],["effect":"雷击","hit":40],["effect":"破风","hit":96],["effect":"金属碰撞","hit":40]]
+    c.suggestSounds(["effect":"雨声","hit":5,"additionalSounds":later])
+    precondition(c.validSounds && c.soundCues.map(\.hit)==[5,27,40])
+    c.suggestSounds(["effect":"破风","hit":2])
+    let split=c.divided(at:40)
+    precondition(split[0].soundCues.map(\.hit)==[5,27] && split[1].soundCues.map(\.hit)==[0,0])
+    precondition(split[1].soundCues.map(\.effect)==["雨声","金属碰撞"])
+    let sound=try PostAudio.sound(c,FileManager.default.temporaryDirectory)
+    defer{try? FileManager.default.removeItem(at:sound)}
+    let audio=try AVAudioFile(forReading:sound)
+    precondition(audio.processingFormat.sampleRate==24000 && audio.length==91000)
+    c.extraSounds=[FoleyCue(effect:"雨声",hit:5)]
+    precondition(!c.validSounds)
+    print("PASS H3 mood per turn and Foley onset validation, overlapping tracks and cuts")
+    dialogue.end=240
+    dialogue.caption="娘！这回你可看仔细了！"
+    dialogue.prompt="[0%] @[甲] waits. [95%] @[甲] speaks."
+    precondition(SpeechTiming.cueIssues(dialogue,cast).missing==["第 1 句「乙」"])
+    dialogue.speakerID=actor.id
+    precondition(SpeechTiming.cueIssues(dialogue,cast).short.count==1 && dialogue.speechRisk==nil)
+    dialogue.prompt="[0%] @[甲] waits. [50%] @[甲] speaks. [55%] Show the book."
+    precondition(SpeechTiming.cueIssues(dialogue,cast).short.isEmpty)
+    let take=Take(url:URL(fileURLWithPath:"/tmp/unused.mp4"),signature:"test",job:UUID())
+    let plan=SpeechWitness(take:take.id,job:take.job!,role:actor.id,turn:1,reference:4,line:line,camera:[],closed:-1,opened:-1)
+    let observation:Obj=["turn":1,"reference":4,"closed":26,"opened":32,"othersSilent":true]
+    func checked(_ patch:Obj=[:],_ frames:[Int]=[0,26,32,119])->SpeechWitness? {
+        SpeechWitness.read([observation.merging(patch){_,b in b}],plans:[plan],frames:frames)?.first
+    }
+    guard let pair=checked() else{throw Issue("未识别角色开口证据")}
+    precondition(checked(["reference":3])==nil && checked(["othersSilent":false])==nil)
+    precondition(checked(["opened":29])==nil && checked([:],[0,26,28,32,119])==nil)
+    precondition(checked(["closed":Int.min])==nil && checked(["turn":2])==nil)
+    precondition(SpeechWitness.read([observation,observation],plans:[plan],frames:[26,32])==nil)
+    let plain=try FilmReport.primary(["verdict":"pass","reason":"正常","correction":"","speechWitnesses":"格式错误"])
+    precondition(plain.approved && plain.speechWitnesses==nil)
+    var cue=Reel()
+    cue.takes=[take];cue.choice=take.id;cue.start=6
+    var dub=DubLine(who:actor.id,text:line.text,file:take.url,key:"",offset:0,frames:60)
+    func hit(_ rise:Int?)->Int? {pair.onset(cue,dub,actor:actor,index:0,span:23..<95,rise:rise)}
+    precondition(hit(24)==24 && hit(nil)==nil && hit(20)==nil && hit(27)==nil)
+    dub.text="另一句"
+    precondition(hit(24)==nil)
+    dub.text=line.text;dub.who=UUID()
+    precondition(hit(24)==nil)
+    dub.who=actor.id;cue.takes[0].job=UUID()
+    precondition(hit(24)==nil)
+    var report=Inspection(verdict:"fail",reason:"甲提前张口",correction:"延迟",issues:["action"])
+    report.remedy=ShotRemedy(tactic:"sequence",still:"闭口",motion:"示意完成后开口")
+    let check=SecondReview(identity:20,action:14,props:20,continuity:20,image:19,minorOnly:false,usable:false,blockers:["甲提前张口"],reason:"首句抢拍",addressed:["action"])
+    try report.reconcile(check)
+    var shot=Reel()
+    shot.qcRepair=QualityRepair(report,attempt:1,steps:8)
+    shot.takes=[Take(url:URL(fileURLWithPath:"/tmp/unused.mp4"),signature:"test",inspection:report)]
+    precondition(shot.earlySpeechOnly([line]) && !shot.earlySpeechOnly([line,line]))
+    shot.qcRepair?.qcReason="其他问题"
+    precondition(!shot.earlySpeechOnly([line]))
+    var p=Project(address:"local",shots:[line.marker+" She speaks."],width:1280,mode:"参考图视频")
+    p.picture="role"
+    p.h3Writing=H3Writing(end:120,roles:["角色"],names:["甲"],dialogue:[line])
+    let old=p.promptForVideo(0)
+    p.h3Writing?.guardSpeechStart=true
+    let new=p.promptForVideo(0)
+    precondition(!old.contains("Opening until") && new.contains("Opening until 1.21s") && new.contains("After 4.21s"))
+    precondition(new.components(separatedBy:line.block).count==2)
+    p.visualGuide="叙事目标 五年后剧场座无虚席 · 景别 全景 · 轴线 向左\n固定身份 甲"
+    p.h3Writing?.standardMandarin=true
+    let protected=p.promptForVideo(0)
+    var ambient=p
+    ambient.h3Writing?.ambienceOnly=true
+    precondition(ambient.promptForVideo(0)==protected)
+    ambient.shots=["A wooden board falls onto a step."]
+    ambient.h3Writing?.dialogue=nil
+    let unvoiced=ambient.promptForVideo(0)
+    precondition(unvoiced.contains("including the final hold") && unvoiced.contains("No dialogue, narration") && !unvoiced.contains("<d>"))
+    ambient.h3Writing?.postDubPhone=true
+    precondition(ambient.promptForVideo(0).contains("recorded message") && !ambient.promptForVideo(0).contains("including the final hold"))
+    ambient.h3Writing?.postDubPhone=nil
+    ambient.h3Writing?.ambienceOnly=nil
+    precondition(ambient.promptForVideo(0).contains("No speech or music."))
+    var two=p
+    let response=H3Line(actor:"乙",number:2,text:"好。",start:108,end:114,marker:"[4.50s–4.75s]")
+    two.shots=[line.marker+" She speaks.\n"+response.marker+" He nods."]
+    two.h3Writing?.dialogue=[line,response]
+    let saved=two.promptForVideo(0)
+    precondition(!saved.contains("Opening until") && !saved.contains("Dialogue timing:"))
+    two.h3Writing?.guardDialogueWindows=true
+    let sequenced=two.promptForVideo(0)
+    precondition(sequenced.contains("Opening until 1.21s") && sequenced.contains("From 4.21s until 4.50s") && sequenced.contains("After 4.75s"))
+    precondition(sequenced.contains("S2 only at 4.50–4.75s") && sequenced.components(separatedBy:response.block).count==2)
+    two.h3Writing?.dialogue=[response,line]
+    precondition(!two.promptForVideo(0).contains("Dialogue timing:"))
+    two.h3Writing?.dialogue=[line,response]
+    two.shots=[line.marker+" She speaks."]
+    precondition(!two.promptForVideo(0).contains("Dialogue timing:"))
+    two.shots=[line.marker+" Wait.\n"+response.marker+" Reply."]
+    two.h3Writing?.dialogue=[line,H3Line(actor:"乙",number:2,text:"好。",start:95,end:114,marker:response.marker)]
+    precondition(!two.promptForVideo(0).contains("Dialogue timing:"))
+    print("PASS verified multi-speaker windows preserve opening silence, pauses and historical dialogue")
+    var transfer=p
+    transfer.shots=["She lifts the phone to her ear.\n"+line.marker+" She lowers it slightly and speaks.\n[4.21s–5.00s] Someone takes the same phone from her."]
+    precondition(transfer.promptForVideo(0).contains("after her last syllable"))
+    precondition(!protected.contains("after her last syllable"))
+    precondition(protected.contains("Putonghua") && !protected.contains("五年后剧场座无虚席"))
+    precondition(protected.contains("景别 全景 · 轴线 向左") && protected.components(separatedBy:line.block).count==2)
+    var region=p
+    region.shots=["At Hangzhou station, an aged Hangzhou voice begins from the speaker. "+line.marker]
+    region.visualGuide="杭州车站，老人用四川话说。"
+    precondition(region.promptForVideo(0).contains("aged Hangzhou voice"))
+    region.h3Writing?.normalizeVoiceDirections=true
+    let localized=region.promptForVideo(0)
+    precondition(localized.contains("At Hangzhou station") && localized.contains("aged standard Mainland Mandarin voice"))
+    precondition(localized.contains("杭州车站，老人用标准普通话说") && localized.contains(line.block))
+    p.h3Writing?.standardMandarin=nil
+    precondition(p.promptForVideo(0).contains("五年后剧场座无虚席"))
+    print("PASS Mandarin-only H3 line, no beat narration, old payload stable")
+}
+
+private func testPropPlacement(_ p:Project,_ a:ArtItem,_ b:ArtItem,_ c:ArtItem) {
+    let wearable=ArtItem(kind:"道具",name:"黑色护腕")
+    let bandRefs=[a,b,c,wearable]
+    var wearer=Reel(prompt:"[0%] @[沈绫] wears @[沈绫·黑甲] with @[黑色护腕] on her right wrist.",end:120)
+    wearer.handoff="沈绫双掌伸前、右腕戴黑色护腕。"
+    var bands=H3Writing(roles:["prior"]+bandRefs.map(\.kind),names:[""]+bandRefs.map(\.name))
+    let band=bands.fixedWrist(wearer,bandRefs)
+    precondition(band==H3Writing.Wrist(item:5,owner:2,right:true))
+    var testJob=p
+    testJob.extraPictures=["b","c","d","e"]
+    testJob.shots=["<Picture 2> turns her palm with <Picture 5> on her right wrist."]
+    bands.wrist=band
+    testJob.h3Writing=bands
+    let sentBand=testJob.promptForVideo(0)
+    precondition(sentBand.contains("fitted to <Subject 2>'s own right wrist") && sentBand.contains("<Picture 5> supplies only") && sentBand.contains("with <Subject 5>"))
+    var changed=wearer
+    changed.prompt+=" [50%] She unfastens it and hands it to @[叶婆婆]."
+    precondition(bands.fixedWrist(changed,bandRefs)==nil)
+    changed=wearer;changed.handoff="黑色护腕在叶婆婆右腕"
+    precondition(bands.fixedWrist(changed,bandRefs)==nil)
+    changed.handoff="黑色护腕在沈绫左腕"
+    precondition(bands.fixedWrist(changed,bandRefs)==nil)
+    changed.prompt="@[沈绫]左腕戴着@[黑色护腕]。"
+    precondition(bands.fixedWrist(changed,bandRefs)==H3Writing.Wrist(item:5,owner:2,right:false))
+    changed.prompt+=" [50%] 解下护腕。"
+    precondition(bands.fixedWrist(changed,bandRefs)==nil)
+    var placement=Inspection(verdict:"fail",reason:"同一护腕在桌上和右腕各一件",correction:"桌面仅有卷轴和印章。",issues:["prop"])
+    placement.remedy=ShotRemedy(tactic:"ownership",still:"桌上摆放卷轴、印章",motion:"沈绫右腕戴护腕")
+    let table=Reel(prompt:"@[卷轴] beside @[印章]. [0%] @[沈绫] enters with @[黑色护腕].",end:120)
+    let items=[ArtItem(kind:"道具",name:"卷轴"),ArtItem(kind:"道具",name:"印章"),wearable]
+    let patch=QualityRepair(placement,attempt:1,steps:8)!
+    precondition(patch.openingTable(table,items)?.contains("卷轴、印章")==true)
+    var later=table
+    later.prompt="@[卷轴]. [0%] @[印章] falls onto the table."
+    precondition(patch.openingTable(later,items)==nil)
+    placement.correction="桌面仅有卷轴、印章和玉佩。"
+    precondition(QualityRepair(placement,attempt:1,steps:8)?.openingTable(table,items)==nil)
+    precondition(SecondReview.rules.contains(SecondReview.propEvidence))
+    print("PASS wearable side and ownership, transfer exclusions and confirmed opening props")
+}
+
 private func testFlowEditions()throws {
+    try testH3Ports()
     let suite="test.zj."+UUID().uuidString,prefs=UserDefaults(suiteName:suite)!,id=UUID()
     defer {prefs.removePersistentDomain(forName:suite)}
     precondition(FlowVersions.current(id,prefs)==8 && StillEdition.current(id,prefs)==3)
@@ -1458,10 +2235,55 @@ private func testFlowEditions()throws {
         let state=StillLayout(frame:n,composition:"中景",people:people,objects:[item],priority:order)
         return try request.bind(state,to:opening,anchor:nil,style:"手绘",exclusions:"")
     }
+    do {
+        let fighter=ArtItem(kind:"角色",name:"甲",detail:"甲：【基础设定】年轻女性，替身；【发型】栗色短发；【常服】灰色练功服。")
+        precondition(StillRequest.identityTraits(fighter,approved:"栗色短发、灰色练功服")=="年轻女性、栗色短发")
+        precondition(StillRequest.identityTraits(fighter,approved:"发色不可辨")=="年轻女性")
+        let ambiguous=ArtItem(kind:"角色",name:"乙",detail:"乙：【基础设定】与年轻女性交谈；【常服】白衬衫。")
+        precondition(StillRequest.identityTraits(ambiguous,approved:"白衬衫").isEmpty)
+        let slate=ArtItem(kind:"道具",name:"场记板")
+        let screen=ArtItem(kind:"道具",name:"大屏幕",detail:"实时回放现场画面，正常显示")
+        let paper=ArtItem(kind:"道具",name:"房契")
+        precondition(StillRequest.raisedSlate(slate,"An open @[场记板] fills the foreground."))
+        precondition(StillRequest.raisedSlate(slate,"左侧张开的@[道具｜场记板]"))
+        precondition(!StillRequest.raisedSlate(slate,"A closed @[场记板]."))
+        precondition(!StillRequest.raisedSlate(paper,"An open @[房契]."))
+        var scene=book
+        scene.art=[actor,slate,screen,paper]
+        scene.parts[0].shots[0].prompt="@[甲]在@[大屏幕]下，前景@[场记板]和@[房契]。"
+        scene.parts[0].shots[0].refs=scene.art.map(\.id)
+        let req=try StillRequest(scene,0,0,opening,refs:scene.art,version:3)
+        let details=req.data["表面与内容"] as? [String]
+        precondition(details?.count==3)
+        let props=[slate,screen,paper].map{StillLayout.ObjectState(name:$0.name,count:1,location:"背景中间")}
+        let layout=StillLayout(frame:0,composition:"全景",people:[person],objects:props,priority:[])
+        let text=try req.bind(layout,to:opening,anchor:nil,style:"手绘",exclusions:"").text ?? ""
+        precondition(["整块留白","屏内示例画面","露出的纸边"].allSatisfy(text.contains))
+        let old=try req.bind(layout,to:opening,anchor:nil,style:"手绘",exclusions:"",legacy:true)
+        precondition(old.text?.contains("整块留白")==false && slate.surfaceRule.isEmpty)
+        precondition(StillRequest.surface(slate,at:"写有编号",enhanced:true).isEmpty)
+        precondition(StillRequest.surface(screen,at:"黑屏",enhanced:true).isEmpty)
+        precondition(StillRequest.surface(screen,at:"black screen",enhanced:true).isEmpty)
+        precondition(StillRequest.surface(paper,at:"右侧盖章",enhanced:true).isEmpty)
+        precondition(StillRequest.surface(screen,at:"",enhanced:false).isEmpty)
+    }
     let empty=StillLayout.Person(name:"甲",zone:"左",pose:"站立",hands:"右手空手",outfit:"黑衣")
     let clash=StillLayout(frame:0,composition:"中景",people:[empty],objects:[.init(name:"木枪",count:1,location:"甲右手握持")],priority:[])
     precondition((try? request.bind(clash,to:opening,anchor:nil,style:"手绘",exclusions:""))==nil)
     let ready=try build(0,[person],["木枪","甲"])
+    precondition(!request.audience && !Reel.stagedAudience("crew offscreen, applause"))
+    var show=book
+    show.parts[0].shots[0].openingText="@[甲]持@[木枪]，观众席坐满，座无虚席"
+    show.sceneLock=true
+    precondition(show.sceneGuide(0,0,capture:true).contains(Reel.audienceRule))
+    precondition(!show.sceneGuide(0,0,capture:true).contains("仅允许出镜") && show.sceneGuide(0,0).contains("仅允许出镜"))
+    precondition(Reel.stagedAudience("audience silhouettes ring the yard") && Reel.stagedAudience("applauding audience"))
+    precondition(!Reel.stagedAudience("from the audience side"))
+    precondition(Reel(prompt:"甲在右侧观众席举手机").seatingOnly)
+    precondition(!Reel(prompt:"观众席坐满，甲在右侧举手机").seatingOnly)
+    let audience=try StillRequest(show,0,0,opening,refs:show.art,version:3)
+    let onStage=try audience.bind(ready.layout!,to:opening,anchor:nil,style:"手绘",exclusions:"")
+    precondition(audience.audience && onStage.text?.contains(Reel.audienceRule)==true && onStage.text?.contains("画面中只有")==false)
     let locked=ShotPatch(source:UUID(),hash:"test",box:[300,300,400,400],originalLayout:ready.layout)
     precondition(locked.aligns(with:ready.layout) && !locked.aligns(with:nil) && !locked.aligns(with:StillLayout(frame:1,composition:"中景",people:[person],objects:[item],priority:[])))
     precondition(ready.inputs==["/b.png","/a.png"] && ready.text?.contains("画面左")==true)
@@ -1472,6 +2294,30 @@ private func testFlowEditions()throws {
     let facingCam=StillLayout.Person(name:"甲",zone:"左",pose:"面向镜头站立",hands:"右手握枪，左手自然垂下",outfit:"黑衣")
     let camText=try request.bind(StillLayout(frame:0,composition:"中景",people:[facingCam],objects:[item],priority:[]),to:opening,anchor:nil,style:"手绘",exclusions:"本项目画面避免出现：文字").text ?? ""
     precondition(camText.contains("画面左侧的手握枪，画面右侧的手自然垂下") && !camText.contains("文字") && camText.contains("其余表面为干净的素色材质"))
+    precondition(camText.contains("木枪 × 1 · 甲画面左侧的手") && camText.contains("一个木质枪头"))
+    precondition(StillHands.screen("画面左手边的石头",pose:"面向镜头")=="画面左手边的石头")
+    precondition(StillHands.screen("左手远离镜头，在前握杆，右手靠近镜头，在后握杆",pose:"面向画面右")=="远离镜头的手，在前握杆，靠近镜头的手，在后握杆")
+    precondition(StillAxis.holder("由甲双手握持，枪尖指向乙",actors:["甲","乙"])=="甲")
+    precondition(StillAxis.holder("甲和乙共同握住",actors:["甲","乙"])==nil)
+    let pole=ArtItem(kind:"道具",name:"红缨道具长枪")
+    let source="右上方为带脊线的叶形金属枪头，左下方圆钝枪尾"
+    let reversed="红缨长枪方向与指定相反"
+    precondition(StillAxis.reverseSlope(pole,source:source,frame:"tip low right",failure:reversed))
+    precondition(!StillAxis.reverseSlope(pole,source:source,frame:"tip high right",failure:reversed))
+    precondition(!StillAxis.reverseSlope(pole,source:source,frame:"tip low left",failure:reversed))
+    precondition(!StillAxis.reverseSlope(pole,source:source,frame:"tip low right",failure:"仅服装错误"))
+    precondition(ArtItem(kind:"道具",name:"红缨道具长枪").singleSpearFrame?.contains("唯一一束红缨")==true)
+    let ashPole=ArtItem(kind:"道具",name:"白蜡长枪")
+    let bent=StillRequest.structure(ashPole,placement:"横楔在木匾下缘与石阶之间，杆身弯成弓形。",objects:[ashPole.name]) ?? ""
+    precondition(!bent.contains("直杆") && bent.contains("一个叶形枪头") && bent.contains("平钝的杆尾"))
+    precondition(StillRequest.structure(ashPole,placement:"平放在石阶上",objects:[ashPole.name])==ashPole.singleSpearFrame)
+    let blankPlaque=ArtItem(kind:"道具",name:"木匾")
+    precondition(StillRequest.structure(blankPlaque,placement:"题字区留空",objects:["木匾","白蜡长枪"])?.contains("仅此一块")==true)
+    precondition(StillRequest.structure(blankPlaque,placement:"题字区留空",objects:["木匾","店招"])==nil)
+    precondition(StillRequest.structure(blankPlaque,placement:"名号清晰",objects:["木匾"])==nil)
+    for name in ["双头长枪","手枪","枪谱","双尖红缨枪"] {
+        precondition(ArtItem(kind:"道具",name:name).singleSpearFrame==nil)
+    }
     let oldText=try request.bind(StillLayout(frame:0,composition:"中景",people:[facingCam],objects:[item],priority:[]),to:opening,anchor:nil,style:"手绘",exclusions:"本项目画面避免出现：文字",legacy:true).text ?? ""
     precondition(oldText.contains("左右手按角色自身方向") && oldText.contains("右手握枪") && oldText.contains("本项目画面避免出现：文字"))
     precondition(StillHands.screen("左手持杯",pose:"背对镜头")=="画面左侧的手持杯" && StillHands.screen("左手持杯",pose:"面向画面右")=="远离镜头的手持杯")
@@ -1499,6 +2345,64 @@ private func testFlowEditions()throws {
     for k in 0..<2 {try pictureData.write(to:multi.stillCandidate(k))}
     try multi.pickStillCandidate(into:multi.board(0))
     precondition(FileManager.default.fileExists(atPath:multi.board(0).path) && multi.stillPick?.hasPrefix("选用候选")==true && multi.stillSeeds!.contains(multi.videoSeed!))
+    precondition(multi.stillReserve==nil)
+    try Data(contentsOf:URL(fileURLWithPath:"Assets/Studio-0.4-preview.png")).write(to:multi.stillCandidate(1))
+    multi.stillDone=2;multi.boardReady=true
+    try multi.pickStillCandidate(into:multi.board(0))
+    var wardrobeJob=multi
+    var outfit=ArtItem(kind:"造型",name:"甲·白衣")
+    let lookURL=multi.stillCandidate(0)
+    outfit.image=lookURL
+    wardrobeJob.checkedReferences=[actor.id,outfit.id]
+    wardrobeJob.picture=actor.image?.path
+    wardrobeJob.extraPictures=[lookURL.path]
+    wardrobeJob.imageSeals=[lookURL.path:try PictureReview.hash(lookURL)]
+    let dressed=Reel(prompt:"@[甲] 穿 @[甲·白衣]",refs:[actor.id,outfit.id])
+    let beforeWardrobe=wardrobeJob.dispatchInfo?.inputs
+    let testedAssets=[actor,outfit]
+    var reviewImages=[actor.image!]
+    let lookNotes=StillWardrobe.supplement(wardrobeJob,shot:dressed,assets:testedAssets,images:&reviewImages)
+    precondition(lookNotes.first?.contains("第2张")==true && reviewImages==[actor.image!,lookURL] && wardrobeJob.dispatchInfo?.inputs==beforeWardrobe)
+    var undecided=dressed
+    var dress2=ArtItem(kind:"造型",name:"甲·红衣");dress2.image=multi.stillCandidate(1)
+    undecided.refs.append(dress2.id);undecided.prompt+=" @[甲·红衣]"
+    precondition(StillWardrobe.selected("甲",from:testedAssets+[dress2],in:undecided)==nil)
+    var implied=dressed
+    implied.prompt="@[甲] stands at left.\n[0%] The door opens."
+    precondition(StillWardrobe.selected("甲",from:testedAssets,in:implied)?.id==outfit.id)
+    implied.refs.append(dress2.id)
+    precondition(StillWardrobe.selected("甲",from:testedAssets+[dress2],in:implied)==nil)
+    implied.refs.removeLast()
+    implied.prompt+=" [50%] She changes into @[甲·白衣]."
+    precondition(StillWardrobe.selected("甲",from:testedAssets,in:implied)==nil)
+    precondition(StillWardrobe.selected("甲",from:testedAssets,in:implied,at:110)?.id==outfit.id)
+    implied.prompt="@[甲] stands at left.\n[0%] She puts on a jacket."
+    precondition(StillWardrobe.selected("甲",from:testedAssets,in:implied)==nil)
+    implied.prompt="@[甲] stands at left."
+    implied.assetDetails=[actor.id:"改用本镜专属服装"]
+    precondition(StillWardrobe.selected("甲",from:testedAssets,in:implied)==nil)
+    var limited=[URL](repeating:actor.image!,count:6)
+    precondition(StillWardrobe.supplement(wardrobeJob,shot:dressed,assets:testedAssets,images:&limited).isEmpty && limited.count==6)
+    wardrobeJob.imageSeals=[lookURL.path:"changed"]
+    precondition(StillWardrobe.supplement(wardrobeJob,shot:dressed,assets:testedAssets,images:&reviewImages).isEmpty)
+    print("PASS still review scopes the actual H3 wardrobe by actor and verified digest")
+    let reserve=multi.stillReserve!
+    let fail=Inspection(verdict:"fail",reason:"构图",correction:"",issues:["framing"])
+    var uncertain=fail;uncertain.verdict="uncertain"
+    var manual=fail;manual.strategy="manual"
+    multi.imageSeals=[multi.board(0).path:reserve.primaryHash]
+    for skipped in [uncertain,manual] {
+        let changed=try multi.tryAlternateStill(skipped,reviewed:reserve.primaryHash)
+        precondition(!changed && multi.stillReserve==reserve)
+    }
+    var restored=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(multi))
+    let changed=try restored.tryAlternateStill(fail,reviewed:reserve.primaryHash)
+    precondition(changed && restored.imageSeals?.isEmpty==true && restored.stillReserve==nil)
+    let replaced=try PictureReview.hash(restored.board(0))
+    precondition(replaced==reserve.alternateHash && restored.videoSeed==restored.stillSeeds?[reserve.alternate])
+    let repeated=try restored.tryAlternateStill(fail,reviewed:replaced)
+    precondition(!repeated)
+    do {_=try multi.tryAlternateStill(fail,reviewed:reserve.primaryHash);preconditionFailure()}catch let issue as Issue {precondition(issue.text.contains("已更改"))}
     print("PASS F2.2 still prompt rewrite, legacy prompt, step clamp and candidate seeds")
     precondition((try? build(1,[person],[]))==nil && (try? build(0,[person,person],[]))==nil)
     precondition((try? build(0,[],[]))==nil && (try? build(0,[person],["乙"]))==nil)
@@ -1530,6 +2434,19 @@ private func testFlowEditions()throws {
     var spec=H3Writing(roles:["prior","角色","角色","造型","道具"],names:[""]+refs.map(\.name))
     spec.bindCostumes(CaptureCheck(guide:"",prompt:"",refs:refs,fixes:[],risks:[],blockers:[]))
     precondition(spec.costumeOwner==[4:2])
+    testPropPlacement(p,a,b,c)
+    var archived=p
+    let scoped=H3Writing.scopedRole("角色 甲 · 【眉眼】细眉，【常服】黑色短打",actor:"甲",look:"甲·白色练功服")
+    archived.checkedReferences=[refs[0].id]
+    archived.h3Writing?.scopedRoles=[refs[0].id:scoped]
+    var delivered=PromptDelivery(kind:"MiniMaxH3ReferenceToVideo",text:scoped,pictures:[])
+    delivered.state = .history
+    archived.recordWorkflow(rows[1].1,delivery:delivered)
+    let restoredScope=try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(archived))
+    precondition(restoredScope.deliveredRoles[refs[0].id]==scoped)
+    delivered.state = .sent
+    archived.recordWorkflow(rows[1].1,delivery:delivered)
+    precondition(archived.deliveredRoles.isEmpty)
     let timed=Reel(prompt:"[0%] 甲走近 [40%] 甲递给乙一把伞 [60%] 乙收伞",end:120)
     precondition(timed.transferCue?.span==48..<72 && timed.crossingCue==nil)
     precondition(Reel(prompt:"[0%] enter [60%] about to clash",end:120).transferCue==nil)

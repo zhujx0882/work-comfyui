@@ -6,7 +6,7 @@ enum SoundStage {
     static func speech(_ text:String,voice:String,frames:Int,folder:URL,rate:Int=180)async throws->URL {
         let url=folder.appendingPathComponent(UUID().uuidString+".aiff")
         let limit=Double(frames)/24
-        guard installed.contains(where:{$0.0==voice}) else{throw Issue("本机缺少音色 "+voice)}
+        guard mandarin.contains(voice) else{throw Issue("本机缺少可用的标准普通话音色，请重新匹配。")}
         for rate in [rate,rate+45,rate+90] {
             let task=Process()
             task.executableURL=URL(fileURLWithPath:"/usr/bin/say")
@@ -73,7 +73,7 @@ enum SoundStage {
 }
 @MainActor extension Director {
     func soundtrack(_ settings:FilmOptions,socket:String?=nil,only:Range<Int>?=nil,studio:Studio?=nil)async throws {
-        if settings.dub && only==nil {try book.castEnsemble();try save()}
+        if settings.dub && (only==nil || book.hasUnsupportedVoice) {try book.castEnsemble();try save()}
         let folder=book.directory.appendingPathComponent("声音")
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         for e in only ?? range {
@@ -126,7 +126,7 @@ struct AutomaticPanel:View {
             let scheduled=d.book.previewSchedule(rows,assets:d.options.assets)
             HStack(spacing:18) {
                 DispatchSwitch(book:$d.book)
-                if d.book.smartDispatch {Toggle("允许 FLUX 辅助绘图",isOn:$d.book.boards).toggleStyle(.switch).controlSize(.small)}
+                if d.book.smartDispatch {Toggle("允许辅助绘图",isOn:$d.book.boards).toggleStyle(.switch).controlSize(.small)}
             }
             if d.book.smartDispatch {
                 Text("对白保留角色参考，连续动作优先接续，复杂构图可先绘图，纯环境空镜直接拍摄。手动指定图片优先。").font(.callout).foregroundStyle(.secondary)
@@ -163,7 +163,7 @@ struct AutomaticPanel:View {
                 Text(plan.isEmpty ? "编排后按镜头选择模型":("预计 "+plan+" · 以实际模型为准")).font(.caption).foregroundStyle(iris)
                 Text("拍前检查串场、出镜人数与道具交接。无人物试片使用 8 步，人物和动作问题优先用 8 步修复。持续模糊或未启用质检的高风险镜头可用 20 步。").font(.caption)
             }
-            Text(d.book.grade == .cinema && !d.book.smartDispatch ? "保留全部角色参考。无参考图的独立镜头先生成 FLUX 分镜，会增加出图用量。":d.book.grade == .rough ? "新分镜以 15 秒为上限，优先减少镜数。无角色、无对白的空镜仅在节点适配时缩短帧数。":"遵循项目的参考图和分镜设置，保留原分辨率。").font(.caption)
+            Text(d.book.grade == .cinema && !d.book.smartDispatch ? "保留全部角色参考。无参考图的独立镜头先生成分镜图，会增加出图用量。":d.book.grade == .rough ? "新分镜以 15 秒为上限，优先减少镜数。无角色、无对白的空镜仅在节点适配时缩短帧数。":"遵循项目的参考图和分镜设置，保留原分辨率。").font(.caption)
             let seconds=d.range.reduce(0){sum,index in
                 let part=d.book.plannedChapter(index)
                 return sum+(part.shots.isEmpty ? part.seconds:(part.frames+23)/24)

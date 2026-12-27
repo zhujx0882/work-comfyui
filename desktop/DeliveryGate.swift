@@ -37,8 +37,10 @@ enum DeliveryGate {
     }
 
     static func belongs(_ job: Project, _ book: Drama) -> Bool {
-        guard let goal = job.creationGoal, !goal.isEmpty else { return true }
-        return goal.hasPrefix(book.title + " · ")
+        if book.parts.contains(where:{$0.shots.contains(where:{$0.job==job.id})}) ||
+            book.art.contains(where:{$0.pendingImage==job.id}) || book.guides?.contains(where:{$0.id==job.id})==true {return true}
+        if let project=job.flowProject {return project==book.id}
+        return job.creationGoal?.hasPrefix(book.title + " · ")==true
     }
 
     static func report(_ book: Drama, scope: Range<Int>, jobs: [Project]) -> Report {

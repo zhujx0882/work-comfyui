@@ -103,7 +103,7 @@ import AVFoundation
                     "镜头身份评分异常"
                 ].contains(msg) {return "质检报告缺项或冲突"}
                 if error is WriterUnavailable{return "写作服务暂不可用"}
-                if error is InvalidWriting || msg=="精修稿为空或篇幅异常。" || msg=="质检结果不完整，请人工复核。"{return "模型输出不完整"}
+                if error is InvalidWriting || msg=="精修稿为空或篇幅异常。" || (self == .review && FilmReport.incomplete(msg)){return "模型输出不完整"}
             case .download,.catalog:
                 if self == .catalog && msg=="返回的数据格式不正确。" {return "节点清单响应不完整"}
                 if self == .download && (msg.hasPrefix("无法读取 PNG") || msg.hasPrefix("下载结果不是 MP4")) {return "文件头异常"}
@@ -138,7 +138,7 @@ import AVFoundation
         return value
     }
     func retry<T>(_ step:Step,_ stage:String,stop:()->Bool={false},run:()async throws->T)async throws->T {
-        var n=0
+        var n=0,emptyReviews=0
         let limit:Int
         switch step {
         case .queue:limit=12
@@ -156,10 +156,14 @@ import AVFoundation
                     return value
                 }catch{
                     guard enabled,!Task.isCancelled,!stop(),let why=step.reason(error) else{throw error}
-                    // Only a confirmed busy queue gets the longer wait, never a network failure.
-                    guard n<limit,step != .queue || error is BusyQueue || n<2 else{throw error}
+                    // Grant one extra review only after two empty replies. Never resubmit a render.
+                    if step == .review,let bad=error as? InvalidWriting,Client.transientWriting(bad.reason) {
+                        emptyReviews+=1
+                    }
+                    let emptyRetry=emptyReviews==2 && n==1
+                    guard n<limit || emptyRetry,step != .queue || error is BusyQueue || n<2 else{throw error}
                     n+=1
-                    note(stage,why+" · "+step.label,"等待重试",n)
+                    note(stage,(emptyReviews==n ? "质检服务空回复":why)+" · "+step.label,"等待重试",n)
                     #if !TESTING
                     let delay=step == .queue ? 10:step == .speech ? 12*n:3*n
                     for _ in 0..<delay {
@@ -185,7 +189,8 @@ struct RecoverySwitch:View {
 
 struct RepairHistory:View {
     @ObservedObject private var center=Recovery.shared
-    @State private var expanded=false
+    @State private var expanded:Bool
+    init(expanded:Bool=false){_expanded=State(initialValue:expanded)}
     var body:some View {
         DisclosureGroup(isExpanded:$expanded){
             ScrollView {

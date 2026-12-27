@@ -3,7 +3,35 @@ import Foundation
 import AVFoundation
 
 @MainActor func checkGallery(_ film:Project,_ picture:Project,_ imitation:Project,_ models:Models)async throws {
-    let root=Project.library
+    // Earlier edit tests also export into Project.library/剪辑作品. Isolate
+    // this index so those real exports cannot change the deduplication count.
+    let root=Project.library.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+    defer {try? FileManager.default.removeItem(at:root)}
+    let receipt=UUID().uuidString
+    let clock=Date(timeIntervalSince1970:1_800_000_000)
+    func stamp(_ id:String,_ ms:Double,_ type:String="execution_success")->Date? {
+        let detail:Obj=["prompt_id":id,"timestamp":ms]
+        let status:Obj=["status_str":"success","messages":[[type,detail] as [Any]]]
+        return Client.generationDate([receipt:["status":status]],receipt,now:clock)
+    }
+    precondition(stamp(receipt,1_800_000_000_000)==clock)
+    precondition(stamp("another",1_800_000_000_000)==nil && stamp(receipt,1_800_000_000_000,"execution_start")==nil)
+    precondition(stamp(receipt,1_900_000_000_000)==nil && stamp(receipt,0)==nil)
+    let file=root.appendingPathComponent("version.mp4")
+    var takes=(0..<12).map{Take(url:file,signature:String($0))}
+    let unavailable=GalleryVersion(take:takes[0],index:0)
+    precondition(unavailable.stamp=="生成时间未知")
+    try Data(repeating:0,count:20).write(to:file)
+    takes[11].generatedAt=clock
+    let saved=try JSONDecoder().decode([Take].self,from:JSONEncoder().encode(takes))
+    let latest=GalleryVersion.ordered(saved,newestFirst:true)
+    precondition(latest.map(\.id)==Array(takes.map(\.id).reversed()))
+    precondition(latest.map(\.index)==Array((0..<12).reversed()))
+    precondition(latest.first?.stamp.hasPrefix("生成 ")==true && latest.last?.stamp.hasPrefix("生成约 ")==true)
+    precondition(GalleryVersion.ordered(saved,newestFirst:false).map(\.id)==takes.map(\.id))
+    try FileManager.default.removeItem(at:file)
+    print("PASS gallery exposes all 12 take identities and original numbers in either order, receipt and legacy timestamps")
     var copy=film
     copy.creationGoal="城市跑酷"
     let row=Exhibit.project(copy)!
@@ -235,7 +263,7 @@ import AVKit
     try await session.execute(project)
     let rendered=Project.read().first{$0.id==project.id}!
     precondition(rendered.completed && rendered.workflowCalls?.count==2 && rendered.visualGuide=="blue jacket" && rendered.storyAssets==session.assets)
-    print("PASS keep first frame vs redraw, optional role asset, paired plan → FLUX → H3 → local movie")
+    print("PASS keep first frame vs redraw, optional role asset, paired plan → Qwen → H3 → local movie")
     if let path=ProcessInfo.processInfo.environment["ZJ_TEST_ARCHIVE"] {
         guard let old=ShotSource(folder:URL(fileURLWithPath:path),address:original.address,cloudID:nil) else{throw Issue("旧分镜文件读取失败")}
         var cuts=old.originalCuts

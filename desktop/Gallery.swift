@@ -121,12 +121,49 @@ struct GalleryImage:View {
     }
 }
 
+struct LocationPlayer:View {
+    let url:URL
+    var cut:ShotCut?=nil
+    var playOnOpen=false
+    let guarded:Bool
+    var allowAudience=false
+    private struct Request:Hashable {let url:URL,guarded:Bool,allowAudience:Bool}
+    private var request:Request {Request(url:url,guarded:guarded,allowAudience:allowAudience)}
+    @State private var ready:(Request,AVAsset,String?)?
+    @State private var error:String?
+
+    var body:some View {
+        Group {
+            if !guarded {
+                GalleryPlayer(url:url,cut:cut,playOnOpen:playOnOpen)
+            }else if let ready,ready.0==request {
+                VStack(spacing:4) {
+                    GalleryPlayer(url:url,cut:cut,playOnOpen:playOnOpen,prepared:ready.1)
+                    if let note=ready.2 {Text(note).font(.caption).foregroundStyle(.secondary)}
+                }
+            }else if let error {Text(error)}
+            else {ProgressView("正在检查无台词镜头的原声")}
+        }.task(id:request) {
+            ready=nil;error=nil
+            guard guarded else{return}
+            do {
+                let (asset,note)=try await LocationSpeech.protectedAsset(url,allowAudience:allowAudience)
+                try Task.checkCancellation()
+                ready=(request,asset,note)
+            }catch {
+                if !Task.isCancelled {self.error="原声检查失败，未播放。"+error.localizedDescription}
+            }
+        }
+    }
+}
+
 // Use AVKit directly. The SwiftUI VideoPlayer overlay aborts during metadata
 // initialization on the affected macOS build, before the media is opened.
 struct GalleryPlayer:NSViewRepresentable {
     let url:URL
     var cut:ShotCut? = nil
     var playOnOpen=false
+    var prepared:AVAsset?=nil
     final class AudioSettings {
         private var observers=[NSKeyValueObservation]()
         func connect(_ player:AVPlayer) {
@@ -157,9 +194,10 @@ struct GalleryPlayer:NSViewRepresentable {
     }
     func updateNSView(_ view:AVPlayerView,context:Context){
         guard let player=view.player else{return}
-        if (player.currentItem?.asset as? AVURLAsset)?.url != url {
+        let changed=prepared.map{player.currentItem?.asset !== $0} ?? ((player.currentItem?.asset as? AVURLAsset)?.url != url)
+        if changed {
             player.pause()
-            player.replaceCurrentItem(with:AVPlayerItem(url:url))
+            player.replaceCurrentItem(with:AVPlayerItem(asset:prepared ?? AVURLAsset(url:url)))
             if playOnOpen {player.play()}
         }
         guard let item=player.currentItem else{return}

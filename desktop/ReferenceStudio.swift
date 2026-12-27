@@ -47,11 +47,15 @@ struct GuideRecipe:Codable,Equatable {
     var view:PortraitView?,baseDigest:String?,retake:Bool?
     var remedy:AssetRemedy?
     var mask:URL?
+    var qwen:QwenStill?
+    var motionKey:String?
+    var motionEdit:Bool {motionKey != nil && kind == .board && qwen != nil && target != nil}
     var files:[URL] { sources.map(\.file)+[frame,mask].compactMap{$0} }
     var label:String {"\(width) × \(height) · PNG"}
     var workflow:String {
         if kind == .wardrobe {return "FLUX.2 Klein · 局部换装 · 8 步"+(enhance ? " + Real-ESRGAN":"")}
         if kind == .upscale {return "Real-ESRGAN · "+title}
+        if qwen != nil {return QwenStill.label+" · "+title+(enhance ? " + Real-ESRGAN":"")}
         return "千问 2.1 Turbo · "+title+" · 8 步"+(enhance ? " + Real-ESRGAN":"")
     }
     var enhance:Bool {kind == .wardrobe ? (min(width,height)>1024 || max(width,height)>2048) : (kind == .upscale || max(width,height)>1536)}
@@ -69,7 +73,7 @@ struct GuideRecipe:Codable,Equatable {
     }
     func graph(_ paths:[String])throws->Obj {
         if kind == .wardrobe {return try wardrobeGraph(paths)}
-        guard mask==nil,paths.count==files.count,(1...2).contains(paths.count),!paths.contains(where:{$0.clean.isEmpty}),
+        guard mask==nil,paths.count==files.count,(1...(motionEdit ? 9:2)).contains(paths.count),!paths.contains(where:{$0.clean.isEmpty}),
               kind != .pair || (sources.count==2 && sources[0].id != sources[1].id),
               width>0,height>0,max(width,height)<=4096 else{throw Issue("参考图数量、输入顺序或尺寸无效")}
         var g=Obj()
@@ -77,7 +81,11 @@ struct GuideRecipe:Codable,Equatable {
         func link(_ id:String,_ index:Int=0)->[Any]{[id,index]}
         for (i,file) in paths.enumerated(){node(String(989+i),"LoadImage",["image":file])}
         var image="989"
-        if kind != .upscale {
+        if let qwen,kind != .upscale {
+            let factor=enhance ? 2:1
+            g=qwen.graph(prompt,seed:seed,width:width/factor,height:height/factor,refs:paths,recipe:true)
+            image="11"
+        }else if kind != .upscale {
             node("1","UNETLoader",["unet_name":"Qwen/qwen_image_2.1_turbo_int8_convrot.safetensors","weight_dtype":"default"])
             node("2","CLIPLoader",["clip_name":"Qwen/qwen3vl_8b_int8_convrot.safetensors","type":"qwen_image","device":"default"])
             node("3","VAELoader",["vae_name":"Qwen/qwen_image_2.1_vae_bf16.safetensors"])
@@ -191,6 +199,7 @@ extension Drama {
         let prompt=kind == .upscale ? title:[numbered,"画风 "+drawingStyle,rule+occlusion,instruction.clean,ScreenLanguage.rule,"只输出单幅画面，标准图如含多视角只提取同一身份。避免拼贴、字幕、水印、重复人物和肢体错位。"].joined(separator:"\n")
         var recipe=GuideRecipe(kind:kind,title:title,sources:inputs,frame:frame,style:lookName,
                            target:kind == .board ? shot?.id:nil,shotText:kind == .board ? shot.map{boardScene($0)}:nil,prompt:prompt,width:size.0,height:size.1,seed:Int.random(in:1...2147483647))
+        if kind != .upscale {recipe.qwen=qwen}
         if kind == .angle {recipe.view=angle;recipe.baseDigest=try PictureReview.hash(files[0])}
         return recipe
     }

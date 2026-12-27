@@ -281,6 +281,29 @@ extension Client {
         return Catalog(nodes:result)
     }
 }
+// ComfyUI Autogrow TemplatePrefix uses range(max). The human-facing
+// <Picture 1> labels are independent of these zero-based socket names.
+enum H3Inputs {
+    static let node="MiniMaxH3ReferenceToVideo"
+    static let prefix="ref_images.ref_image_"
+    static func port(_ index:Int)->String {prefix+String(index)}
+    static func validate(_ fields:Obj,definition:Obj)throws {
+        let supplied=Set(fields.keys.filter{$0.hasPrefix("ref_images.")})
+        guard !supplied.isEmpty else{return} // text-only H3
+        let input=definition["input"] as? Obj
+        let specs=(input?["optional"] as? Obj)?["ref_images"] ?? (input?["required"] as? Obj)?["ref_images"]
+        var limit=9
+        if let spec=specs as? [Any],let kind=spec.first as? String,kind.contains("AUTOGROW"),
+           let template=(spec.last as? Obj)?["template"] as? Obj {
+            guard template["prefix"] as? String=="ref_image_" else{throw Issue.shot("H3 参考图输入定义已变化，请检查云端节点。")}
+            limit=min(limit,template["max"] as? Int ?? limit)
+        }
+        guard supplied.count<=limit, supplied==Set((0..<supplied.count).map(port)) else{
+            throw Issue.shot("H3 参考图端口不连续或超过云端上限（从 0 起，最多 \(limit) 张），已在提交前拦截。")
+        }
+    }
+}
+
 struct Catalog {
     static let h3:Set<String> = ["UNETLoader","CLIPLoader","VAELoader","LoraLoaderModelOnly",
         "MiniMaxH3SigmaShift","MiniMaxH3ImageToVideo","MiniMaxH3ReferenceToVideo","LoadImage",
@@ -315,6 +338,7 @@ struct Catalog {
         for (id,v) in graph {
             guard let n=v as? Obj,let type=n["class_type"] as? String,let fields=n["inputs"] as? Obj else{throw Issue("请选择 API 格式 JSON，普通画布 JSON 需要先导出为 API 格式。")}
             guard let def=nodes[type] as? Obj else{throw Issue("云端缺少节点 "+type)}
+            if type==H3Inputs.node {try H3Inputs.validate(fields,definition:def)}
             let req=((def["input"] as? Obj)?["required"] as? Obj) ?? [:]
             for k in req.keys {
                 if type=="TextEncodeQwenImage21",k=="images",let schema=req[k] as? [Any],
@@ -381,13 +405,13 @@ struct Models {
         var inputs:Obj=["clip":link("2"),"vae":link("3"),"prompt":finalPrompt ?? Self.h3Prompt(text),"width":format.gpuWidth,"height":format.gpuHeight,"length":frames]
         if let image {
             node("7","LoadImage",["image":image])
-            inputs[ref ? "ref_images.ref_image_1":"first_frame"]=link("7")
+            inputs[ref ? H3Inputs.port(0):"first_frame"]=link("7")
         }
         if ref {
             for (index,name) in more.enumerated(){
                 let id=String(index+18)
                 node(id,"LoadImage",["image":name])
-                inputs["ref_images.ref_image_\(index+2)"]=link(id)
+                inputs[H3Inputs.port(index+1)]=link(id)
             }
         }
         if ref {inputs["ref_image_size"]="match"; inputs["audio_vae"]=link("4")}
@@ -416,6 +440,7 @@ struct Project:Codable,Identifiable {
     var png:Bool?
     var guideRecipe:GuideRecipe?
     var stillFormat:StillFormat?
+    var stillQwen:QwenStill?
     var formatLabel:String {if let guideRecipe{return guideRecipe.label};if let stillFormat{return stillFormat.label+" · PNG"};return api != nil ? "原工作流尺寸":(VideoFormat(rawValue:width)?.label ?? "未知尺寸")}
     var mode:String
     var flowProject:UUID?
@@ -449,10 +474,13 @@ struct Project:Codable,Identifiable {
     var remotePictures:[String]?
     var endGuide:EndGuide?
     var middleGuide:EndGuide?
+    var motionGuides:MotionGuides?
     var revision:ShotRevision?
     var boardReady:Bool?
+    var reusedGuide:UUID?
     // FLUX 定格多候选：计划的种子、已下载的候选数；全部完成后本地择优覆盖分镜图再送质检。
     var stillSeeds:[Int]?,stillDone:Int?,stillPick:String?
+    var stillReserve:StillReserve?
     // 对比实验：覆盖定格采样步数（仅实验室使用，正式拍摄为 nil，即 8 步）。
     var stillSteps:Int?
     var adaptation:String?
@@ -461,6 +489,34 @@ struct Project:Codable,Identifiable {
     var videoToken:UUID?
     var cleanupRequested:Bool?
     var confirmedFailure:String?
+    var failureDetail:String?
+    var repairedPortReceipt:String?
+    // Only a confirmed failure of the last submitted legacy nine-image graph
+    // qualifies. Never rotate an uncertain receipt, a custom graph or a saved clip.
+    var legacyPortFailure:Bool {
+        guard let id=receipt,!id.isEmpty,id==confirmedFailure,!completed,cursor==0,
+              shots.count==1,api==nil,png != true,evoLab != true,revision==nil,
+              !drawingFrame,mode=="参考图视频",repairedPortReceipt==nil,
+              picture != nil,extraPictures?.count==8,videoToken != nil,
+              let sent=workflowCalls?.last?.delivery,sent.taskID==id,sent.kind==H3Inputs.node,
+              !sent.verified,!FileManager.default.fileExists(atPath:clip(0).path),
+              !FileManager.default.fileExists(atPath:finalURL.path) else{return false}
+        let ports=sent.pictures.filter{$0.hasPrefix(H3Inputs.prefix)}.map{String($0.prefix(while:{$0 != "="}))}
+        return ports==(1...9).map(H3Inputs.port)
+    }
+    func checkReceipt()throws {
+        if let receipt,receipt==confirmedFailure,!completed {
+            let reason=failureDetail ?? (status.hasPrefix("云端明确返回了失败") ? status:"云端已确认该任务失败。")
+            throw Issue.shot(reason+" 已保留失败回执，停止轮询旧任务号。请从分镜与拍摄核对后续跑。")
+        }
+    }
+    mutating func repairLegacyPorts()throws {
+        guard legacyPortFailure else{throw Issue.shot("未确认旧版九图失败，保留原回执。")}
+        repairedPortReceipt=receipt
+        receipt=nil;confirmedFailure=nil;failureDetail=nil;videoToken=nil;cleanupRequested=nil
+        remoteImage=nil;remotePictures=nil
+        status="已修正旧版九图输入位，待重新提交"
+    }
     var completed=false
     var status="准备就绪"
     var api:Data?
@@ -558,7 +614,22 @@ extension Client {
         guard let s=response["prompt_id"] as? String,UUID(uuidString:s) != nil else{throw Issue("未收到明确回执，请用记录查询，勿重复提交。")}
         return s
     }
-    func result(_ id:String,png:Bool=false) async throws ->(Obj?,Obj?) {
+    static func generationDate(_ history:Obj,_ id:String,now:Date=Date())->Date? {
+        guard let job=history[id] as? Obj,let status=job["status"] as? Obj,
+              status["status_str"] as? String=="success",
+              let events=status["messages"] as? [Any] else{return nil}
+        for case let event as [Any] in events.reversed() {
+            guard event.count>=2,event[0] as? String=="execution_success",
+                  let detail=event[1] as? Obj,detail["prompt_id"] as? String==id,
+                  let stamp=detail["timestamp"] as? NSNumber else{continue}
+            let seconds=stamp.doubleValue/1000
+            if seconds>=1_577_836_800,seconds<=now.timeIntervalSince1970+300 {
+                return Date(timeIntervalSince1970:seconds)
+            }
+        }
+        return nil
+    }
+    func result(_ id:String,png:Bool=false) async throws ->(Obj?,Obj?,Date?) {
         guard UUID(uuidString:id) != nil else{throw Issue("任务编号不正确。")}
         let history=try await get("history/"+id)
         let info=(history[id] as? Obj)?["prompt"]
@@ -566,9 +637,9 @@ extension Client {
         let file=try Self.output(history,id,png:png)
         if let fields=info as? [Any],fields.count>2 {
             guard fields[1] as? String==id else{throw Issue("返回的工作流与原任务编号不一致，请核对回执。")}
-            return (file,fields[2] as? Obj)
+            return (file,fields[2] as? Obj,file==nil ? nil:Self.generationDate(history,id))
         }
-        return (file,info as? Obj)
+        return (file,info as? Obj,file==nil ? nil:Self.generationDate(history,id))
     }
     static func output(_ history:Obj,_ id:String,png:Bool)throws->Obj? {
         guard let job=history[id] as? Obj else{return nil}
@@ -583,6 +654,9 @@ extension Client {
                     throw Issue("云端明确返回了失败。显存不足，需等待空闲释放模型。")
                 }
                 let node=detail["node_type"] as? String ?? ""
+                if why.contains("unexpected keyword argument") {
+                    throw Issue.shot("云端明确返回了失败。节点参数不兼容，已停止自动补发，请核对工作流。（"+String(node.prefix(80))+"）")
+                }
                 let cause=[node,type,String(why.split(separator:"\n").first ?? "").clean].filter{!$0.isEmpty}.joined(separator:" · ")
                 if !cause.isEmpty {
                     throw Issue("云端明确返回了失败。请检查节点或显存后再重做该镜头。（"+String(cause.prefix(160))+"）")

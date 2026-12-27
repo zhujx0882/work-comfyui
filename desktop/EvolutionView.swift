@@ -38,6 +38,7 @@ struct EvolutionView:View {
     @State private var busy=false; @State private var confirm=""; @State private var limit=40
     @State private var topic:Craft?
     @State private var pendingOnly=false
+    @State private var labReports=[LabReport]()
     @State private var memo=""
     @State private var memoTopic:Craft?
     @State private var result="全部结果"
@@ -114,6 +115,7 @@ struct EvolutionView:View {
             planNote=try db.list("state",String.self,"researchNote").first ?? ""
             frozenPlan=try db.list("state",ResearchBrief.self,"study:"+EvoLab.defaultStudy().id).first
             days=try db.list("labDay",LabDay.self).sorted{$0.date>$1.date}
+            labReports=try db.list("labReport",LabReport.self).sorted{$0.end>$1.end}
             status=EvoLab.status
             stars=Set(try db.favorites())
         }catch{message="经验库 · "+error.localizedDescription}
@@ -280,6 +282,15 @@ struct EvolutionView:View {
                 metric("重做通过 / 首拍失败","\(stats.recovered) / \(stats.failed)",iris)
                 metric("首拍结果未知","\(stats.unknown) 镜",gold)
                 metric("云端可比样本","\(cloudPairs.filter{$0.comparable}.count) 组",.primary)
+            }
+            if let latest=labReports.first {
+                HStack {
+                    Label("最近实验",systemImage:"flask").foregroundStyle(iris)
+                    Text(latest.title)
+                    Text(latest.outcome).foregroundStyle(latest.severe ? gold:Color.secondary)
+                    Spacer()
+                    Button("查看实验报告"){page=3}
+                }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:12))
             }
             HStack {
                 Text("本地验证 "+String(pairs.filter{$0.rule==PreflightStudy.ruleID && $0.score==1}.count)+"/8 · 联合预检").foregroundStyle(iris)
@@ -566,10 +577,12 @@ struct EvolutionView:View {
                 else if s.busy || s.directing{Text("正式任务进行中，暂不启动实验").foregroundStyle(gold)}
                 else if sessions.contains(where:{$0.end==nil}){Text("有在途实验，等待后台完成核对").foregroundStyle(gold)}
             }.padding(14).background(surface,in:RoundedRectangle(cornerRadius:12))
+            LabReportPanel(reports:labReports,pairs:pairs,rules:rules,busy:busy || s.busy,judge:judge,
+                autoReview:Binding(get:{c.reviewLabPairs==true},set:{v in change{$0.reviewLabPairs=v}}))
             dailyLabReport
             researchPanel(false)
             sourcesPanel
-            ForEach(sessions.prefix(8),id:\.id){session in
+            ForEach(sessions.filter{$0.end==nil},id:\.id){session in
                 Text(session.summary)
             }
             HStack{
@@ -587,7 +600,7 @@ struct EvolutionView:View {
                     Text(pair.reason.isEmpty ? (pair.b==nil ? "等待样片":"等待盲评"):pair.reason)
                     if let a=pair.a{
                         let files=[a,pair.b].compactMap{$0}
-                        EvoMedia(files:pair.seed%2==0 ? files:Array(files.reversed())).id(files)
+                        EvoMedia(files:files).id(files)
                         if pair.b != nil{Button("视觉质检 · 调用 2 次 API"){judge(pair)}.disabled(busy)}
                     }
                 }
@@ -595,28 +608,13 @@ struct EvolutionView:View {
         }
     }
     func judge(_ pair:EvoPair){
-        guard let a=pair.a,let b=pair.b else{return}
+        guard !busy,!s.busy else{return}
         busy=true
-        Task{
-            defer{busy=false}
-            do{
-                let video=rules.contains{$0.id==pair.rule && LabVideo.accepts($0)}
-                try EvoLab.validate(a,video:video);try EvoLab.validate(b,video:video)
+        Task {
+            defer{busy=false;run()}
+            do {
                 let (client,model)=try d.critic(s)
-                func assess(_ url:URL)async throws->(reason:String,approved:Bool,verdict:String) {
-                    if video {
-                        let v=try await client.inspectFilm(url,images:[],goal:pair.goal,model:model,cut:nil)
-                        return (v.reason,v.approved,v.verdict)
-                    }
-                    let x=try await client.judgePicture(url,context:pair.goal,anchors:[],model:model)
-                    return (x.reason,x.approved,x.verdict)
-                }
-                let x=try await assess(a),y=try await assess(b)
-                var p=pair;p.reason=x.reason+" / "+y.reason
-                p.comparable=[x,y].allSatisfy{["pass","fail"].contains($0.verdict)}
-                p.severe=x.approved && !y.approved && p.comparable
-                p.score=p.comparable ? (x.approved==y.approved ? 0:y.approved ? 1:-1):nil
-                run{db in try db.put("pair",p.id,p);if p.severe{try db.disable(p.rule,reason:"新增画面缺陷")}}
+                try await LabReport.judge(EvoDB(),pair,client:client,model:model)
             }catch{message=error.localizedDescription}
         }
     }

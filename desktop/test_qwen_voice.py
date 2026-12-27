@@ -11,9 +11,18 @@ os.chdir(before)
 
 
 class TestQueue(unittest.TestCase):
+    def test_mandarin_gate_before_gpu(self):
+        self.assertEqual(voice.MANDARIN, {"vivian", "serena", "uncle_fu"})
+        with patch.object(voice, "prepare") as gpu:
+            for name in ["Dylan", "Eric", "Aiden", "Ryan", "Ono_Anna", "Sohee", "unknown", ""]:
+                with self.assertRaisesRegex(ValueError, "standard Mandarin"):
+                    voice.render(voice.json.dumps({"voice": name}), [])
+            gpu.assert_not_called()
+
     def test_directions(self):
         moods = ["自然", "轻声", "急切", "愤怒", "哽咽", "释然", "喜悦"]
         self.assertEqual(len({voice.direction(m) for m in moods}), len(moods))
+        self.assertTrue(all("标准普通话" in voice.direction(m) for m in moods))
         for unknown in (None, "", "随意文字"):
             self.assertEqual(voice.direction(unknown), voice.direction("自然"))
 

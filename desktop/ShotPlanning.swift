@@ -16,6 +16,34 @@ struct ShotFeasibility: Codable, Equatable {
     var summary: String { risks.map(\.message).joined(separator:"；") }
 }
 
+extension Reel {
+    // A new round of a one-version trial starts at zero. Check distinct takes, not
+    // the round counter. Discard stale choices, other scripts and reverse playback.
+    var liveDisplayConflict:String? {
+        let text=framePrompt.lowercased()
+        guard let picked=media,picked.inspection?.verdict=="fail",!manuallyAccepted,
+              !ScreenReplay.requested(text),
+              ["大屏幕","监视器","显示屏","screen","display","monitor"].contains(where:text.contains),
+              ["实时回放","同步显示","实时显示","实时画面","实时映出","live close-up","live feed","live image","mirrors her","mirrors his","in real time"].contains(where:text.contains)
+        else{return nil}
+        func lostSync(_ take:Take)->Bool {
+            guard let qc=take.inspection,qc.verdict=="fail",take.signature==picked.signature,
+                  qc.defects.contains(where:{[VisualIssue.prop,.continuity,.framing].contains($0)}) else{return false}
+            let evidence=[qc.strictReason ?? "",qc.reason]+(qc.secondOpinion?.blockers ?? [])
+            return evidence.contains { line in
+                ["屏内","大屏","屏幕","监视器"].contains(where:line.contains) &&
+                ["不同步","未同步","未随","仍正脸","没跟随","未逐帧","未跟随","屏内仍"].contains(where:line.contains)
+            }
+        }
+        guard lostSync(picked) else{return nil}
+        let failures=Set(takes.filter(lostSync).map{$0.job ?? $0.id}).count
+        guard failures>=2 else{return nil}
+        let count="同一分镜已有 \(failures) 版出现屏内外不同步。"
+        let pose=text.contains("软垫") || text.contains("cushion") ? "和人物落座的软垫":"和本镜要求的景别"
+        return count+"先固定机位，保留完整屏框"+pose+"。屏内只显示同一时刻的本人，转头和开合口同步。若仍不同步，分开拍人物和屏幕，剪辑时用同一段表演合成屏内画面。"
+    }
+}
+
 enum ShotPlanning {
     private static let heavyActions = ["拔刀","拔剑","挥剑","劈","砍","刺出","刺向","踢","跃起","跳起","转身","翻滚","扑","摔","递出","递给","接过","夺","抓住","推开","拉起","举起","跪下","扑倒","缠斗","对打","抽刀","收刀","出拳","格挡"]
     private static let microPattern = #"(食指|指尖|手指|拇指).{0,14}(落在|点在|触|按|指|贴).{0,14}(眉|眼角|鼻|唇|画像|照片|真人)"#
@@ -30,6 +58,9 @@ enum ShotPlanning {
         let props = book.visualAssets(r).filter { $0.kind == "道具" }
 
         let heavy = heavyActions.filter { text.contains($0) }.count
+        if ActionEvent.events(r).reduce(0,{$0+$1.count})>=3,cues.count>1 {
+            result.risks.append(.init(code:"contact_chain",message:"多次接触后仍有动作，优先在完整动作段末拆镜",weight:2))
+        }
         if cues.count >= 4 || heavy >= 3 {
             result.risks.append(.init(code:"multi_action", message:"动作分段或重动作过多，建议拆成两个镜头", weight:2))
         }
@@ -60,11 +91,12 @@ enum ShotPlanning {
 
     // 只在既有动作分段上拆镜，保留各段原时间顺序；无对白复杂动作才自动拆。
     static func splitCandidate(_ r: Reel, cues:[ShotCues.Interval]) -> Int? {
-        guard r.end >= 192, r.end <= H3Timing.maxFrames, r.middleGuide == nil, r.guideID == nil,
+        guard !r.hasSpeech,!r.tail,r.start==0,r.manualOK==nil,!ScreenReplay.requested(r.framePrompt),
+              r.end >= 192, r.end <= H3Timing.maxFrames, r.middleGuide == nil, r.guideID == nil,
               r.photo == nil, r.firstFrame == nil, r.lastFrame == nil, r.many != false,
               r.caption.clean.isEmpty, r.qcRepair == nil, cues.count >= 2 else { return nil }
         let candidates = cues.dropFirst().map(\.span.lowerBound).filter { $0 >= 96 && r.end - $0 >= 96 }
-        return candidates.min { abs($0 * 2 - r.end) < abs($1 * 2 - r.end) }
+        return ActionEvent.boundary(r,candidates) ?? candidates.min { abs($0 * 2 - r.end) < abs($1 * 2 - r.end) }
     }
 
     static func split(_ r: Reel, at cut: Int) throws -> (first: Reel, second: Reel) {

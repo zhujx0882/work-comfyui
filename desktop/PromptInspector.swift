@@ -142,6 +142,22 @@ private struct StagedPortraitPreview:View {
             Text("当前为定格前草稿，提交后可查看实际送绘文本和图序。").font(.caption)
         }
         if let label=p.blockingLabel {Text(label).font(.caption).foregroundStyle(iris)}
+        if let motion=p.motionGuides {
+            Text("动作引导 · \(motion.frames.count) 帧 · 另有 \(p.h3Count)/9 张参考图")
+                .font(.caption.bold()).foregroundStyle(iris)
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:136,maximum:192),spacing:10)],alignment:.leading) {
+                ForEach(motion.frames,id:\.index){ frame in
+                    VStack(alignment:.leading,spacing:4) {
+                        let label="第 \(frame.index) 帧 · "+String(format:"%.2f 秒",Double(frame.index)/24)
+                        AssetThumbnail(file:ExhibitAsset(url:frame.file,label:label),pixels:360)
+                            .frame(height:90).clipped()
+                        Text(label).monospacedDigit()
+                        Text(frame.file.lastPathComponent.hasPrefix("source-") ? "原片选帧":"千问校正")
+                            .foregroundStyle(.secondary)
+                    }.font(.caption)
+                }
+            }
+        }
         if let slots=p.h3Writing?.sheetSlots,!slots.isEmpty {
             let numbers=slots.map{String($0)}.joined(separator:"、")
             Text("人物组合图 · 参考位 \(numbers) · 共用 \(p.h3Count)/9 个参考位").font(.caption.bold()).foregroundStyle(iris)
@@ -165,15 +181,18 @@ struct TaskPrompts:View {
                 let records=(p.workflowCalls ?? []).filter{$0.shot==i+1}.compactMap(\.delivery)
                 ForEach(records.indices,id:\.self){k in
                     let delivery=records[k]
-                    Text((delivery.isVideo ? "H3":"FLUX")+" · "+delivery.state.rawValue+" · "+String(delivery.text.count)+" 字符")
+                    Text((delivery.isVideo ? "H3":p.drawingName)+" · "+delivery.state.rawValue+" · "+String(delivery.text.count)+" 字符")
                         .foregroundStyle(delivery.verified ? Color.mint:Color.orange).font(.caption.bold())
                 }
                 let label=p.shots.count>1 ? "第 \(i+1) 镜 · ":""
+                if let negative=records.last(where:{!$0.isVideo})?.negative ?? p.qwen?.negative {
+                    PromptField(title:label+"负面提示词 · #18 → #4 → #9",text:.constant(negative),frozen:true)
+                }
                 if p.png==true || p.api != nil || p.guideRecipe != nil {
                     PromptField(title:label+(p.png==true ? "绘图提示词":"工作流提示词"),text:.constant(p.shots[i]),frozen:true)
                 }else{
                     if let still=records.last(where:{!$0.isVideo})?.text ?? p.promptForBoard(i) {
-                        PromptField(title:label+"FLUX "+(p.drawsMiddle ? "中间站位帧":p.drawsEnd ? "尾帧":"首帧"),text:.constant(still),frozen:true)
+                        PromptField(title:label+p.drawingName+" "+(p.drawsMiddle ? "中间站位帧":p.drawsEnd ? "尾帧":"首帧"),text:.constant(still),frozen:true)
                     }
                     PromptField(title:label+"H3 视频"+(p.h3Writing == nil ? "":" · "+p.h3Mode),text:.constant(records.last(where:{$0.isVideo})?.text ?? p.promptForVideo(i)),frozen:true)
                 }

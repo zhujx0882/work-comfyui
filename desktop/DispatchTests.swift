@@ -79,6 +79,7 @@ import AppKit
     precondition(cut.dispatch(0,0).target==nil)
     print("PASS same-scene selective inheritance, hard cut, dialogue, empty street and matched next opening only")
     var preview=Project(address:c.root.absoluteString,shots:[x.prompt],width:1280,seconds:5,mode:"参考图视频")
+    preview.stillQwen=ready.qwen
     preview.dispatchInfo=ready.bindDispatch(ready.dispatch(0,0),0,0,primary:actor,refs:[a])
     preview.picture=actor.path
     var submitted=preview
@@ -115,6 +116,15 @@ import AppKit
     try director.open(Drama(parts:[Chapter(shots:sequences)],art:[routeActor]),new:true)
     s.testBlocking=true
     try await director.routeWithWriter(s,rows)
+    let concurrent=Director()
+    let shots=(1...9).map{Reel(prompt:"ROUTE_PARALLEL_\($0) 程白面向镜头",many:true,refs:[routeActor.id])}
+    try concurrent.open(Drama(parts:[Chapter(shots:shots)],art:[routeActor]),new:true)
+    try await concurrent.routeWithWriter(s,shots.indices.map{(0,$0)})
+    for shot in concurrent.book.parts[0].shots {
+        let plan=concurrent.book.decision(shot)
+        precondition(plan?.answer.roles.first?.evidence==shot.prompt)
+    }
+    print("PASS parallel route group isolation and targeted retry across group numbers")
     s.testBlocking=false
     let tested=director.book
     let firstDecision=tested.decision(tested.parts[0].shots[0])
@@ -144,23 +154,30 @@ import AppKit
     let outcome=Project.read().first{$0.id==staged.id}!
     precondition(outcome.completed && outcome.drawsMiddle && outcome.workflowCalls?.count==2)
     precondition(outcome.workflowCalls?.last?.delivery?.middleIndex==60)
-    print("PASS simulated FLUX pose to H3 middle guide with two distinct slots")
+    print("PASS simulated Qwen pose to H3 middle guide with two distinct slots")
     var interrupted=submitted
     interrupted.recordWorkflow(interrupted.boardGraph())
-    precondition(interrupted.currentCall?.samplingSteps==8 && interrupted.currentVideoSteps==nil)
+    precondition(interrupted.currentCall?.samplingSteps==25 && interrupted.currentVideoSteps==nil)
     try await s.execute(interrupted,recoverOnly:true)
     let found=Project.read().first{$0.id==interrupted.id}!
     precondition(found.boardReady==true && found.receipt==nil && found.workflowCalls?.count==1 && !found.completed)
     try await s.execute(found)
     let restored=Project.read().first{$0.id==interrupted.id}!
     precondition(restored.completed && restored.workflowCalls?.count==2 && restored.workflowCalls?.last?.frames==124)
-    print("PASS recover only an existing FLUX receipt, preserve its board, then resume H3 without redraw")
+    print("PASS recover only an existing Qwen receipt, preserve its board, then resume H3 without redraw")
     try d.open(book,new:true)
     try await d.run(s,rows:rows)
     precondition(d.book.work(0..<1).isEmpty,d.book.parts[0].shots.map(\.status).joined(separator:" / "))
     let jobs=Project.read()
     let pair=d.book.parts[0].shots.compactMap{r in jobs.first{$0.id==r.media?.job}}
-    precondition(pair.count==2 && pair.allSatisfy{$0.completed && $0.workflowCalls?.count==2})
+    // 正式调度的 F2.2 先比较两张候选引导图，选定后只提交一次视频。
+    precondition(pair.count==2)
+    for job in pair {
+        let calls=job.workflowCalls ?? []
+        precondition(job.completed && calls.count==3)
+        precondition(calls.prefix(2).allSatisfy{$0.delivery?.kind==QwenStill.node && $0.samplingSteps==25 && $0.delivery?.negative==QwenStill.defects && $0.frames==nil})
+        precondition(calls.last?.delivery?.kind==H3Inputs.node && calls.last?.frames==124)
+    }
     precondition(pair[0].drawsRefStart && pair[1].drawsEnd && pair[1].anchorsStart)
     precondition(pair[1].endGuide?.index==119 && pair[1].endGuide?.file==pair[1].board(0))
     precondition(d.book.parts[0].shots[1].media?.guidedEnd==true && d.book.parts[0].spent==2)
@@ -172,7 +189,7 @@ import AppKit
         try EndGuide(file:actor,index:0).validate(cat,frames:124,opening:true)
         try pair[1].endGuide!.validate(cat,frames:124)
     }
-    print("PASS simulated FLUX guided opening + H3 references, actual cut frame extraction, guided ending + two H3 anchors")
+    print("PASS simulated Qwen guided opening + H3 references, actual cut frame extraction, guided ending + two H3 anchors")
     let source=ShotSource(pair[1])!
     let reuse=try await source.fork(text:source.prompts,selected:[0],redraw:[])
     precondition(reuse.drawsEnd && reuse.boardReady==true && reuse.endGuide?.file==reuse.board(0))

@@ -32,7 +32,10 @@ extension Drama {
         let environment=art.filter{pool.contains($0.id) && !r.refs.contains($0.id) && $0.kind=="场景"}
         let cast=art.filter{r.refs.contains($0.id) && $0.kind=="角色"}.map(\.name)
         var rules=["保持服装、道具轮廓、花纹和左右手不变。仅自然环境声，禁止合成对白、旁白、配乐、字幕和水印。"]
-        if !cast.isEmpty { rules.append("仅允许出镜 "+cast.joined(separator:"、")+"，不增加路人，不复制人物。") }
+        // Keep the archived scene guide stable for existing fingerprints.
+        if capture,!cast.isEmpty,Reel.stagedAudience(r.framePrompt) {
+            rules.append("表演区仅限 "+cast.joined(separator:"、")+"。"+Reel.audienceRule)
+        }else if !cast.isEmpty { rules.append("仅允许出镜 "+cast.joined(separator:"、")+"，不增加路人，不复制人物。") }
         else if art.contains(where:{r.refs.contains($0.id) && ["道具","场景"].contains($0.kind)}) {
             rules.append("空镜或道具镜头，画面内禁止人物、手、倒影人像。")
         }
@@ -76,7 +79,8 @@ extension Reel {
 
 struct ShotPolish:View {
     @Binding var r:Reel
-    let width:Int
+    let book:Drama
+    var width:Int {book.width}
     @State private var f=0
     @State private var frame:NSImage?
     @State private var error=""
@@ -109,7 +113,7 @@ struct ShotPolish:View {
                     }
                     Stepper("源片第 \(cursor) 帧 · \(r.moves.count) 个关键帧",value:Binding(get:{cursor},set:{f=$0}),in:r.start...(r.end-1))
                     if r.frames>1 {Slider(value:Binding(get:{Double(cursor)},set:{f=Int($0)}),in:Double(r.start)...Double(r.end-1),step:1)}
-                    if !r.speechLines.isEmpty {VoiceMarks(r:$r,frame:cursor)}
+                    if !r.speechLines.isEmpty {VoiceMarks(r:$r,book:book,frame:cursor){f=$0}}
                     control("放大",key,\.zoom,1...4)
                     control("左右",key,\.x,0...1)
                     control("上下",key,\.y,0...1)
@@ -129,9 +133,19 @@ struct ShotPolish:View {
                     if r.dialogueDelay != nil {Button("清除手动延时，跟随工程设置"){r.dialogueDelay=nil}}
                     Stepper("每句延后 \(r.dialogueDelay ?? 7) 帧 · 自动限制在台词时段内",value:Binding(get:{r.dialogueDelay ?? 7},set:{r.dialogueDelay=$0}),in:0...119)
                 }
-                Toggle("自定义本镜原声",isOn:Binding(get:{r.sourceLevel != nil},set:{r.sourceLevel=$0 ? 0.2:nil}))
-                if let level=r.sourceLevel {
-                    Slider(value:Binding(get:{level},set:{r.sourceLevel=$0}),in:0...1){Text("原声 \(Int(level*100))%")}
+                if r.usesGeneratedDub {
+                    Text("标准普通话配音已接管本镜。导出时静音视频原声，独立音效和配乐保留。").font(.caption)
+                }else{
+                    if let take=r.media,r.guardLocationSound(take) {
+                        Label("无台词镜头会在预览和导出时检查说话声，疑似误语区间静音。原文件保留。",systemImage:"waveform").font(.caption)
+                    }
+                    if r.media?.job != nil && r.voice==nil && !r.speechLines.isEmpty {
+                        Label("本镜仍用生成原声，可能多说或抢词。请先生成普通话配音，在开口帧核对台词。",systemImage:"waveform.badge.exclamationmark").font(.caption).foregroundStyle(.orange)
+                    }
+                    Toggle("自定义本镜原声",isOn:Binding(get:{r.sourceLevel != nil},set:{r.sourceLevel=$0 ? 0.2:nil}))
+                    if let level=r.sourceLevel {
+                        Slider(value:Binding(get:{level},set:{r.sourceLevel=$0}),in:0...1){Text("原声 \(Int(level*100))%")}
+                    }
                 }
             }
         }
@@ -240,7 +254,20 @@ extension Drama {
     func cutBetween(_ prev:Reel,_ r:Reel)->Bool {
         if ["cut","time","open"].contains(r.link?.transition ?? "") {return true}
         let cue=prev.continuity?.next ?? ""
-        let boundary=[r.scene,cue,prev.beat?.cut ?? "",String(r.prompt.prefix(65))].joined(separator:" ").lowercased()
+        // A shared scene heading can still read “next morning” long after
+        // the change of day. Discount that label only in the repeated
+        // heading, never in a cut instruction, the action or the new prompt.
+        var heading=r.scene.lowercased()
+        if r.link?.transition=="continue",let old=prev.link,let current=r.link,
+           !old.place.clean.isEmpty,old.place.clean==current.place.clean,
+           !old.light.clean.isEmpty,old.light.clean==current.light.clean {
+            let markers=["次日上午","次日清晨","次日早晨","翌日清晨","翌日上午","第二天早上","第二天上午","翌晨","次晨","the next morning","next morning"]
+            for tag in markers where prev.scene.lowercased().hasSuffix(tag) && heading.hasSuffix(tag) {
+                heading.removeLast(tag.count)
+                break
+            }
+        }
+        let boundary=[heading,cue,prev.beat?.cut ?? "",String(r.prompt.prefix(65))].joined(separator:" ").lowercased()
         let cuts=["时间跳跃","数年","流转","叠化","翌晨","换景","第二天","the next day","next morning","days later","hard-cut","硬切","跳切","转场","闪回","梦境","次日","翌日","天亮","次晨","多年后","小时后","分钟后","蒙太奇","空镜","切俯拍","切过肩","反打","换装","换上","reverse shot","hard cut","flashback","time lapse"]
         return cuts.contains(where:boundary.contains)
     }
@@ -296,10 +323,41 @@ extension Reel {
 }
 private struct VoiceMarks:View {
     @Binding var r:Reel
+    let book:Drama
     let frame:Int
+    let seek:(Int)->Void
+    @State private var requested=false
+    @State private var checks=[SpeechTiming.Check]()
+    @State private var message=""
+    private func jump(_ label:String,_ offset:Int)->some View {
+        Button(label+String(format:" %.2f 秒",Double(offset)/24)){seek(r.start+offset)}
+            .help("跳到源片第 \(r.start+offset) 帧，仅定位，不改变配音")
+    }
+    @ViewBuilder private func timing(_ item:SpeechTiming.Check)->some View {
+        if let span=item.span {
+            HStack {
+                jump("计划开口",span.lowerBound)
+                if let rise=item.rise {
+                    jump("原声变化",rise)
+                    let delta=rise-span.lowerBound
+                    Text(delta==0 ? "同帧":(delta>0 ? "晚":"早")+String(abs(delta))+" 帧")
+                        .foregroundStyle(item.warning ? Color.orange:Color.secondary)
+                }else if let late=item.lateBookmark {
+                    jump("较晚声响",late)
+                    Text("晚 \(late-span.lowerBound) 帧 · 仅定位").foregroundStyle(.orange)
+                }else{Text("未找到明确起声").foregroundStyle(.secondary)}
+            }.font(.caption).controlSize(.small)
+        }else{Text("无可用的出镜说话时段").font(.caption).foregroundStyle(.secondary)}
+    }
     var body:some View {
         VStack(alignment:.leading,spacing:5) {
-            Text("逐句对齐 · 只影响当前候选片的配音").font(.caption.bold())
+            HStack {
+                Text("逐句对齐 · 当前候选片").font(.caption.bold())
+                Spacer()
+                Button(requested ? "正在读取原片…":"核对本镜口型"){requested=true}
+                    .controlSize(.small).disabled(requested)
+            }
+            if !message.isEmpty {Text(message).font(.caption).foregroundStyle(.secondary)}
             ForEach(Array(r.speechLines.enumerated()),id:\.offset){i,line in
                 HStack {
                     Text(line).lineLimit(2).help(line)
@@ -308,10 +366,28 @@ private struct VoiceMarks:View {
                         Text(String(format:"%.2f 秒",Double(f)/24)).monospacedDigit()
                         Button("清除"){r.markVoice(i,nil)}
                     }
-                    Button("设为开口帧"){r.markVoice(i,frame)}
+                    Button(SpeechTiming.offscreen(line) ? "设为起声帧":"设为开口帧"){r.markVoice(i,frame)}
                 }
+                if checks.indices.contains(i) {timing(checks[i])}
             }
             Text("拖到人物刚开口的画面再标记。标记会替代统一延时，锁定的剪辑段请先解锁。").font(.caption).foregroundStyle(.secondary)
+        }
+        .onChange(of:r){_,_ in requested=false;checks=[];message=""}
+        .task(id:requested){
+            guard requested else{return}
+            let source=r
+            do {
+                let plan=try book.partsForSpeech(source)
+                let spans=SpeechTiming.turns(source,book.identity(source),plan.map(\.who))
+                let levels=try await SpeechTiming.sourceLevels(source)
+                guard !Task.isCancelled,r==source else{return}
+                checks=spans.indices.map{SpeechTiming.check(spans,$0,levels)}
+                message=levels.isEmpty ? "原片没有可分析的音轨，可按计划帧查看。":"时间从入点算起。原声变化可能是音效，请看说话人嘴部再标记。"
+            }catch {
+                guard !Task.isCancelled,r==source else{return}
+                checks=[];message=error.localizedDescription
+            }
+            requested=false
         }
     }
 }

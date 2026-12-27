@@ -180,7 +180,7 @@ import SwiftUI
         precondition(d.book.parts[1].shots[0].choice==source.parts[1].shots[0].choice)
         precondition(d.book.parts[0].shots[0].media?.styleUsed==look)
         try d.open(source);d.trial=false;d.all=true
-        print("PASS v4 FLUX preview and precisely one H3 submission with linked original preserved")
+        print("PASS v4 Qwen preview and precisely one H3 submission with linked original preserved")
     }
     d.first=2;d.last=2
     precondition(d.range==1..<2)
@@ -240,17 +240,19 @@ import SwiftUI
     try await faulty.run(s)
     precondition(faulty.book.parts[0].spent==1 && faulty.book.fresh(0,0))
     let blocked=Director(),unknown=UUID()
-    try blocked.open(Drama(boards:false,parts:[Chapter(shots:[Reel(prompt:"blocked",job:unknown),Reel(prompt:"never send")])]),new:true)
+    try blocked.open(Drama(boards:false,parts:[Chapter(shots:[Reel(prompt:"blocked",job:unknown),Reel(prompt:"dependent tail",tail:true),Reel(scene:"new scene",prompt:"independent shot")])]),new:true)
     let beforeBlock=try await c.get("counts")["posts"] as! Int
     do {
-        try await blocked.run(s,rows:[(0,0),(0,1)])
-        fatalError("lost job continued to next shot")
+        try await blocked.run(s,rows:[(0,0),(0,1),(0,2)])
+        fatalError("lost job not reported in batch summary")
     }catch let issue as Issue {precondition(issue.text.contains("任务记录缺失"))}
     let afterBlock=try await c.get("counts")["posts"] as! Int
     let savedShots=Director().book.parts[0].shots
-    precondition(afterBlock==beforeBlock && savedShots[0].job==unknown && savedShots[1].job==nil)
+    precondition(afterBlock==beforeBlock+1 && savedShots[0].job==unknown && savedShots[0].takes.isEmpty)
+    precondition(savedShots[1].job==nil && savedShots[1].takes.isEmpty && savedShots[1].status.contains("等待接镜"))
+    precondition(savedShots[2].job==nil && savedShots[2].takes.count==1 && blocked.book.fresh(0,2))
     precondition(!s.directing && s.active==nil && s.shotBatch?.ended != nil)
-    print("PASS terminal blocker stops before second submission, original job and draft preserved")
+    print("PASS missing job and dependent tail preserved, only the independent shot submitted")
     print("PASS confirmed error retry and reservation")
     try await testVoices(old,c)
     try await testAutomatic(s,c)
@@ -327,7 +329,9 @@ import SwiftUI
             do {
                 try await demo.shootBatch(s,rows:[(1,0)],inspect:false,episodeBurn:true)
                 fatalError("missing receipt should prevent second delivery")
-            }catch let error as Issue {precondition(error.text.contains(demo.book.parts[1].name))}
+            }catch let error as Issue {
+                precondition(error.text.contains("第 2 集第 1 镜") && error.text.contains("任务记录缺失"),error.text)
+            }
             precondition(demo.book.exports.count==5 && demo.book.parts[1].shots[0].job==missing)
             let stored=try DramaDB.list(demo.book.id).first
             precondition(stored?.exports==demo.book.exports && stored?.episodeCuts==demo.book.episodeCuts)
@@ -787,7 +791,7 @@ import SwiftUI
     precondition(polished.writing?.reviewed==true && polished.writing?.prompts==true && polished.shots[0].prompt=="dawn harbor\ntrack left slowly")
     let restored=try DramaDB.list(d.book.id)
     precondition(restored.first?.parts.first?.writing==polished.writing)
-    print("PASS automatic · screenplay, storyboard, FLUX, first frame review, video review and delivery")
+    print("PASS automatic · screenplay, storyboard, Qwen, first frame review, video review and delivery")
     let uncertain=Drama(boards:false,parts:[Chapter(seconds:5,shots:[Reel(prompt:"QC_UNCERTAIN")])])
     try d.open(uncertain,new:true)
     do{try await d.autoFilm(s);fatalError("unchecked export")}catch is Issue{}
@@ -855,6 +859,15 @@ import SwiftUI
     refBook.parts[0].shots[0].prompt="腰间有两枚@[铜铃]"
     precondition(refBook.captureCheck(0,0).blockers.contains{$0.contains("资产数量")})
     precondition(refBook.jointResult(0,0,held:[]).status=="需修改")
+    precondition(JoinPose.exit("窗帘半掩，末帧两人朝向、坐姿与收势符合。",actor:"甲",pair:true) == .seated)
+    precondition(JoinPose.exit("末帧两人坐姿。",actor:"甲",pair:false)==nil)
+    precondition(JoinPose.exit("末帧乙站姿。",actor:"甲",pair:true)==nil)
+    precondition(JoinPose.exit("末帧甲站姿。末帧甲坐姿。",actor:"甲",pair:false)==nil)
+    precondition(JoinPose.exit("末帧甲站姿。",actor:"甲",pair:false) == .standing)
+    precondition(JoinPose.entry("甲",link:"甲红眼立于窗旁",opening:"Left, tearful @[甲] stands by the curtain.") == .standing)
+    precondition(JoinPose.entry("甲",link:"甲坐在窗边",opening:"@[甲]坐着举杯") == .seated)
+    precondition(JoinPose.entry("甲",link:"甲站在窗边",opening:"@[甲] stands up from a chair")==nil)
+    precondition(JoinPose.entry("甲",link:"甲坐在窗边",opening:"@[甲] stands by the curtain")==nil)
     precondition(prop.conflictingQuantity("禁止两枚铜铃",expected:1)==nil)
     precondition(prop.conflictingQuantity("第2枚铜铃",expected:1)==nil)
     precondition(prop.conflictingQuantity("两枚铜铃",expected:1) != nil)
@@ -875,6 +888,38 @@ import SwiftUI
     var history=refShot;history.takes=[unrelated,old,current];history.choice=current.id
     let packet=ShotEvidence.compile(history,current:nil,jobs:[],art:objects,check:capture)
     precondition(packet.notes.contains("两枚铃") && !packet.notes.contains("unrelated") && packet.samples.isEmpty)
+    precondition(!ShotEvidence.record(nil,art:objects).contains("两枚铃"))
+    var alleged=diagnosis
+    alleged.issues=["prop 两枚铃","identity"]
+    let labels=try alleged.reviewCategories()
+    precondition(labels==["prop","identity"])
+    var independent=SecondReview(identity:18,action:20,props:19,continuity:20,image:20,minorOnly:true,usable:true,blockers:[],reason:"对照本次画面",addressed:["prop"])
+    precondition((try? alleged.restoreCategoryLabels(&independent))==nil)
+    independent.addressed=["identity","prop"]
+    try alleged.restoreCategoryLabels(&independent)
+    precondition(independent.addressed==alleged.issues)
+    do {
+        _=try JSONDecoder().decode(SecondReview.self,from:Data("{}".utf8))
+        fatalError("missing review fields")
+    }catch {precondition(SecondReview.incompleteReason(error).contains("缺少复核字段"))}
+    precondition(SecondReview.incompleteReason(InvalidWriting("模型输出达到长度上限，结果被截断")).contains("截断"))
+    precondition(!SecondReview.incompleteReason(Issue("sensitive error body")).contains("sensitive"))
+    print("PASS blind second review categories, coverage and audit boundary")
+    var held=Reel(prompt:"同一分镜",end:120)
+    var lastBoard=Project(address:"local",shots:["test"],width:1280,seconds:5,mode:"参考图视频")
+    lastBoard.directorKey="same"
+    lastBoard.qcRepair=QualityRepair(diagnosis,attempt:3,steps:8,board:true)
+    held.status="暂缓质检 · 首帧已达质检重做上限（3 次）"
+    held.repairAudit=[ShotAudit(job:lastBoard.id,stage:"首帧",round:3,method:"整帧",passed:false,defects:["道具"],reason:"重复",change:"修复")]
+    let resumed=try JSONDecoder().decode(Reel.self,from:JSONEncoder().encode(held))
+    precondition(resumed.exhaustedGuide([lastBoard],limit:3,key:"same"))
+    precondition(!resumed.exhaustedGuide([lastBoard],limit:4,key:"same"))
+    precondition(!resumed.exhaustedGuide([lastBoard],limit:3,key:"updated"))
+    held.job=lastBoard.id
+    precondition(!held.exhaustedGuide([lastBoard],limit:3,key:"same"))
+    lastBoard.receipt=UUID().uuidString
+    precondition(!resumed.exhaustedGuide([lastBoard],limit:3,key:"same"))
+    print("PASS persisted guide limit, input changes and active receipt recovery")
     print("PASS repair diagnosis whitelist and same-shot evidence separation")
     let isolated=Director()
     isolated.options.assets=false;isolated.options.repairs=0
@@ -922,6 +967,12 @@ import SwiftUI
         second.lineMoods=[second.deliveryKey(0):"急切"]
         let urgent=try archive.partsForSpeech(second)
         precondition(urgent[0].key != plan[0].key && urgent[0].rate>180 && urgent[1].key==plan[1].key)
+        second.lineSpeeds=[second.deliveryKey(1):90]
+        let paced=try archive.partsForSpeech(second)
+        precondition(paced[0].key==urgent[0].key && paced[1].rate==162 && paced[1].key != urgent[1].key)
+        second.lineGains=[second.deliveryKey(0):55]
+        let quieter=try archive.partsForSpeech(second)
+        precondition(quieter.map(\.key)==paced.map(\.key) && second.lineGain(1)==1)
         demo.art[1].automaticVoice=false;demo.art[1].speaker="Flo"
         try demo.castEnsemble(local:["Flo","Sandy"])
         precondition(demo.voiceEditions?[full.id.uuidString]?.count==2 && demo.art.allSatisfy{$0.speaker=="Flo"})
@@ -983,7 +1034,8 @@ import SwiftUI
     let dialogue=people.map{$0+"：你好"}.joined(separator:"\n")
     let voices=people.map{ArtItem(name:$0,speaker:"Tingting")}+[ArtItem(kind:"声线",name:"沈绫")]
     var cast=Drama(parts:[Chapter(shots:[Reel(caption:dialogue,end:360)]),Chapter(shots:[Reel(caption:"沈绫：走啦")])],art:voices)
-    let pool=(1...8).map{"voice\($0)"}
+    // 只保留普通话云音色后，以本地音色补足 15 个独立角色，仍须混合两种来源。
+    let pool=(1...(people.count - CloudVoice.speakers.count)).map{"voice\($0)"}
     try cast.castEnsemble(local:pool)
     let lines=try cast.partsForSpeech(cast.parts[0].shots[0])
     precondition(Set(lines.map{$0.bridge?.key ?? $0.voice}).count==people.count)
@@ -1003,12 +1055,44 @@ import SwiftUI
     try small.castEnsemble(local:pool)
     precondition(small.art[0].speaker=="voice1" && small.art[1].voiceToken != "voice1")
     var extras=Drama(parts:[Chapter(shots:[Reel(caption:"主角：你好")])],art:[ArtItem(name:"路人",speaker:"only",automaticVoice:true),ArtItem(name:"主角")])
+    var pinnedExtra=extras
+    pinnedExtra.art[0].locked=true
+    let pinnedBefore=pinnedExtra
+    do {try pinnedExtra.castEnsemble(allowCloud:false,local:["only"]);fatalError("stole locked voice")}catch is Issue{}
+    precondition(pinnedExtra==pinnedBefore)
+    var ample=extras
+    try ample.castEnsemble(allowCloud:false,local:["only","other"])
+    precondition(ample.art[0].speaker=="only" && ample.art[1].speaker=="other")
     try extras.castEnsemble(allowCloud:false,local:["only"])
     precondition(extras.art[1].speaker=="only" && extras.art[0].voiceToken==nil)
     var mix=Drama(art:[ArtItem(name:"奶奶"),ArtItem(name:"北京大叔"),ArtItem(name:"温柔女声")])
     try mix.castEnsemble(local:["Grandma","Sandy"])
     precondition(mix.art[0].speaker=="Grandma" && mix.art[1].qwenSpeaker=="Uncle_Fu" && mix.art[2].qwenSpeaker=="Serena")
     // 音色池只保留标准普通话，方言与非遗留音色在重新匹配时被替换，已有自动音色跨批保持。
+    do {
+        var foreign=ArtItem(name:"小满",detail:"小满（唐小满）：年轻女性。")
+        foreign.external=true;foreign.ttsID="Vivian";foreign.ttsModel="unverified"
+        let pool=VoiceOption.library([foreign],local:["unknown","Samantha","Meijia","Sinji","Tingting"])
+        precondition(!foreign.standardMandarinVoice && Set(pool.map(\.name))==Set(["Tingting","Vivian","Uncle_Fu","Serena"]))
+        var full=ArtItem(name:"唐小满")
+        full.external=true;full.useQwen=true;full.qwenSpeaker="Vivian"
+        var migration=Drama(parts:[Chapter(shots:[Reel(caption:"小满：好。")])],art:[full,foreign])
+        migration.narrator="Sinji"
+        try migration.castEnsemble()
+        precondition(migration.art.allSatisfy{$0.qwenSpeaker=="Vivian" && $0.voiceOwner==full.id} && !migration.hasUnsupportedVoice)
+        var oversize=Drama(parts:[Chapter(shots:[Reel(caption:(0..<18).map{"演员\($0)：好。"}.joined(separator:"\n"))])],
+                           art:(0..<18).map{ArtItem(name:"演员\($0)",speaker:"Meijia")})
+        precondition(oversize.migrateMandarinVoices() && !oversize.hasUnsupportedVoice)
+        precondition(oversize.art.allSatisfy{$0.voiceToken==nil})
+        do {try oversize.castEnsemble();fatalError("unsupported fallback")}catch is Issue{}
+        precondition(!CloudVoice.approvedArchive("Meijia") && CloudVoice.approvedArchive(full.voiceToken!))
+        var reel=Reel()
+        reel.tightDub=false;reel.sourceLevel=0.9
+        precondition(reel.originalGain(1,aligned:false)==0.9)
+        reel.lines=[DubLine(text:"好。",file:URL(fileURLWithPath:"/tmp/test"),key:"a",offset:0,frames:12)]
+        precondition(reel.originalGain(1,aligned:false)==0)
+        print("PASS reject unknown voices and external IDs, migrate speaking aliases and prevent double dialogue")
+    }
     let mandarinPool=VoiceOption.library([],local:["Tingting","Meijia","Sinji","Flo (中文（台湾）)"],allowCloud:true)
     precondition(!mandarinPool.contains{["Meijia","Sinji","Flo (中文（台湾）)","Dylan","Eric"].contains($0.name)})
     precondition(CloudVoice.isMandarin("Vivian") && !CloudVoice.isMandarin("Dylan") && !CloudVoice.isMandarin("Eric"))
@@ -1050,7 +1134,10 @@ import SwiftUI
     let defaults=UserDefaults.standard,prior=defaults.object(forKey:"voicePort")
     defer{defaults.set(prior,forKey:"voicePort")}
     defaults.set(String(c.root.port!),forKey:"voicePort")
+    // Keep the migration fixture offline even when cloud voices are available.
     story.art[0].external=true;story.art[0].ttsModel="mock";story.art[0].ttsID="river"
+    precondition(!story.art[0].standardMandarinVoice)
+    try story.castEnsemble(allowCloud:false)
     story.parts[0].shots[0].caption="林舟：你好\n小鱼：再见"
     story.exportStems=true
     let d=Director()
@@ -1059,7 +1146,8 @@ import SwiftUI
     try await d.soundtrack(opts)
     print("PASS voice renders")
     let before=d.book.parts[0].shots[0].lines!
-    precondition(before.count==2 && before[1].file.pathExtension=="wav")
+    precondition(before.count==2 && before[1].file.pathExtension=="aiff")
+    precondition(d.book.art.allSatisfy{$0.standardMandarinVoice && $0.bridge==nil})
     precondition(before.allSatisfy{$0.audit != nil && $0.owner != nil && $0.edition != nil})
     try Data("changed".utf8).write(to:before[0].file)
     try await d.voiceShot(0,0)
@@ -1076,11 +1164,15 @@ import SwiftUI
     do {_=try cutTest.conformed(0..<1);fatalError("dialogue trimmed")}catch is Issue{}
     clips[0].low-=1
     clips[0].style="日系动画";clips[0].effect="金属碰撞";clips[0].hit=2
+    clips[0].extraSounds=[FoleyCue(effect:"雨声",hit:0),FoleyCue(effect:"脚步",hit:clips[0].length/2)]
+    cutTest.parts[0].shots[0].lineGains=["0|林舟：你好":75]
     cutTest.parts[0].montage=clips
     let savedCut=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(cutTest))
     precondition(savedCut.parts[0].montage==clips)
     let rendered=try await SeriesMix.export(savedCut,0..<1,burn:true)
     let check=rendered.deletingLastPathComponent().appendingPathComponent("成片质检.txt")
+    let cues=try String(contentsOf:rendered.deletingLastPathComponent().appendingPathComponent("台词与音效.txt"),encoding:.utf8)
+    precondition(cues.contains("单句音量 75%") && cues.contains("脚步") && cues.contains("金属碰撞") && cues.contains("对白避让开启"))
     precondition(FileManager.default.fileExists(atPath:check.path))
     print("PASS editing room protected speech, retained layout, effect, styled captions and final mix")
     let dir=try await SeriesMix.export(d.book,0..<1,burn:false).deletingLastPathComponent()
@@ -1097,7 +1189,7 @@ import SwiftUI
     }
     let sub=try String(contentsOf:dir.appendingPathComponent("字幕.srt"),encoding:.utf8)
     precondition(files.contains{$0.hasPrefix("小鱼-")} && files.contains{$0.hasPrefix("林舟-")} && files.contains("音效.m4a") && !sub.contains("小鱼") && sub.contains("再见"))
-    print("PASS mixed local and external voices, single retake, stems, subtitles")
+    print("PASS unverified external voice replaced, single retake, stems, subtitles")
 }
 
 @MainActor func testCastRecovery(_ c:Client,_ catalog:Catalog)async throws {
@@ -1128,7 +1220,7 @@ import SwiftUI
     precondition(existing.shots[0].hasSuffix("周姨 · 灰色围裙 · 全身标准图\n"+ScreenLanguage.rule) && existing.shots[0].contains(Looks.defaultPreset.1))
     let graph=try obj(existing.api!)
     let encoder=graph["4"] as! Obj
-    precondition((encoder["inputs"] as! Obj)["text"] as? String==existing.shots[0])
+    precondition((encoder["inputs"] as! Obj)["prompt"] as? String==existing.shots[0] && existing.workflowCalls?.last?.delivery?.verified==true)
     d.book.art[1].image=nil;d.book.art[1].pendingImage=existing.id
     let before=try await c.get("counts")
     try await d.run(s,rows:rows)
@@ -1592,7 +1684,17 @@ func testQualityPolicy()throws {
     var low=Inspection(verdict:"fail",reason:"背景亮度变化",correction:"固定亮度",issues:["detail"])
     let borderline=SecondReview(identity:18,action:17,props:17,continuity:17,image:15,minorOnly:true,usable:true,blockers:[],reason:"轻微光差",addressed:["detail"])
     try low.reconcile(borderline)
-    precondition(!low.approved && low.secondOpinion?.total==84)
+    precondition(low.approved && low.secondOpinion?.total==84)
+    let exact=SecondReview(identity:17,action:16,props:16,continuity:16,image:15,minorOnly:true,usable:true,blockers:[],reason:"背景轻微偏暖",addressed:["detail"])
+    let below=SecondReview(identity:17,action:16,props:16,continuity:15,image:15,minorOnly:true,usable:true,blockers:[],reason:"背景偏暖",addressed:["detail"])
+    var atLimit=Inspection(verdict:"fail",reason:"背景亮度变化",correction:"固定亮度",issues:["detail"])
+    var belowLimit=atLimit,criticalAtLimit=atLimit
+    criticalAtLimit.reason="错人开口"
+    try atLimit.reconcile(exact);try belowLimit.reconcile(below);try criticalAtLimit.reconcile(exact)
+    precondition(atLimit.approved && exact.total==80 && atLimit.strictReason=="背景亮度变化")
+    precondition(!belowLimit.approved && below.total==79 && belowLimit.reason.contains("未达 80 分"))
+    precondition(!criticalAtLimit.approved && criticalAtLimit.reason.contains("关键缺陷"))
+    print("PASS 80 inclusive, 79 held, wrong speaker blocked even at threshold")
     var missing=Inspection(verdict:"fail",reason:"关键动作缺失",correction:"补动作",issues:["action","detail"])
     do {try missing.reconcile(borderline);fatalError("missing issue")}catch is Issue {}
     precondition(!missing.approved && missing.secondOpinion==nil)
@@ -2068,7 +2170,7 @@ func testH3Writing()throws {
         let graph=try obj(job.api!)
         precondition(job.portraitTargetText==d.book.portraitTarget(locked)?.text && job.shots[0].hasPrefix(job.portraitTargetText!))
         precondition(job.shots[0].contains("低饱和色彩") && job.shots[0].contains("交领") && job.picture==nil)
-        precondition(PromptDelivery.fields(graph,"4")?["text"] as? String==job.shots[0])
+        precondition(PromptDelivery.fields(graph,"4")?["prompt"] as? String==job.shots[0])
     }
     var asym=d.book
     asym.art[0].detail+="，右鬓一缕白发（自身右侧），右鬓垂一缕白发"

@@ -64,6 +64,68 @@ extension Drama {
     }
 }
 
+// A same-scene cut may change camera position. Only flag an actual pose
+// contradiction when the reviewed exit and both descriptions of the entry
+// are explicit. Never use unreviewed drafts or previous rejected takes.
+enum JoinPose:String {
+    case seated="坐姿",standing="站姿"
+    static func exit(_ reason:String,actor:String,pair:Bool)->Self? {
+        var found=Set<Self>()
+        for clause in reason.components(separatedBy:CharacterSet(charactersIn:"。；，,;\n")) {
+            let t=clause.clean
+            guard !["不","未","像是","疑似","模糊","难辨","转为","可能","应为","无法"].contains(where:t.contains) else{continue}
+            for pose in [Self.seated,.standing] {
+                let name="末帧"+actor+pose.rawValue
+                let shared="^末帧(?:两人|二人)(?:均为|都是|均|都)?(?:(?:朝向|表情|位置|动作)、){0,2}"+pose.rawValue+"(?:与收势符合|一致|保持不变)?$"
+                if t==name || (pair && t.range(of:shared,options:.regularExpression) != nil) {
+                    found.insert(pose)
+                }
+            }
+        }
+        return found.count==1 ? found.first:nil
+    }
+    static func entry(_ actor:String,link:String,opening:String)->Self? {
+        let who=NSRegularExpression.escapedPattern(for:actor)
+        let tag="(?:@\\["+who+"\\]|"+who+")"
+        func matches(_ text:String,_ pattern:String)->Bool {
+            text.range(of:pattern,options:[.caseInsensitive,.regularExpression]) != nil
+        }
+        let start=opening.clean
+        guard !["起身","起立","站起","坐下","落座","坐回","由坐","从坐","正要","准备","起来","将要","并非","不再","not standing","not seated","并未","由站","stands up","sits down","rises","gets up","sit down","standing up"].contains(where:(link+start).lowercased().contains) else{return nil}
+        let prefix=tag+"(?:红眼|仍|已|依旧|正|静静|保持|呈|含泪|双眼通红){0,2}"
+        func both(_ zh:String,_ en:String)->Bool {
+            matches(link,prefix+zh) && (matches(start,prefix+zh) || matches(start,tag+"\\s+"+en+"\\b") || matches(start,"\\b"+en+"\\s+"+tag))
+        }
+        let standing=both("(?:站姿|站立|站在|站于|立于)","(?:stands|standing)")
+        let seated=both("(?:坐姿|坐着|坐在|坐于|坐定)","(?:sits|seated|sitting)")
+        return standing==seated ? nil:(standing ? .standing:.seated)
+    }
+}
+
+extension Drama {
+    func entryConflict(_ e:Int,_ i:Int)->String? {
+        let r=parts[e].shots[i]
+        guard smartDispatch,sceneLock==true,!r.tail,r.firstFrame==nil,r.guideID==nil,r.start==0,
+              let link=r.link,["match","continue"].contains(link.transition),!ScreenReplay.requested(r.framePrompt),
+              let (n,j)=previousIndex(e,i),n==e,sameSet(e,j,i),acceptedShot(n,j),
+              let pair=reviewSource(e,i),let take=pair.prior.media,pair.prior.manualOK != take.id,
+              take.checkedJoin==reviewKey(n,j),let report=take.inspection,report.approved,
+              report.secondOpinion==nil else{return nil}
+        let old=identity(pair.prior),cast=identity(r)
+        let uniquePair=old.count==2 && !old.contains(where:{$0.groupRole}) && Set(old.map(\.name)).count==2
+        let prompt=r.captureOnly.framePrompt
+        let opening=(try? ShotCues.intervals(prompt,end:r.end))?.first.map{(prompt as NSString).substring(to:$0.marker.location)} ?? prompt
+        for person in cast where !person.groupRole && old.contains(where:{$0.id==person.id}) {
+            let name=person.name.clean
+            guard !name.isEmpty,!cast.contains(where:{$0.id != person.id && $0.name.contains(name)}),old.filter({$0.name==name}).count==1,cast.filter({$0.name==name}).count==1,
+                  let end=JoinPose.exit(report.reason,actor:name,pair:uniquePair),
+                  let start=JoinPose.entry(name,link:link.entry,opening:opening),start != end else{continue}
+            return "第 \(n+1) 集第 \(j+1) 镜已选片尾为\(name)\(end.rawValue)，第 \(i+1) 镜接续卡与开场均为\(start.rawValue)。请核对两镜交界，保留原姿势并补足转换动作，或在剧本明确跳时时修改接镜类型。"
+        }
+        return nil
+    }
+}
+
 import Accelerate
 
 // Hard-cut detection finds edit points, never a verdict. Use the presentation
