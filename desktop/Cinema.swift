@@ -162,7 +162,7 @@ struct CinemaSwitches:View {
                 Toggle("按嘴部动作对齐配音",isOn:Binding(get:{book.alignSpeech==true},set:{book.alignSpeech=$0}))
                 Toggle("智能选取有效片段",isOn:Binding(get:{book.smartCut==true},set:{book.smartCut=$0}))
             }
-            Text("逐句对齐台词时段，单人镜头结合嘴部动作和原声微调。多人同框以台词时段或手动标记为准。偏差写入剪辑决策。").font(.caption).foregroundStyle(.secondary)
+            Text("优先采用当前版本的开口帧。锁定片段可单独校准声音，字幕跟随录音停顿。合成后核对配音落点，口型存疑的句子写入质检报告。").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -571,22 +571,43 @@ extension Drama {
         return "Visible Mandarin articulation for later dubbing. Speaking turns: "+rows.joined(separator:", ")+". Only the active speaker moves their lips naturally, with short closures and pauses. Listeners react silently. Keep mouths at rest between turns."
     }
 
-    func alignedLines(_ r:Reel,_ lines:[DubLine])async throws->([Range<Int>],[String])? {
+    func alignedLines(_ r:Reel,_ lines:[DubLine],speech:[PostAudio.SpeechEnvelope?]?=nil)async throws->([Range<Int>],[String])? {
         let marked=lines.indices.map{r.vocalFrame($0)}
-        guard (alignSpeech==true || marked.contains(where:{$0 != nil})),r.editPiece?.locked != true,r.dialogueDelay==nil,r.tightDub != false else{return nil}
+        let pinned=marked.contains(where:{$0 != nil})
+        let explicit=pinned && r.editPiece?.syncMarks==true
+        if r.editPiece?.syncMarks==true && !pinned {return nil}
+        guard explicit || ((alignSpeech==true || pinned) && r.editPiece?.locked != true && r.dialogueDelay==nil && r.tightDub != false) else{return nil}
         let people=identity(r)
         let spans=alignSpeech==true ? SpeechTiming.turns(r,people,lines.map(\.who)):[Range<Int>?](repeating:nil,count:lines.count)
         guard spans.contains(where:{$0 != nil}) || marked.contains(where:{$0 != nil}) else{return nil}
         var lengths=[Int](),leads=[Int](),durations=[Double]()
-        for line in lines {
+        for (i,line) in lines.enumerated() {
             try Task.checkCancellation()
             let duration=try await AVURLAsset(url:line.file).load(.duration).seconds
             guard duration.isFinite,duration>0,duration<=Double(line.frames)/24+0.04 else{return nil}
             durations.append(duration)
-            leads.append(SpeechTiming.lead(line.file))
+            let envelope=speech?.count==lines.count ? speech?[i]:PostAudio.SpeechEnvelope.read(line.file)
+            if explicit,marked[i] != nil,envelope==nil {return nil}
+            leads.append(envelope?.leadFrames ?? SpeechTiming.lead(line.file))
             lengths.append(Int(ceil(duration*24)))
         }
-        let pinned=marked.contains(where:{$0 != nil})
+        if explicit {
+            var windows=[Range<Int>](),notes=[String]()
+            for i in lines.indices {
+                let line=lines[i]
+                let base=r.tightDub==true ? r.speechWindow(line,durations[i]).lowerBound:line.offset
+                let start=marked[i].map{$0-leads[i]} ?? base
+                let stop=start+lengths[i]
+                guard start >= (windows.last?.upperBound ?? 0),stop<=r.frames else{
+                    // Never truncate a word or push an unmarked neighbour.
+                    return nil
+                }
+                windows.append(start..<stop)
+                let mode=marked[i]==nil ? "未标记，沿用原位置":"按指定开口帧校准"
+                notes.append("第 "+String(i+1)+" 句 · "+mode+" · 镜内起声 "+String(start+leads[i])+" 帧")
+            }
+            return (windows,notes)
+        }
         var levels=[Double](),mouth=[Double?]()
         if !pinned,r.media != nil {
             do {
@@ -617,7 +638,9 @@ extension Drama {
                     detected[i]=SpeechTiming.confirmedMouth(mouth,cue:span.lowerBound,rise:rises[i],after:probe.floor,until:span.upperBound)
                 }
             }
-            let target=marked[i] ?? detected[i] ?? spans[i]?.lowerBound
+            let spoken=r.speechLines
+            let audioOnly=spoken.indices.contains(i) && SpeechTiming.offscreen(spoken[i])
+            let target=marked[i] ?? (audioOnly ? nil:(detected[i] ?? spans[i]?.lowerBound))
             targets.append(target.map{$0-leads[i]} ?? r.speechWindow(line,durations[i]).lowerBound)
         }
         guard var windows=SpeechTiming.place(targets,lengths,r.frames) else{return nil}

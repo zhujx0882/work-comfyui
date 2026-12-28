@@ -310,14 +310,15 @@ extension Reel {
         guard choice != nil,let f=vocalFrames?[markKey(i)],f>=start,f<end else{return nil}
         return f-start
     }
-    mutating func markVoice(_ i:Int,_ frame:Int?) {
+    mutating func markVoice(_ i:Int,_ frame:Int?,keepTiming:Bool=false) {
         guard choice != nil,speechLines.indices.contains(i) else{return}
         let key=markKey(i)
         if let frame {
             guard frame>=start,frame<end else{return}
             if vocalFrames==nil {vocalFrames=[:]}
             vocalFrames?[key]=frame
-            tightDub=true;dialogueDelay=nil
+            // A mark on a locked cut must not also move unmarked dialogue.
+            if !keepTiming && editPiece?.locked != true {tightDub=true;dialogueDelay=nil}
         }else{vocalFrames?[key]=nil}
     }
 }
@@ -329,6 +330,11 @@ private struct VoiceMarks:View {
     @State private var requested=false
     @State private var checks=[SpeechTiming.Check]()
     @State private var message=""
+    private var lockedTiming:Bool {
+        r.lines?.isEmpty==false && book.parts.contains { chapter in
+            chapter.montage?.contains{ $0.locked && $0.source==r.id && $0.take==r.choice }==true
+        }
+    }
     private func jump(_ label:String,_ offset:Int)->some View {
         Button(label+String(format:" %.2f 秒",Double(offset)/24)){seek(r.start+offset)}
             .help("跳到源片第 \(r.start+offset) 帧，仅定位，不改变配音")
@@ -366,11 +372,14 @@ private struct VoiceMarks:View {
                         Text(String(format:"%.2f 秒",Double(f)/24)).monospacedDigit()
                         Button("清除"){r.markVoice(i,nil)}
                     }
-                    Button(SpeechTiming.offscreen(line) ? "设为起声帧":"设为开口帧"){r.markVoice(i,frame)}
+                    Button(SpeechTiming.offscreen(line) ? "设为起声帧":"设为开口帧"){
+                        let keep=lockedTiming
+                        r.markVoice(i,frame,keepTiming:keep)
+                    }
                 }
                 if checks.indices.contains(i) {timing(checks[i])}
             }
-            Text("拖到人物刚开口的画面再标记。标记会替代统一延时，锁定的剪辑段请先解锁。").font(.caption).foregroundStyle(.secondary)
+            Text(lockedTiming ? "片段已锁定。先标记，再在剪辑时间线勾选「按开口帧校准配音和字幕」。未标记的句子保留原排点。":"拖到人物刚开口的画面再标记。标记会替代统一延时。").font(.caption).foregroundStyle(.secondary)
         }
         .onChange(of:r){_,_ in requested=false;checks=[];message=""}
         .task(id:requested){

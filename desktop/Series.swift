@@ -2031,7 +2031,7 @@ struct EpisodeCut:Codable,Equatable {
         if book.parts[e].shots.contains(where:{$0.included && $0.media?.job != nil && ($0.caption.clean.isEmpty || $0.usesGeneratedDub)}) {
             bytes.append(Data("location-speech-2".utf8))
         }
-        bytes.append(try encoder.encode([book.alignSpeech==true ? "4.50.29":"4.46.1",book.globalCaption ?? "",book.title,String(book.width),String(e)]))
+        bytes.append(try encoder.encode([book.alignSpeech==true ? "4.50.98-voice":"4.50.98",book.globalCaption ?? "",book.title,String(book.width),String(e)]))
         bytes.append(try encoder.encode(book.art.filter(\.vocal)))
         return SHA256.hash(data:bytes).map{String(format:"%02x",$0)}.joined()
     }

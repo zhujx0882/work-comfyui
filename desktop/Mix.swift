@@ -162,6 +162,21 @@ extension Chapter {
 }
 
 enum DialogueCheck {
+    // Read-only audit, including when editorial locks suppress auto placement.
+    static func review(_ shot:Reel,_ i:Int,role:ArtItem?,at onset:Int,span:Range<Int>?)->String? {
+        let rows=shot.speechLines
+        guard rows.indices.contains(i),!SpeechTiming.offscreen(rows[i]),role?.kind=="角色" else{return nil}
+        let pin=shot.vocalFrame(i)
+        let mark=pin ?? span?.lowerBound
+        guard let mark else{return "没有可核对的开口帧，请在精剪核对说话人并标记"}
+        let delta=onset-mark
+        if abs(delta)>3 {
+            let basis=pin==nil ? "分镜计划":"开口标记"
+            let state=shot.editPiece?.locked==true && shot.editPiece?.syncMarks != true ? "片段锁定，核对后可勾选按开口帧校准配音和字幕":"请到精剪核对开口帧"
+            return "镜内起声 "+String(onset)+" 帧，比"+basis+" "+String(mark)+" 帧"+(delta>0 ? "晚":"早")+String(abs(delta))+" 帧。"+state
+        }
+        return nil
+    }
     static func warning(_ row:Reel,source:Double,gain:Double,voiceLevel:Double)->String? {
         guard !row.caption.clean.isEmpty else{return nil}
         if row.lines?.isEmpty==false || row.voice != nil {
@@ -246,7 +261,7 @@ enum SeriesMix {
         var alreadyBurned=Set<UUID>()
         var inkNotes=[String](),verifyInk=[([Int],String,String)]()
         var decisions=Evo.editorial(book,range)
-        var speechWarnings=[String]()
+        var speechWarnings=[String](),probes=[DialogueProbe]()
         var soundChecks=["声音核对 · 音轨时长只表示素材覆盖范围，不能证明台词、音色或口型正确。"]
         var soundLog=["台词与音效 · 24 帧/秒 · 帧号从 0 开始，结束帧不含。区间为成片音轨位置，非逐字嘴型检测。"]
         var manifest=[[String:String]]()
@@ -345,7 +360,22 @@ enum SeriesMix {
                 if let lines=r.lines,!lines.isEmpty {
                     let plan=try book.partsForSpeech(r)
                     guard plan.map(\.key)==lines.map(\.key) else{throw Issue(part.name+" 第 \(i+1) 镜对白已更改，请先更新配音。")}
-                    let alignment=try await book.alignedLines(r,lines)
+                    guard lines.map(\.who)==plan.map(\.who),lines.map(\.text)==plan.map(\.text) else{
+                        throw Issue(soundID+" · 录音的角色或台词与当前剧本不一致，请更新逐句配音")
+                    }
+                    let envelopes=try lines.map{line in
+                        try Task.checkCancellation()
+                        return PostAudio.SpeechEnvelope.read(line.file)
+                    }
+                    let alignment=try await book.alignedLines(r,lines,speech:envelopes)
+                    let people=book.identity(r)
+                    let spans=SpeechTiming.turns(r,people,lines.map(\.who))
+                    if r.editPiece?.syncMarks==true && alignment==nil {
+                        speechWarnings.append(soundID+" · 开口标记缺失、无法识别起声或与剪点及相邻台词冲突。已保留原排点，请在精剪中核对。")
+                    }
+                    if r.editPiece?.useEmbedded==true && alignment != nil {
+                        speechWarnings.append(soundID+" · 原片自带的字幕无法随配音移动，请对照新 SRT 检查。")
+                    }
                     if let alignment {
                         decisions.append(contentsOf:alignment.1)
                         for note in alignment.1 where note.contains("请复核") {
@@ -375,17 +405,43 @@ enum SeriesMix {
                         let duration=try await AVURLAsset(url:line.file).load(.duration).seconds
                         let end=min(window.upperBound,window.lowerBound+max(1,Int(ceil(duration*24))))
                         if level>0 && part.voiceLevel>0 {windows.append((frames+window.lowerBound)..<(frames+end))}
-                        let head=alignment==nil ? 0:min(max(0,end-window.lowerBound-1),SpeechTiming.lead(line.file))
+                        let speech=envelopes[number]
+                        let head=min(max(0,end-window.lowerBound-1),speech?.leadFrames ?? 0)
+                        let tail=min(end,window.lowerBound+(speech.map{Int(ceil($0.end*24))} ?? window.count))
+                        let utterance=soundID+" · 第 "+String(number+1)+" 句 · "+(role?.name ?? "旁白")
+                        if let speech {
+                            if level>0 && part.voiceLevel>0 {
+                                probes.append(DialogueProbe(name:utterance,file:line.file,frame:frames+window.lowerBound,speech:speech))
+                            }
+                        }else{speechWarnings.append(utterance+" · 未能确定有效起声，请检查静音或音频格式")}
                         let slot=plan[number]
                         let voice=line.recordedSource ?? slot.bridge?.id ?? slot.voice
                         let version=line.edition.map{" v"+String($0)} ?? ""
                         let channel=(role?.name ?? "旁白")+" · "+voice+version+" · "+slot.mood
-                        let timing="\(frames+window.lowerBound+head)–\(frames+end) 帧 · 设定语速 \(slot.rate) · 单句音量 \(Int((r.lineGain(number)*100).rounded()))%"
+                        let timing="\(frames+window.lowerBound+head)–\(frames+tail) 帧 · 设定语速 \(slot.rate) · 单句音量 \(Int((r.lineGain(number)*100).rounded()))%"
                         let detail="第 \(number+1) 句 · "+channel+" · "+timing+" · "+line.text
                         soundLog.append(detail);soundChecks.append("    "+detail)
                         if level<=0 {speechWarnings.append(soundID+" · 第 \(number+1) 句配音音量为零")}
-                        if let alignment {soundLog.append(alignment.1[number])}
-                        cues+=PostAudio.captions(line.text,time(frames+window.lowerBound+head).seconds,time(frames+end).seconds,line.file,lead:Double(head)/24)
+                        if let alignment {
+                            soundLog.append(alignment.1[number])
+                            soundChecks.append("    "+alignment.1[number])
+                        }
+                        let onset=window.lowerBound+head
+                        if let mark=r.vocalFrame(number) {
+                            soundChecks.append("    镜内标记 \(mark) 帧 · 实际起声 \(onset) 帧 · 偏差 \(onset-mark) 帧")
+                        }else if r.speechLines.indices.contains(number),!SpeechTiming.offscreen(r.speechLines[number]),role?.kind=="角色" {
+                            soundChecks.append("    未标记人物开口，分镜时段只能用于估算。")
+                        }
+                        let review=DialogueCheck.review(r,number,role:role,at:onset,span:spans[number])
+                        if let review {
+                            soundChecks.append("    "+review)
+                            speechWarnings.append(utterance+" · "+review)
+                        }
+                        let parts=PostAudio.captions(line.text,start.seconds,time(frames+end).seconds,speech)
+                        cues+=parts
+                        for part in parts {
+                            soundChecks.append("    "+Subtitle.stamp(part.start)+" – "+Subtitle.stamp(part.end)+" · "+part.text)
+                        }
                     }
                 }else if let u=r.voice {
                     let (dest,param)=try actor(r.speakerID,manual:true)
@@ -394,9 +450,17 @@ enum SeriesMix {
                         let duration=try await AVURLAsset(url:u).load(.duration).seconds
                         guard duration.isFinite,duration>0,duration<=Double(r.frames)/24+0.04 else{throw Issue("录音超出本镜")}
                         window=r.speechWindow(DubLine(text:r.caption,file:u,key:"",offset:0,frames:r.frames),duration)
-                        cues+=Subtitle.split(r.caption,from:time(frames+window.lowerBound).seconds,to:time(frames+window.upperBound).seconds)
+                        // Subtitle placement is derived below from the actual inserted recording.
                     }
                     let start=time(frames+window.lowerBound)
+                    if !r.caption.clean.isEmpty {
+                        let speech=PostAudio.SpeechEnvelope.read(u)
+                        cues+=PostAudio.captions(r.caption,start.seconds,time(frames+window.upperBound).seconds,speech)
+                        if let speech,part.voiceLevel>0 {probes.append(DialogueProbe(name:soundID,file:u,frame:frames+window.lowerBound,speech:speech))}
+                        if speech==nil || r.speechLines.count>1 {
+                            speechWarnings.append(soundID+" · 整镜录音无法核对逐句开口，请试听或改用逐句配音")
+                        }
+                    }
                     soundLog.append("导入配音 · \(frames+window.lowerBound)–\(frames+window.upperBound) 帧")
                     windows.append((frames+window.lowerBound)..<(frames+window.upperBound))
                     param.setVolume(Float(part.voiceLevel*(book.art.first{$0.id==r.speakerID}?.volume ?? 1)),at:start)
@@ -433,7 +497,7 @@ enum SeriesMix {
                 let ins=AVMutableVideoCompositionInstruction()
                 ins.timeRange=CMTimeRange(start:at,duration:time(r.frames));ins.layerInstructions=[layer]
                 instructions.append(ins)
-                if r.lines?.isEmpty != false,!(r.tightDub==true && r.voice != nil),!r.caption.clean.isEmpty {cues+=Subtitle.split(r.caption,from:at.seconds,to:time(frames+r.frames).seconds)}
+                if r.lines?.isEmpty != false,r.voice==nil,!r.caption.clean.isEmpty {cues+=Subtitle.split(r.caption,from:at.seconds,to:time(frames+r.frames).seconds)}
                 for j in firstCue..<cues.count {
                     if r.editPiece?.useEmbedded==true {alreadyBurned.insert(cues[j].id)}
                     let custom=r.editPiece?.style ?? "继承"
@@ -503,7 +567,7 @@ enum SeriesMix {
         try JSONEncoder().encode(manifest).write(to:folder.appendingPathComponent("时间线.json"),options:.atomic)
         try JSONEncoder().encode(CutRecord(title:title,goal:goal,captions:cues)).write(to:folder.appendingPathComponent("剪辑.json"),options:.atomic)
         if book.exportStems==true {try await writeStems(stems,frames:frames,folder:folder)}
-        try await PostCheck.write(output,frames,manifest,cues,folder,speechWarnings:speechWarnings)
+        try await PostCheck.write(output,frames,manifest,cues,folder,speechWarnings:speechWarnings,probes:probes)
         let report=folder.appendingPathComponent("成片质检.txt")
         let initial=try String(contentsOf:report,encoding:.utf8)
         guard try range.map({try source.parts[$0].mixInputs()})==before else{throw Issue("剪辑期间视频或声音素材发生变化，请核对后重新合成。")}

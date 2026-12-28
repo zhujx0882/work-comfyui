@@ -17,6 +17,8 @@ struct EditPiece:Codable,Equatable,Identifiable {
     var high:Int
     var locked=false,mute=false,style="继承",music="跟随剧情",effect="无",hit=0,transition="继承",note=""
     var keepInk:Bool?,useEmbedded:Bool?
+    // Explicit opt-in: leave picture cuts locked while using exact per-take voice marks.
+    var syncMarks:Bool?
     // Explicit offline cut. A different neighbour or source version invalidates it.
     var cutBefore:UUID?
     // The first cue stays in effect/hit so old timelines need no migration.
@@ -167,31 +169,160 @@ enum PostAudio {
             bus[offset+j]+=wave*min(1,Double(n-j)/200)
         }
     }
-    static func captions(_ text:String,_ start:Double,_ end:Double,_ file:URL,lead:Double=0)->[Subtitle] {
-        let fallback=Subtitle.split(text,from:start,to:end)
-        guard end-start>1.25,let mark=text.firstIndex(where:{"，。！？；,".contains($0)}),
-              let input=try? AVAudioFile(forReading:file),input.length>0,input.length<6000000,
-              let buf=AVAudioPCMBuffer(pcmFormat:input.processingFormat,frameCapacity:AVAudioFrameCount(input.length)),
-              (try? input.read(into:buf)) != nil,let d=buf.floatChannelData?[0] else{return fallback}
-        let a=String(text[...mark]),b=String(text[text.index(after:mark)...]).clean
-        guard a.count>=3,b.count>=2 else{return fallback}
-        let hz=input.processingFormat.sampleRate,n=Int(buf.frameLength),step=max(1,Int(hz*0.02))
-        let target=Double(n)*Double(a.count)/Double(text.count)
-        var best=0.0001,at=0
-        for i in stride(from:Int(hz*0.5),to:n-Int(hz*0.5),by:step) where abs(Double(i)-target)<hz*0.35 {
-            var power=0.0
-            for k in i..<(i+step*3) {power+=Double(d[k]*d[k])}
-            let value=power/Double(step*3)+abs(Double(i)-target)/hz*0.00005
-            if value<best {at=i;best=value}
+    // The caller passes the insertion point, not the storyboard cue. Silence
+    // is part of the recording even for a manually placed or locked clip.
+    struct SpeechEnvelope {
+        var start:Double
+        var end:Double
+        var gaps:[Range<Double>]
+        var leadFrames:Int {Int((start*24).rounded())}
+        static func read(_ file:URL)->Self? {
+            guard let input=try? AVAudioFile(forReading:file),input.length>0,
+                  input.length<=6_000_000,input.processingFormat.channelCount<=8,
+                  let buf=AVAudioPCMBuffer(pcmFormat:input.processingFormat,frameCapacity:AVAudioFrameCount(input.length)),
+                  (try? input.read(into:buf)) != nil,let d=buf.floatChannelData else{return nil}
+            let hz=buf.format.sampleRate,n=Int(buf.frameLength),step=max(1,Int((hz/100).rounded()))
+            guard hz>=8000,n>=3*step else{return nil}
+            var power=[Double]()
+            for i in stride(from:0,to:n,by:step) {
+                let stop=min(i+step,n)
+                var maximum=0.0
+                for channel in 0..<Int(buf.format.channelCount) {
+                    var sum=0.0
+                    for k in i..<stop {let sample=Double(d[channel][k*buf.stride]);sum+=sample*sample}
+                    maximum=max(maximum,sum/Double(stop-i))
+                }
+                power.append(maximum)
+            }
+            // Ignore isolated clicks. Keep soft consonants either side of a vowel.
+            let threshold=max(0.000003,min(0.0001,(power.max() ?? 0)*0.0008))
+            var groups=[Range<Int>]()
+            for i in power.indices where power[i]>=threshold {
+                if let last=groups.last,i-last.upperBound<3 {groups[groups.count-1]=last.lowerBound..<(i+1)}
+                else{groups.append(i..<(i+1))}
+            }
+            groups.removeAll{$0.count<2}
+            guard let first=groups.first,let last=groups.last else{return nil}
+            func time(_ i:Int)->Double {Double(min(n,i*step))/hz}
+            let gaps=zip(groups,groups.dropFirst()).compactMap{a,b -> Range<Double>? in
+                guard b.lowerBound-a.upperBound>=8 else{return nil}
+                return time(a.upperBound)..<time(b.lowerBound)
+            }
+            return Self(start:time(first.lowerBound),end:time(last.upperBound),gaps:gaps)
         }
-        let split=start+Double(at)/hz-lead
-        guard at>0,split-start>0.3,end-split>0.5 else{return fallback}
-        return Subtitle.split(a,from:start,to:split)+Subtitle.split(b,from:split,to:end)
+    }
+    static func captions(_ text:String,_ start:Double,_ end:Double,_ speech:SpeechEnvelope?)->[Subtitle] {
+        guard !text.clean.isEmpty,end>start else{return []}
+        guard let speech else{return Subtitle.split(text,from:start,to:end)}
+        let lo=start+speech.start,hi=min(end,start+speech.end)
+        guard hi>lo else{return Subtitle.split(text,from:start,to:end)}
+        var clauses=[String](),phrase=""
+        for c in text {
+            if let last=phrase.last,"，。！？；,!?;…".contains(last),!"，。！？；,!?;…」”’".contains(c),
+               phrase.contains(where:{$0.isLetter || $0.isNumber}) {
+                clauses.append(phrase);phrase=""
+            }
+            phrase.append(c)
+        }
+        if !phrase.isEmpty {clauses.append(phrase)}
+        let weights=clauses.map{max(1,$0.filter{$0.isLetter || $0.isNumber}.count)}
+        let total=Double(weights.reduce(0,+))
+        var result=[Subtitle](),pending="",weight=0,cursor=lo
+        for (i,part) in clauses.enumerated() {
+            pending+=part;weight+=weights[i]
+            guard i+1<clauses.count else{break}
+            let target=lo+(hi-lo)*Double(weight)/total
+            var best:Range<Double>?,cost=min(0.68,(hi-lo)*0.20)
+            for gap in speech.gaps {
+                let left=start+gap.lowerBound,right=start+gap.upperBound
+                guard left-cursor>=0.38,hi-right>=0.38 else{continue}
+                let mismatch=abs((left+right)*0.5-target)-min(0.12,(right-left)*0.4)
+                if mismatch<cost {cost=mismatch;best=left..<right}
+            }
+            guard let gap=best else{continue}
+            // Never reveal the next phrase during an intentional dramatic pause.
+            result+=Subtitle.split(pending,from:cursor,to:min(gap.lowerBound+0.08,gap.upperBound))
+            cursor=gap.upperBound;pending=""
+        }
+        result+=Subtitle.split(pending,from:cursor,to:hi)
+        return result
+    }
+}
+
+// Confirm the actual recording is audible at its scheduled frame in the AAC
+// deliverable. Never use similarity with the noisy on-set mix to identify a face.
+struct DialogueProbe {
+    let name:String,file:URL,frame:Int
+    let speech:PostAudio.SpeechEnvelope
+    private static func samples(_ asset:AVAsset,_ track:AVAssetTrack,_ start:CMTime,_ n:Int)async throws->[Float] {
+        let reader=try AVAssetReader(asset:asset)
+        let output=AVAssetReaderTrackOutput(track:track,outputSettings:[
+            AVFormatIDKey:kAudioFormatLinearPCM,AVLinearPCMIsFloatKey:true,AVLinearPCMBitDepthKey:32,
+            AVNumberOfChannelsKey:1,AVSampleRateKey:24000])
+        guard reader.canAdd(output) else{throw Issue("无法读取声音")}
+        reader.add(output)
+        reader.timeRange=CMTimeRange(start:start,duration:CMTime(value:Int64(n),timescale:24000))
+        guard reader.startReading() else{throw Issue("无法解码声音")}
+        defer{if reader.status == .reading {reader.cancelReading()}}
+        var samples=[Float](repeating:0,count:n)
+        while let block=output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard let data=CMSampleBufferGetDataBuffer(block) else{continue}
+            let seconds=CMTimeSubtract(block.presentationTimeStamp,start).seconds
+            guard seconds.isFinite,abs(seconds)<60 else{continue}
+            let index=Int((seconds*24000).rounded()),skip=max(0,-index),dst=max(0,index)
+            let length=min(CMBlockBufferGetDataLength(data)/4-skip,n-dst)
+            if length>0 {
+                let status=samples.withUnsafeMutableBytes{bytes in
+                    CMBlockBufferCopyDataBytes(data,atOffset:skip*4,dataLength:length*4,destination:bytes.baseAddress!.advanced(by:dst*4))
+                }
+                if status != noErr {throw Issue("声音采样失败")}
+            }
+        }
+        guard reader.status == .completed else{throw Issue("声音采样不完整")}
+        return samples
+    }
+    static func match(_ ref:[Float],_ mix:[Float],expected:Int)->Int? {
+        // 24 kHz / 24 fps = 1,000 samples per frame. Allow rounding in
+        // resampling. Only diagnose whole-frame shifts, never retime from them.
+        let indices=stride(from:0,to:ref.count,by:6)
+        var energy:Float=0
+        for i in indices {energy+=ref[i]*ref[i]}
+        guard energy>0.0001 else{return nil}
+        var best:Float=0.50,shift:Int?
+        for delta in [0]+(1...18).flatMap({[-$0,$0]}) {
+            for fine in [0,-1,1,-2,2] {
+                let offset=expected+1000*delta+fine
+                guard offset>=0,offset+ref.count<=mix.count else{continue}
+                var sum:Float=0,power:Float=0
+                for i in indices {
+                    let x=mix[i+offset]
+                    sum+=x*ref[i];power+=x*x
+                }
+                guard power>0.0001 else{continue}
+                let score=sum/sqrt(power*energy)
+                if score>best {best=score;shift=delta}
+            }
+            if delta==0 && best>=0.8 {break}
+        }
+        return shift
+    }
+    func verify(_ mix:AVAsset,_ track:AVAssetTrack)async throws->Int? {
+        let asset=AVURLAsset(url:file)
+        guard let input=try await asset.loadTracks(withMediaType:.audio).first else{return nil}
+        let lead=Int((speech.start*24000).rounded())
+        let a=CMTimeAdd(try await input.load(.timeRange).start,CMTime(value:Int64(lead),timescale:24000))
+        let n=min(12000,Int((speech.end-speech.start)*24000))
+        guard n>=480 else{return nil}
+        let ref=try await Self.samples(asset,input,a,n)
+        let whereAt=frame*1000+lead,begin=max(0,whereAt-18004)
+        let mixSamples=try await Self.samples(mix,track,CMTime(value:Int64(begin),timescale:24000),n+whereAt-begin+18004)
+        return Self.match(ref,mixSamples,expected:whereAt-begin)
     }
 }
 
 enum PostCheck {
-    static func write(_ url:URL,_ frames:Int,_ rows:[[String:String]],_ cues:[Subtitle],_ folder:URL,speechWarnings:[String]=[])async throws {
+    static func write(_ url:URL,_ frames:Int,_ rows:[[String:String]],_ cues:[Subtitle],_ folder:URL,speechWarnings:[String]=[],probes:[DialogueProbe]=[])async throws {
         let asset=AVURLAsset(url:url)
         var lines=["成片质检 · 24 fps · "+String(frames)+" 帧"],issues=speechWarnings
         var end=0.0
@@ -222,6 +353,20 @@ enum PostCheck {
             lines.append(String(format:"混音 RMS %.1f dBFS · 采样峰值 %.1f dBFS",10*log10(max(1e-12,sum/Double(n))),20*log10(max(1e-6,peak))))
             if peak>=0.999 {issues.append("峰值接近满幅，请检查削波")}
             if peak<0.001 {issues.append("音轨近乎静音")}
+            var matched=0
+            for probe in probes {
+                try Task.checkCancellation()
+                do {
+                    if let shift=try await probe.verify(asset,a) {
+                        if abs(shift)<=1 {matched+=1}
+                        else {issues.append(probe.name+" · 混音与录音落点相差 "+String(shift)+" 帧，请复听")}
+                    }else{issues.append(probe.name+" · 混音中未可靠匹配到录音，请复听音量与起声")}
+                }catch{
+                    try Task.checkCancellation()
+                    issues.append(probe.name+" · 未能回读配音，请复听")
+                }
+            }
+            if !probes.isEmpty {lines.append("成片配音起点抽检 \(matched)/\(probes.count) 句在 1 帧内 · 不代表逐字口型通过")}
         }else{issues.append("无音轨，请确认是否为静默片")}
         let gen=AVAssetImageGenerator(asset:asset)
         gen.maximumSize=CGSize(width:160,height:160)
@@ -273,6 +418,19 @@ struct EditingRoom:View {
             guard let i=next.firstIndex(where:{$0.id==c.id}) else{return}
             next[i][keyPath:path]=value;apply(next)
         })
+    }
+    private func pendingSync(_ c:EditPiece)->Bool {
+        guard c.syncMarks != true,let shot=reel(c),shot.choice==c.take,
+              c.locked || shot.dialogueDelay != nil,let lines=shot.lines else{return false}
+        return lines.indices.contains{shot.vocalFrame($0) != nil}
+    }
+    private func syncEpisode() {
+        var next=clips
+        let indices=next.indices.filter{pendingSync(next[$0])}
+        guard !indices.isEmpty else{return}
+        for i in indices {next[i].syncMarks=true}
+        apply(next)
+        info="已启用 \(indices.count) 段开口标记 · 合成时校准，保留画面剪点，可撤销"
     }
     private func move(_ id:String,_ target:Int)->Bool {
         var next=clips
@@ -353,6 +511,15 @@ struct EditingRoom:View {
     private func inspector(_ c:EditPiece)->some View {
         VStack(alignment:.leading,spacing:9){
             Toggle("锁定片段",isOn:field(\.locked,c))
+            if let r=reel(c),let lines=r.lines,!lines.isEmpty {
+                let count=lines.indices.filter{r.vocalFrame($0) != nil}.count
+                if c.locked || r.dialogueDelay != nil || c.syncMarks==true {
+                    Toggle("按开口帧校准配音和字幕",isOn:Binding(get:{c.syncMarks==true},set:{field(\.syncMarks,c).wrappedValue=$0}))
+                        .disabled(count==0 && c.syncMarks != true)
+                    Text(count==0 ? "在精剪中逐句设定开口帧。":"本段已标记 \(count)/\(lines.count) 句。只移动标记过的对白，保留画面剪点。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Group{
                 Picker("画内文字",selection:Binding(get:{c.useEmbedded==true ? 2:(c.keepInk==true ? 1:0)},set:{v in
                     var next=clips
@@ -426,7 +593,15 @@ struct EditingRoom:View {
                 }
             }
             if !clips.isEmpty {
-                Text("当前剪辑   "+String(clips.count)+" 段  ·  "+String(format:"%.2f 秒",Double(clips.reduce(0){$0+$1.length})/24)).font(.headline)
+                HStack {
+                    Text("当前剪辑   "+String(clips.count)+" 段  ·  "+String(format:"%.2f 秒",Double(clips.reduce(0){$0+$1.length})/24)).font(.headline)
+                    let pending=clips.filter(pendingSync).count
+                    if pending>0 {
+                        Button("本集按开口标记校准 · \(pending) 段"){syncEpisode()}
+                            .help("仅移动锁定或手动延时片段中已标记的对白与字幕。遇到对白重叠或超出片长时保留原排点，写入成片质检。")
+                            .disabled(d.queueing(s))
+                    }
+                }
                 let c=clips[index]
                 if part.montage != nil && (try? part.conformed())==nil {
                     Text("拍摄素材已变动，请重置时间线后重新选段。").foregroundStyle(.orange)

@@ -60,6 +60,7 @@ import ImageIO
     try await testGalleryShotsAndExport()
     try testPipelineUpgrade()
     try testEpisodeAudioAndCut()
+    try await testDubSync()
     try await testLateDialogueStem()
     // 一键修复经 Studio.perform 调用时 busy 已为 true，不能再被 busy 守卫自拦。
     let guardDirector=Director(),guardStudio=Studio()
@@ -1700,4 +1701,65 @@ private func testLateDialogueStem()async throws {
         precondition((i+2400..<i+4800).contains{abs(c[$0])>0.03})
     }
     print("PASS sparse dialogue stems keep full duration, silent gaps and four onsets")
+}
+
+func testDubSync() async throws {
+    let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+    defer{try? FileManager.default.removeItem(at:dir)}
+    let url=dir.appendingPathComponent("分句.wav")
+    let format=AVAudioFormat(standardFormatWithSampleRate:24000,channels:1)!
+    let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:72000)!
+    buffer.frameLength=72000
+    for i in 0..<72000 {
+        let active=(6000..<19200).contains(i) || (25200..<38400).contains(i) || (45600..<64200).contains(i)
+        buffer.floatChannelData![0][i]=active ? Float(sin(Double(i)*0.12)*0.15):0
+    }
+    do{let output=try AVAudioFile(forWriting:url,settings:format.settings);try output.write(from:buffer)}
+    let envelope=PostAudio.SpeechEnvelope.read(url)
+    let text="我先走。你留下，等我回来。"
+    let cues=PostAudio.captions(text,1,4,envelope)
+    precondition(cues.map(\.text).joined()==text && cues.count==3)
+    precondition(abs(cues[0].start-1.25)<0.015 && abs(cues[1].start-2.05)<0.015 && abs(cues[2].start-2.9)<0.015)
+    precondition(cues[2].end<3.70 && cues[0].end<cues[1].start)
+    let ref=(0..<2000).map{Float(sin(Double($0*$0)*0.001))}
+    let mix=[Float](repeating:0,count:6000)+ref
+    precondition(DialogueProbe.match(ref,mix,expected:6000)==0)
+    precondition(DialogueProbe.match(ref,mix,expected:1000)==5)
+    precondition(DialogueProbe.match(ref,Array(repeating:0,count:9000),expected:0)==nil)
+    let role=ArtItem(name:"甲"),take=Take(url:url,signature:"test")
+    var r=Reel(caption:"甲：你好。",start:0,end:120,takes:[take],choice:take.id)
+    let dub=DubLine(who:role.id,text:"你好。",file:url,key:"",offset:39,frames:72)
+    r.markVoice(0,29);r.dialogueDelay=0
+    r.editPiece=EditPiece(source:r.id,take:take.id,low:0,high:120,locked:true)
+    let book=Drama(art:[role],alignSpeech:true)
+    let locked=try await book.alignedLines(r,[dub])
+    precondition(locked==nil && DialogueCheck.review(r,0,role:role,at:39,span:nil)?.contains("晚10 帧")==true)
+    r.editPiece?.syncMarks=true
+    let repaired=try await book.alignedLines(r,[dub])
+    precondition(repaired?.0==[23..<95])
+    precondition(DialogueCheck.review(r,0,role:role,at:29,span:nil)==nil)
+    r.markVoice(0,110)
+    let impossible=try await book.alignedLines(r,[dub])
+    precondition(impossible==nil)
+    r.markVoice(0,2)
+    let beforeCut=try await book.alignedLines(r,[dub])
+    precondition(beforeCut==nil)
+    r.caption="甲：你好。\n甲：听得见吗？"
+    r.end=200;r.editPiece?.high=200
+    let next=DubLine(who:role.id,text:"听得见吗？",file:url,key:"",offset:104,frames:72)
+    r.markVoice(0,42)
+    let conflict=try await book.alignedLines(r,[dub,next])
+    precondition(conflict==nil)
+    r.markVoice(0,29)
+    let partial=try await book.alignedLines(r,[dub,next])
+    precondition(partial?.0==[23..<95,104..<176])
+    let silent=try await book.alignedLines(r,[dub,next],speech:[nil,envelope])
+    precondition(silent==nil)
+    r.choice=UUID()
+    let stale=try await book.alignedLines(r,[dub,next])
+    precondition(stale==nil)
+    r.caption="甲（画外音）：你好。"
+    precondition(DialogueCheck.review(r,0,role:role,at:90,span:5..<55)==nil)
+    print("PASS locked take opt-in, audible boundaries, three clauses, drift, missing audio and off-screen speech")
 }
