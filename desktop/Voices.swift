@@ -10,6 +10,7 @@ struct DubLine:Codable,Equatable {
     var offset:Int
     var frames:Int
     var audit:SpeechAudit?,edition:Int?,owner:UUID?,repaired:Bool?
+    var recordedSource:String?
 }
 struct SpokenPart {
     var who:UUID?
@@ -529,9 +530,11 @@ struct DubEditor:View {
             }catch{d.failure=error.localizedDescription}
         }
     }
+    private var importedLines:Bool {r.voice != nil && r.voiceKey==nil && r.lines?.isEmpty==false}
     private func row(_ n:Int,_ words:String,_ part:SpokenPart?,_ span:Range<Int>?)->some View {
         let role=d.book.art.first{$0.id==part?.who}
-        let voice=part?.bridge?.id ?? part?.voice ?? "待分配"
+        let recorded=r.lines.flatMap{$0.indices.contains(n) && $0[n].key==part?.key ? $0[n].recordedSource:nil}
+        let voice=recorded ?? part?.bridge?.id ?? part?.voice ?? "待分配"
         let speed=percent(\.lineSpeeds,n),gain=percent(\.lineGains,n)
         return VStack(alignment:.leading,spacing:6) {
             Text(String(n+1)+" · "+words).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
@@ -542,21 +545,23 @@ struct DubEditor:View {
                     Text("缺少开口时段").foregroundStyle(.orange)
                 }else if part != nil {Text("仅配音")}
             }.font(.caption).foregroundStyle(.secondary)
-            ViewThatFits {
+            if importedLines {
+                Stepper("音量 \(gain.wrappedValue)%",value:gain,in:0...100,step:5)
+            }else {ViewThatFits {
                 HStack {controls(n,speed,gain)}
                 VStack(alignment:.leading){controls(n,speed,gain)}
-            }
+            }}
             if let lines=r.lines,lines.indices.contains(n),lines[n].key==part?.key {
                 HStack {
                     Button("试听"){audition(lines[n],n)}
                     Button("停止"){player?.stop()}
                     Button("导出原音…"){save(lines[n],n)}
-                    Button("单句重配"){update(n)}
+                    if !importedLines {Button("单句重配"){update(n)}}
                 }.controlSize(.small)
             }else{
                 HStack {
                     Text("待更新配音").font(.caption).foregroundStyle(.secondary)
-                    if r.lines != nil {Button("单句重配"){update(n)}.controlSize(.small)}
+                    if r.lines != nil && !importedLines {Button("单句重配"){update(n)}.controlSize(.small)}
                 }
             }
         }.padding(9).frame(maxWidth:.infinity,alignment:.leading)
@@ -584,8 +589,8 @@ struct DubEditor:View {
                 ForEach(Array(r.speechLines.enumerated()),id:\.offset){ n, words in
                     row(n,words,plan.indices.contains(n) ? plan[n]:nil,spans.indices.contains(n) ? spans[n]:nil)
                 }
-                Text("情绪和语速调整后请更新配音。音量在试听和合成时生效，导出原音保留录制电平。开口为分镜计划，实际口型请到精剪核对。").font(.caption)
-            }.disabled(r.voice != nil && r.voiceKey==nil).onDisappear{player?.stop()}
+                Text(importedLines ? "本镜已导入逐句配音。可试听、调音量或导出。需要重新生成时，先移除配音。":"情绪和语速调整后请更新配音。音量在试听和合成时生效，导出原音保留录制电平。开口为分镜计划，实际口型请到精剪核对。").font(.caption)
+            }.disabled(r.voice != nil && r.voiceKey==nil && !importedLines).onDisappear{player?.stop()}
         }
         HStack{
             Button("更新本镜配音"){update(nil)}.disabled(r.voice != nil && r.voiceKey==nil)
@@ -639,6 +644,7 @@ enum CloudVoice {
             try input.fileHandleForWriting.close()
             let result=output.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
+            if result==Data("QUEUE_UNAVAILABLE".utf8){throw Issue("优云已连接，但无法确认绘图队列状态。未开始配音，请检查 ComfyUI 就绪状态后重试。")}
             if result==Data("GPU_BUSY".utf8){throw Issue("优云队列忙或剩余显存不足 7 GiB，请等视频任务结束再配音。")}
             guard proc.terminationStatus==0,result.count>44 else{throw Issue("优云配音未返回音频，请核对 SSH 连接和模型部署。")}
             return result

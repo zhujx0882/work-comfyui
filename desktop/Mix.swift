@@ -135,8 +135,80 @@ extension Reel {
     }
 }
 
+extension Chapter {
+    // Only the selected source affects reuse. Include the file number so an
+    // atomic replacement of equal size and timestamp is visible too.
+    func mixInputs() throws -> [String] {
+        var files=[URL]()
+        if let music {files.append(music)}
+        for shot in shots where shot.included {
+            files += [shot.media?.url,shot.effect].compactMap{$0}
+            if shot.lines?.isEmpty != false,let voice=shot.voice {files.append(voice)}
+            files += (shot.lines ?? []).map(\.file)
+        }
+        return try files.map{file in
+            let a=try FileManager.default.attributesOfItem(atPath:file.path)
+            return [file.path,String(describing:a[.systemFileNumber]),String(describing:a[.size]),
+                    String((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)].joined(separator:"|")
+        }
+    }
+    var sourceDialogueShots:[Int] {
+        shots.indices.compactMap{i in
+            let r=shots[i]
+            return r.included && r.media != nil && !r.caption.clean.isEmpty && r.voice==nil &&
+                (r.lines ?? []).isEmpty ? i+1:nil
+        }
+    }
+}
+
+enum DialogueCheck {
+    static func warning(_ row:Reel,source:Double,gain:Double,voiceLevel:Double)->String? {
+        guard !row.caption.clean.isEmpty else{return nil}
+        if row.lines?.isEmpty==false || row.voice != nil {
+            return voiceLevel>0 ? nil:"已配置配音，但本集配音音量为零"
+        }
+        guard gain>0 else{return "台词只有字幕，原声已静音且没有独立配音"}
+        guard source>0 else{return "有台词但剪入范围内没有原声音轨，也没有独立配音"}
+        let length=Double(row.frames)/24
+        if source+0.1<length {
+            return String(format:"原声覆盖 %.2f / %.2f 秒，核对缺句和有意留白",source,length)
+        }
+        return "使用片内原声，未逐字核验。请试听错词、额外人声和角色音色"
+    }
+}
+
 enum SeriesMix {
     static func time(_ frames:Int)->CMTime {CMTime(value:Int64(frames),timescale:24)}
+    static func writeStems(_ stems:[String:AVMutableCompositionTrack],frames:Int,folder:URL)async throws {
+        let fm=FileManager.default
+        let dir=folder.appendingPathComponent("独立音轨")
+        try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+        let silence=dir.appendingPathComponent("pad.wav")
+        // A tail-only pad makes AVFoundation stretch the AAC track across long
+        // gaps before late dialogue. Keep the whole timeline clocked, in chunks.
+        let padSeconds=30
+        try ReferenceMedia.wav(Data(count:32000*padSeconds)).write(to:silence)
+        defer{try? fm.removeItem(at:silence)}
+        let silenceAsset=AVURLAsset(url:silence)
+        guard let pad=try await silenceAsset.loadTracks(withMediaType:.audio).first else{throw Issue("无法对齐音轨")}
+        let total=time(frames)
+        for (name,source) in stems where !source.segments.isEmpty {
+            let sub=AVMutableComposition()
+            guard let stem=sub.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid),
+                  let padding=sub.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw Issue("创建分轨失败")}
+            try stem.insertTimeRange(CMTimeRange(start:.zero,duration:source.timeRange.end),of:source,at:.zero)
+            for start in stride(from:0,to:frames,by:24*padSeconds) {
+                let length=time(min(frames-start,24*padSeconds))
+                try padding.insertTimeRange(CMTimeRange(start:.zero,duration:length),of:pad,at:time(start))
+            }
+            guard let encoder=AVAssetExportSession(asset:sub,presetName:AVAssetExportPresetAppleM4A) else{throw Issue("分轨编码失败")}
+            let file=dir.appendingPathComponent(name+".m4a")
+            do{try await encoder.export(to:file,as:.m4a)}catch{throw Issue(name+" 分轨编码失败 "+String(describing:error))}
+            let duration=try await AVURLAsset(url:file).load(.duration)
+            guard abs(duration.seconds-total.seconds)<0.08 else{throw Issue(name+String(format:" 分轨时长 %.3f 秒，与时间线 %.3f 秒不符",duration.seconds,total.seconds))}
+        }
+    }
+
     static func export(_ source:Drama,_ range:Range<Int>,burn:Bool,root:URL=CutRecord.root)async throws ->URL {
         guard !range.isEmpty,range.lowerBound>=0,range.upperBound<=source.parts.count,
               let size=VideoFormat(rawValue:source.width)?.size else{throw Issue("请核对导出范围与画幅")}
@@ -145,6 +217,7 @@ enum SeriesMix {
                 guard source.acceptedShot(e,i) else{throw Issue("第 \(e+1) 集第 \(i+1) 镜仍需复核，未导出。请先检查候选片与接镜。")}
             }
         }
+        let before=try range.map{try source.parts[$0].mixInputs()}
         let book=try source.conformed(range)
         let scratch=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:true)
@@ -174,6 +247,7 @@ enum SeriesMix {
         var inkNotes=[String](),verifyInk=[([Int],String,String)]()
         var decisions=Evo.editorial(book,range)
         var speechWarnings=[String]()
+        var soundChecks=["声音核对 · 音轨时长只表示素材覆盖范围，不能证明台词、音色或口型正确。"]
         var soundLog=["台词与音效 · 24 帧/秒 · 帧号从 0 开始，结束帧不含。区间为成片音轨位置，非逐字嘴型检测。"]
         var manifest=[[String:String]]()
         var sequence=["集序,镜序,段序,成片入帧,成片出帧不含,原片入帧,原片出帧不含,动作,候选编号"]
@@ -227,9 +301,11 @@ enum SeriesMix {
                 let cut=CMTimeRange(start:CMTimeAdd(vr.start,time(r.start)),duration:time(r.frames))
                 guard CMTimeRangeGetEnd(cut)<=CMTimeRangeGetEnd(vr) else{throw Issue("镜头长度不足")}
                 try video.insertTimeRange(cut,of:v,at:at)
+                var sourceSeconds=0.0
                 if !(r.usesGeneratedDub && t.job != nil),let a=try await asset.loadTracks(withMediaType:.audio).first {
                     let overlap=CMTimeRangeGetIntersection(try await a.load(.timeRange),otherRange:cut)
                     if overlap.duration.seconds>0 {
+                        sourceSeconds=overlap.duration.seconds
                         var ranges=[overlap]
                         if r.guardLocationSound(t) {
                             let plan=try await LocationSpeech.plan(t.url,overlap:overlap,origin:cut.start,allowAudience:r.scriptedAudience)
@@ -241,6 +317,14 @@ enum SeriesMix {
                             try sound.insertTimeRange(span,of:a,at:CMTimeAdd(at,CMTimeSubtract(span.start,cut.start)))
                         }
                     }
+                }
+                let sourceIndex=source.parts[e].shots.firstIndex{$0.id==r.id} ?? i
+                let soundID="第 \(e+1) 集第 \(sourceIndex+1) 镜 · 段 \(i+1) · 成片 \(frames)–\(frames+r.frames) 帧"
+                let kind=(r.lines?.isEmpty==false ? "逐句配音":r.voice != nil ? "整镜配音":r.caption.clean.isEmpty ? "无台词":"片内原声")
+                soundChecks.append(soundID+" · "+kind+" · 原声 "+String(Int(gain*100))+"%")
+                if let warning=DialogueCheck.warning(r,source:sourceSeconds,gain:gain,voiceLevel:part.voiceLevel) {
+                    speechWarnings.append(soundID+" · "+warning)
+                    soundChecks.append("    "+warning)
                 }
                 let firstCue=cues.count
                 let firstWindow=windows.count
@@ -293,11 +377,13 @@ enum SeriesMix {
                         if level>0 && part.voiceLevel>0 {windows.append((frames+window.lowerBound)..<(frames+end))}
                         let head=alignment==nil ? 0:min(max(0,end-window.lowerBound-1),SpeechTiming.lead(line.file))
                         let slot=plan[number]
-                        let voice=slot.bridge?.id ?? slot.voice
+                        let voice=line.recordedSource ?? slot.bridge?.id ?? slot.voice
                         let version=line.edition.map{" v"+String($0)} ?? ""
                         let channel=(role?.name ?? "旁白")+" · "+voice+version+" · "+slot.mood
-                        let timing="\(frames+window.lowerBound+head)–\(frames+end) 帧 · 语速 \(slot.rate) · 单句音量 \(Int((r.lineGain(number)*100).rounded()))%"
-                        soundLog.append("第 \(number+1) 句 · "+channel+" · "+timing+" · "+line.text)
+                        let timing="\(frames+window.lowerBound+head)–\(frames+end) 帧 · 设定语速 \(slot.rate) · 单句音量 \(Int((r.lineGain(number)*100).rounded()))%"
+                        let detail="第 \(number+1) 句 · "+channel+" · "+timing+" · "+line.text
+                        soundLog.append(detail);soundChecks.append("    "+detail)
+                        if level<=0 {speechWarnings.append(soundID+" · 第 \(number+1) 句配音音量为零")}
                         if let alignment {soundLog.append(alignment.1[number])}
                         cues+=PostAudio.captions(line.text,time(frames+window.lowerBound+head).seconds,time(frames+end).seconds,line.file,lead:Double(head)/24)
                     }
@@ -416,32 +502,12 @@ enum SeriesMix {
         try ("\u{feff}"+sequence.joined(separator:"\r\n")).write(to:folder.appendingPathComponent("片段分镜表-24fps.csv"),atomically:true,encoding:.utf8)
         try JSONEncoder().encode(manifest).write(to:folder.appendingPathComponent("时间线.json"),options:.atomic)
         try JSONEncoder().encode(CutRecord(title:title,goal:goal,captions:cues)).write(to:folder.appendingPathComponent("剪辑.json"),options:.atomic)
-        if book.exportStems==true {
-            let dir=folder.appendingPathComponent("独立音轨")
-            try fm.createDirectory(at:dir,withIntermediateDirectories:true)
-            let silence=dir.appendingPathComponent("pad.wav")
-            try ReferenceMedia.wav(Data(count:32000)).write(to:silence)
-            defer{try? fm.removeItem(at:silence)}
-            let silenceAsset=AVURLAsset(url:silence)
-            guard let pad=try await silenceAsset.loadTracks(withMediaType:.audio).first else{throw Issue("无法对齐音轨")}
-            let total=time(frames)
-            for (name,source) in stems where !source.segments.isEmpty {
-                let sub=AVMutableComposition()
-                guard let stem=sub.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid),
-                      let padding=sub.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid) else{throw Issue("创建分轨失败")}
-                try stem.insertTimeRange(CMTimeRange(start:.zero,duration:source.timeRange.end),of:source,at:.zero)
-                let length=CMTimeMinimum(total,time(12))
-                try padding.insertTimeRange(CMTimeRange(start:.zero,duration:length),of:pad,at:CMTimeSubtract(total,length))
-                guard let encoder=AVAssetExportSession(asset:sub,presetName:AVAssetExportPresetAppleM4A) else{throw Issue("分轨编码失败")}
-                let file=dir.appendingPathComponent(name+".m4a")
-                do{try await encoder.export(to:file,as:.m4a)}catch{throw Issue(name+" 分轨编码失败 "+String(describing:error))}
-                let duration=try await AVURLAsset(url:file).load(.duration)
-                guard abs(duration.seconds-total.seconds)<0.08 else{throw Issue(name+" 分轨时长异常")}
-            }
-        }
+        if book.exportStems==true {try await writeStems(stems,frames:frames,folder:folder)}
         try await PostCheck.write(output,frames,manifest,cues,folder,speechWarnings:speechWarnings)
         let report=folder.appendingPathComponent("成片质检.txt")
         let initial=try String(contentsOf:report,encoding:.utf8)
+        guard try range.map({try source.parts[$0].mixInputs()})==before else{throw Issue("剪辑期间视频或声音素材发生变化，请核对后重新合成。")}
+        try soundChecks.joined(separator:"\n").write(to:folder.appendingPathComponent("声音核对.txt"),atomically:true,encoding:.utf8)
         let heading=inkNotes.contains(where:{$0.contains("待复核")}) ? "画内文字待复核":"画内文字检查"
         let text=initial+"\n\n"+heading+"\n"+inkNotes.joined(separator:"\n").replacingOccurrences(of:"待复检",with:"已复检")
         try text.write(to:report,atomically:true,encoding:.utf8)
@@ -450,7 +516,7 @@ enum SeriesMix {
         }
         let musicFlag=range.contains{book.parts[$0].music != nil} ? "配乐":"无配乐"
         let flags=musicFlag+" · "+(burn && !overlay.isEmpty ? "压制字幕":"未新增压制字幕")
-        let summary=["智能剪辑工作室 4.46",title,flags,"版本 "+String(folder.lastPathComponent.prefix(8)),"发布版.mp4 可直接预览。母版.mp4 为字幕和色调处理前的混音版。","外部剪辑可导入母版、字幕.srt 和可选独立音轨。分轨为干声，需将母版静音后再混音。","片段分镜表以 24 帧为基准，出帧不含。请先核对成片质检。"]
+        let summary=["智能剪辑工作室",title,flags,"版本 "+String(folder.lastPathComponent.prefix(8)),"发布版.mp4 可直接预览。母版.mp4 为字幕和色调处理前的混音版。","外部剪辑可导入母版、字幕.srt 和可选独立音轨。分轨为干声，需将母版静音后再混音。","片段分镜表以 24 帧为基准，出帧不含。请先核对成片质检。"]
         try summary.joined(separator:"\n").write(to:folder.appendingPathComponent("交付说明.txt"),atomically:true,encoding:.utf8)
         committed=true
         return output

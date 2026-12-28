@@ -14,6 +14,12 @@ struct QwenStill:Codable,Equatable {
     // ComfyUI skips the unconditional branch at CFG 1.
     static let cfg=2.0
     let negative:String
+    // Local provenance only. The encoder receives negative, never the critique.
+    var feedback:StillFeedback?
+    init(base:String,feedback:StillFeedback?) {
+        self.feedback=feedback
+        negative=base+(feedback.map{"\n"+$0.line} ?? "")
+    }
     init(_ extra:String?=nil,avoid:[String]=[]) {
         let value=String((extra ?? "").clean.prefix(160))
         negative=[Self.defects,value,avoid.joined(separator:"、")].filter{!$0.isEmpty}.joined(separator:"\n")

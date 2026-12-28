@@ -36,6 +36,18 @@ struct StudioViewport<Content:View>:View {
         }.background(graphite)
     }
 }
+extension Issue {
+    // Only let the user's queued redraws run alongside an unchanged,
+    // unrelated receipt. Never retire that receipt or change power guards.
+    func canYield(_ book:Drama,receipts:[Project]?)->Bool {
+        guard deferredBatch==book.id,let receipts else{return false}
+        if receipts.isEmpty {return true}
+        guard let priorReceipts,Set(receipts.map(\.receiptKey))==priorReceipts else{return false}
+        let local=Set(book.parts.flatMap(\.shots).flatMap{$0.relatedJobs+($0.repairAudit ?? []).map(\.job)}
+                      + book.art.compactMap(\.pendingImage))
+        return receipts.allSatisfy{$0.flowProject != book.id && !local.contains($0.id) && $0.guideRecipe==nil}
+    }
+}
 private struct SingleCaptureButton:View {
     @ObservedObject var d:Director
     @ObservedObject var s:Studio
@@ -83,6 +95,7 @@ struct EditDesk:View {
     @AppStorage("desk.rightSize") var rw=440.0
     @State private var anchor:Double?
     @State private var promptList=false
+    @State private var previewTake:UUID?
     var part:Chapter {d.book.parts[e]}
     func handle(_ width:Binding<Double>,_ factor:Double,_ minW:Double,_ maxW:Double)->some View {
         RoundedRectangle(cornerRadius:3).fill(iris.opacity(0.35)).frame(width:4).padding(.horizontal,4)
@@ -101,7 +114,7 @@ struct EditDesk:View {
                 Spacer()
                 if d.step==2,part.shots.indices.contains(d.focus){
                     let i=d.focus
-                    if s.busy || d.automated || d.productionLine.contains(part.shots[i].id) {
+                    if d.queueing(s) || d.productionLine.contains(part.shots[i].id) {
                         InlineOrder(d:d,s:s,line:d.productionLine,orders:[ProductionOrder(d.book,.video(SingleCapture(d.book,e,i)))],label:"排队"+(part.shots[i].takes.isEmpty ? "拍摄":"重拍")+"第 \(i+1) 镜").id(part.shots[i].id)
                     }else{SingleCaptureButton(d:d,s:s,e:e,i:i).id(part.shots[i].id)}
                 }
@@ -109,7 +122,7 @@ struct EditDesk:View {
                 Button(right ? "收起参数":"展开参数"){right.toggle()}
             }
             if promptList {
-                EpisodePrompts(d:d,e:e,open:$promptList).disabled(s.busy || d.automated).frame(height:layout.deskHeight)
+                EpisodePrompts(d:d,e:e,open:$promptList,readOnly:d.queueing(s)).frame(height:layout.deskHeight)
             }else{
             GeometryReader{geo in
                 let lmax=max(160,min(320,geo.size.width*0.23))
@@ -147,7 +160,7 @@ struct EditDesk:View {
                             Text("镜头 \(i+1)   /   "+r.scene).font(.headline).lineLimit(2).help(r.scene)
                             GeometryReader { canvas in
                             Group {
-                            if let t=r.media {
+                            if let t=(d.queueing(s) ? r.takes.first(where:{$0.id==previewTake}):nil) ?? r.media {
                                 DeskPreview(r:r,i:i,url:t.url,width:d.book.width).id(t.id)
                             }else if let url=r.firstFrame ?? d.book.pictures(r).first?.image {
                                 AssetThumbnail(file:ExhibitAsset(url:url,label:"参考图"),pixels:1920)
@@ -159,7 +172,13 @@ struct EditDesk:View {
                                 HStack{
                                     ForEach(r.takes.indices,id:\.self){j in
                                         let take=r.takes[j]
-                                        Button((take.id==r.choice ? "✓ ":"")+"版本 \(j+1)"){d.book.parts[e].shots[i].chooseTake(take.id)}.disabled(s.busy || d.automated || r.job != nil).help(take.styleUsed ?? "历史版本")
+                                        if d.queueing(s) {
+                                            Button((take.id==(previewTake ?? r.choice) ? "▶ ":"")+"预览版本 \(j+1)"){previewTake=take.id}
+                                                .help("只切换预览，保留当前选片")
+                                        }else{
+                                            Button((take.id==r.choice ? "✓ ":"")+"版本 \(j+1)"){d.book.parts[e].shots[i].chooseTake(take.id)}
+                                                .disabled(r.job != nil).help(take.styleUsed ?? "历史版本")
+                                        }
                                     }
                                 }
                             }
@@ -170,12 +189,14 @@ struct EditDesk:View {
                         if right {
                             handle($rw,-1,380,rmax)
                             ScrollView(.vertical){
-                                ReelPanel(d:d,s:s,r:$d.book.parts[e].shots[i],e:e,i:i).id(r.id).disabled(s.busy || d.automated).frame(width:rightWidth-30,alignment:.leading).padding(6)
+                                ReelPanel(d:d,s:s,r:$d.book.parts[e].shots[i],e:e,i:i).id(r.id).frame(width:rightWidth-30,alignment:.leading).padding(6)
                             }.frame(width:rightWidth,height:geo.size.height).clipped()
                         }
                     }
                 }.frame(width:geo.size.width,height:geo.size.height,alignment:.topLeading).clipped()
             }.frame(height:layout.deskHeight).clipped()
+            .onChange(of:d.focus){_,_ in previewTake=nil}
+            .onChange(of:d.queueing(s)){_,_ in previewTake=nil}
             }
             if track {TrackStrip(director:d,chapter:part).fixedSize(horizontal:false,vertical:true).clipped().background(surface)}
         }
@@ -717,8 +738,149 @@ private struct CostStrip:View {
     }
 }
 
+// Every command owns the original user selection. Never read the focused
+// episode, current sheet or the next visible issue when its turn arrives.
+enum ProductionWork {
+    case redraw(FrameDecision,Int,Int,RedrawInput)
+    case accept(ImageDecision,Bool)
+    case guides(SingleCapture,String)
+    case reference([GuideRecipe],[String])
+    case views(ArtItem,PortraitView?,String,UUID?)
+    case audit(AssetAuditPlan,Bool)
+    case review(ArtItem)
+    case inspect(SingleCapture)
+    case repair(Set<UUID>,Set<UUID>)
+    var title:String {
+        switch self {
+        case .redraw(let row,let e,let i,_):return "第 \(e+1) 集第 \(i+1) 镜 · 重绘 "+row.label
+        case .accept(let choice,let resume):return choice.action+" · "+choice.title+(resume ? " · 复核本镜":"")
+        case .guides(let v,_):return "第 \(v.e+1) 集第 \(v.i+1) 镜 · 仅复核引导帧"
+        case .reference(let recipes,_):return (recipes.first?.title ?? "候选参考图")+" · \(recipes.count) 张"
+        case .audit(let plan,let repair):return (repair ? "复核并修复":"复核")+" · \(plan.count) 张标准图"
+        case .views(let a,let v,_,_):return a.name+" · "+(v?.rawValue ?? "补齐缺失视角")
+        case .review(let a):return "复核并锁定 · "+a.name
+        case .repair(let ids,_):return "集中修复并续拍 · \(ids.count) 镜"
+        case .inspect(let v):return "第 \(v.e+1) 集第 \(v.i+1) 镜 · 视频复核"
+        }
+    }
+    var frame:FrameDecision? {
+        switch self {
+        case .redraw(let r,_,_,_),.accept(.frame(let r,_,_),_):return r
+        default:return nil
+        }
+    }
+    var resource:UUID? {
+        switch self {
+        case .guides(let v,_),.inspect(let v):return v.shot.id
+        case .review(let a):return a.id
+        case .accept(.asset(let a),_):return a.id
+        default:return nil
+        }
+    }
+    func validate(_ b:Drama,jobs:[Project])throws {
+        switch self {
+        case .redraw(let row,let e,let i,let input):
+            try b.checkRedraw(row,e,i,jobs:jobs)
+            guard input.base.target==row.shot,try input.base.files.map(PictureReview.hash)==input.hashes else{
+                throw Issue("参考图已更新，请重新预览本帧。")
+            }
+        case .accept(let choice,_):
+            var copy=b
+            switch choice {
+            case .frame(let row,let e,let i):try copy.decideFrame(row,e,i,jobs:jobs)
+            case .asset(let a):try copy.decideAsset(a)
+            }
+        case .guides(let v,let scope):
+            guard b.parts.indices.contains(v.e),b.parts[v.e].id==v.chapter,
+                  b.parts[v.e].shots.indices.contains(v.i),b.parts[v.e].shots[v.i].id==v.shot.id,
+                  b.frameScope(v.e,v.i)==scope,
+                  ShotConcern.guideIDs(ShotConcern.collect(b),b).contains(v.shot.id)
+            else{throw Issue("引导帧已处理或镜头依赖已变化，请重新核对。")}
+        case .reference(let recipes,let hashes):
+            guard (1...5).contains(recipes.count),
+                  try recipes.flatMap(\.files).map(PictureReview.hash)==hashes else{throw Issue("候选图输入已变更，请重新选择。")}
+            for recipe in recipes {
+                if let id=recipe.target,let text=recipe.shotText {
+                    guard b.parts.contains(where:{$0.shots.contains(where:{$0.id==id && b.boardScene($0)==text && b.look($0)==recipe.style})})
+                    else{throw Issue("分镜提示词已更新，请重新选择参考图。")}
+                }
+                for input in recipe.sources {
+                    guard var actor=b.art.first(where:{$0.id==input.id}) else{throw Issue("参考资产已移除。")}
+                    if let variant=actor.variants?[recipe.style] {actor.image=variant}
+                    guard input.matches(actor) else{throw Issue("参考资产版本已更新，请重新选择。")}
+                }
+            }
+        case .audit(let plan,_):
+            guard plan.id==b.id,plan.style==b.style,plan.count>0 else{throw Issue("复核范围已变化。")}
+        case .views(let a,let view,let digest,let previous):
+            guard let current=b.art.first(where:{$0.id==a.id}),current.canMakeViews,!current.needsStandard,
+                  current.pendingImage==nil,let file=current.image,try PictureReview.hash(file)==digest,
+                  view.flatMap({b.viewRecord(current,$0)?.id})==previous else{
+                throw Issue("角色正面图或该视角已经更新，请重新核对。")
+            }
+            var expected=a
+            // An earlier angle can establish the shared style of this same base.
+            if expected.portraitStyle==nil {expected.portraitStyle=current.portraitStyle}
+            guard current==expected else{throw Issue("角色设定已变化，请重新选择。")}
+        case .review(let a):
+            guard !a.locked,a.image != nil,b.art.first(where:{$0.id==a.id})==a else{throw Issue("待复核标准图已更换或锁定。")}
+        case .repair(let ids,let assets):
+            let current=ShotConcern.collect(b).filter{ids.contains($0.id)}
+            guard !current.isEmpty,Set(current.flatMap(\.assets)).isSubset(of:assets) else{
+                throw Issue("待处理范围已变化，请重新核对。")
+            }
+        case .inspect(let v):
+            guard v.shot.media != nil else{throw Issue("没有可复核的选片。")}
+            _=try v.rows(b,checkDependencies:false)
+        }
+    }
+    @MainActor func perform(_ d:Director,_ s:Studio,order:UUID)async throws->String? {
+        switch self {
+        case .redraw(let row,let e,let i,let input):
+            return try await d.redrawMotionFrame(s,row,e,i,order:order,input:input)
+        case .accept(let choice,let resume):
+            try d.confirmImage(s,choice,order:order)
+            if resume,case .frame(let row,_,_)=choice {
+                try await d.reviewGuideBatch(s,project:row.project,ids:[row.shot],order:order)
+            }
+        case .guides(let v,_):
+            try await d.reviewGuideBatch(s,project:v.project,ids:[v.shot.id],order:order)
+            if !d.book.parts[v.e].shots[v.i].status.hasPrefix(ShotConcern.guideReady) {return d.message}
+        case .reference(let recipes,_):
+            try await d.createGuides(s,recipes)
+            if d.book.guides?.contains(where:\.pending)==true {throw Issue("候选图回执待核对，队列已暂停。")}
+        case .audit(let plan,let repair):
+            try await d.auditAssets(s,plan,repair:repair)
+            if let r=d.auditReport,!r.issues.isEmpty {return r.summary}
+        case .views(let a,let view,_,_):
+            let budget=d.viewBudget
+            defer {d.viewBudget=budget;s.monitorAfterInterruption()}
+            d.viewBudget=view==nil ? 10:2
+            try await d.completeViews(s,a.id,only:view)
+            if d.book.guides?.contains(where:\.pending)==true {throw Issue("角色视角回执待核对，请先核对原任务。")}
+            guard let actor=d.book.art.first(where:{$0.id==a.id}) else{return "角色已移除"}
+            let angles=view.map{[$0]} ?? PortraitView.allCases
+            if !angles.allSatisfy({angle in
+                guard let row=d.book.viewRecord(actor,angle) else{return false}
+                return d.book.viewReady(row,actor,angle)
+            }) {return d.message}
+        case .review(let a):
+            let out=try await d.autoRepairAndLock(s,ids:[a.id])
+            if let why=out.failed.first {return why}
+            d.message="已复核并锁定 · "+a.name
+        case .repair(let ids,_):
+            d.message=try await d.repairPendingConcerns(s,allowed:ids)
+            if ShotConcern.collect(d.book).contains(where:{ids.contains($0.id)}) {return d.message}
+        case .inspect(let v):
+            let result=try await d.check(s,v.e,v.i)
+            if !result.approved {return result.reason}
+        }
+        return nil
+    }
+}
+
 struct ProductionOrder:Identifiable {
-    enum Target {case image(ArtItem),video(SingleCapture)}
+    enum Target {case image(ArtItem),video(SingleCapture),work(ProductionWork)}
     let id=UUID()
     let project:UUID,style:String,title:String,target:Target
     let width:Int
@@ -726,18 +888,33 @@ struct ProductionOrder:Identifiable {
     var repairLimit=0
     var oneVersion=false
     var key:UUID {
-        switch target {case .image(let a):return a.id;case .video(let v):return v.shot.id}
+        switch target {case .image(let a):return a.id;case .video(let v):return v.shot.id;case .work(let work):return work.resource ?? id}
+    }
+    func overlaps(_ other:Self)->Bool {
+        guard project==other.project else{return false}
+        if key==other.key {return true}
+        guard case .work(let a)=target,case .work(let b)=other.target else{return false}
+        if let l=a.frame,let r=b.frame {return l.shot==r.shot && l.slot==r.slot && l.index==r.index}
+        switch (a,b) {
+        case (.views(let x,let u,_,_),.views(let y,let v,_,_)):
+            return x.id==y.id && (u==nil || v==nil || u==v)
+        case (.audit,.audit),(.repair,.repair):return true
+        case (.reference(let x,let u),.reference(let y,let v)):return x==y && u==v
+        default:return false
+        }
     }
     init(_ b:Drama,_ target:Target){
         self.target=target;project=b.id;style=b.style;width=b.width
         switch target {
+        case .work(let work):imageFormat=nil;title=work.title
         case .image(let a):imageFormat=b.quality(for:a.kind).format(a.kind).label;title=a.kind+" · "+a.name+(a.image==nil ? " · 新建":" · 重绘")
         case .video(let v):imageFormat=nil;title="第 \(v.e+1) "+(b.long ? "章":"集")+" · 第 \(v.i+1) 镜"+(v.resume != nil ? " · 续检首帧":v.shot.takes.isEmpty ? " · 拍摄":" · 重拍")
         }
     }
-    func validate(_ b:Drama,waiting:Bool=false)throws {
+    func validate(_ b:Drama,waiting:Bool=false,jobs:[Project]=[])throws {
         guard b.id==project,b.style==style,b.width==width else{throw Issue("项目、画风或画质已改变，请重新排队")}
         switch target {
+        case .work(let work):try work.validate(b,jobs:jobs)
         case .image(let a):
             guard imageFormat==b.quality(for:a.kind).format(a.kind).label,!a.locked,a.pendingImage==nil,b.art.first(where:{$0.id==a.id})==a else{throw Issue("资产已更新、锁定或有待核对的任务")}
         case .video(let v):
@@ -812,10 +989,11 @@ struct QueueSnapshot {
         if project==id {for key in order {if let row=ledger[key]{add(row)}}}
         return result
     }
-    @Published private(set) var pending=[ProductionOrder]()
-    @Published private(set) var running:ProductionOrder?
+    private weak var director:Director?
+    @Published private(set) var pending=[ProductionOrder]() {willSet {director?.objectWillChange.send()}}
+    @Published private(set) var running:ProductionOrder? {willSet {director?.objectWillChange.send()}}
     @Published private(set) var records=[String]()
-    @Published var paused=false
+    @Published var paused=false {willSet {director?.objectWillChange.send()}}
     #if TESTING
     var simulate:((ProductionOrder) async throws ->Void)?
     #endif
@@ -845,20 +1023,56 @@ struct QueueSnapshot {
         s.status=error.reason
         return true
     }
-    func contains(_ key:UUID)->Bool {running?.key==key || pending.contains{$0.key==key}}
+    var hasOrders:Bool {running != nil || !pending.isEmpty}
+    func contains(_ key:UUID)->Bool {
+        if running?.key==key || pending.contains(where:{$0.key==key}) {return true}
+        guard depth>0,let phase=ledger[key]?.phase else{return false}
+        return phase == .active || phase == .waiting
+    }
+    func containsFrame(_ row:FrameDecision)->Bool {
+        func matches(_ item:ProductionOrder)->Bool {
+            guard case .work(let work)=item.target,let target=work.frame else{return false}
+            return row.project==target.project && row.shot==target.shot && row.slot==target.slot && row.index==target.index
+        }
+        return running.map(matches)==true || pending.contains(where:matches)
+    }
+    func contains(_ item:ProductionOrder)->Bool {
+        contains(item.key) || running?.overlaps(item)==true || pending.contains(where:{$0.overlaps(item)})
+    }
+    // Only the order actually dispatched by the pump can pass the busy gate.
+    func admits(_ id:UUID?)->Bool {
+        if let id {return running?.id==id}
+        return !hasOrders
+    }
+    func submit(_ work:ProductionWork,_ d:Director,_ s:Studio)throws {
+        try enqueue([ProductionOrder(d.book,.work(work))],d,s)
+    }
     func append(_ item:ProductionOrder)throws {
-        guard !contains(item.key) else{throw Issue("已经在队列中")}
+        guard running?.overlaps(item) != true,!pending.contains(where:{$0.overlaps(item)}) else{throw Issue("已经在队列中")}
         pending.append(item)
     }
     func cancel(_ id:UUID){pending.removeAll{$0.id==id}}
     func record(_ text:String){records=Array(([text]+records).prefix(30))}
+    func canContinueRedraws(after summary:Issue,book:Drama)->Bool {
+        guard summary.deferredBatch==book.id,!paused,running==nil,!pending.isEmpty else{return false}
+        return pending.allSatisfy{order in
+            guard order.project==book.id,case .work(let action)=order.target else{return false}
+            // Same-project frame work only. pump validates the live scope, file,
+            // dependencies and receipts again at execution, including after a redraw.
+            switch action {
+            case .redraw(let frame,_,_,_):return frame.project==book.id && !frame.accepted
+            case .guides(let capture,_):return capture.project==book.id
+            default:return false
+            }
+        }
+    }
     func pump(_ d:Director,_ s:Studio){
         guard !pumping else{return}
         pumping=true
         Task { @MainActor in
             defer {pumping=false;if pending.isEmpty {held.removeAll()}}
             while !pending.isEmpty && !paused {
-                if s.busy || d.automated || s.directing {
+                if s.busy || d.automated || d.reviewing || s.directing {
                     try? await Task.sleep(for:.milliseconds(400));continue
                 }
                 guard !s.pause,!d.stop,s.error.isEmpty,s.active==nil,s.pending==nil,s.preparingJob==nil else{
@@ -868,7 +1082,7 @@ struct QueueSnapshot {
                 if project != item.project {begin(item.project);end()}
                 plan(item.key,item.title)
                 do {
-                    try item.validate(d.book,waiting:true)
+                    try item.validate(d.book,waiting:true,jobs:s.jobs)
                     if case .video(let v)=item.target,let (e,i)=d.book.waitingForShot(v.e,v.i,held:held){
                         held.insert(item.key)
                         mark(item.key,.blocked,"等待第 "+String(e+1)+" 集第 "+String(i+1)+" 镜")
@@ -879,12 +1093,24 @@ struct QueueSnapshot {
                 running=item
                 var completed=false,skipped=false
                 s.perform(stage:"排队生成 · "+item.title,production:true){
-                    try item.validate(d.book)
+                    do {try item.validate(d.book,jobs:s.jobs)}
+                    catch {
+                        self.mark(item.key,.blocked,error.localizedDescription)
+                        self.record("跳过 · "+item.title+" · "+error.localizedDescription)
+                        skipped=true;return
+                    }
                     do {
                     #if TESTING
                     if let simulate=self.simulate {try await simulate(item);completed=true;return}
                     #endif
                     switch item.target {
+                    case .work(let work):
+                        if let why=try await work.perform(d,s,order:item.id) {
+                            guard s.active?.receipt==nil,s.preparingJob==nil,!s.pause,!d.stop else{throw Issue(why)}
+                            self.mark(item.key,.blocked,why)
+                            self.record("待核对 · "+item.title+" · "+why)
+                            skipped=true
+                        }else{completed=true}
                     case .image(let a):
                         d.boundNotice=nil
                         try await d.standard(s,id:a.id)
@@ -911,7 +1137,10 @@ struct QueueSnapshot {
                     record("完成 · "+item.title)
                 }else{
                     record("需核对 · "+item.title+" · "+(s.error.isEmpty ? s.status:s.error))
-                    paused=true
+                    // Stop any existing batch. Do not leave an empty queue
+                    // paused for the user's next, separately confirmed trial.
+                    if !pending.isEmpty || s.pause || d.stop {paused=true}
+                    break
                 }
             }
         }
@@ -1031,7 +1260,7 @@ private struct OrderPanel:View {
             if !issue.isEmpty {Text(issue).foregroundStyle(.orange)}
             Text("统计本批镜头、资产和手动排队项，同一项修复只计一次。退出应用会清空手动等待项。质检未通过、需修复或单个镜头异常时先跑完本批其余独立镜头，再到任务中心的「问题待处理」集中处理；依赖镜头暂缓，回执不明只核对不重发，手动暂停或停止立即生效。").font(.caption).foregroundStyle(.secondary)
         }.padding(20).frame(width:840,height:570)
-        .onAppear{chapter=d.episode;video=d.step==2}
+        .onAppear{chapter=d.viewedEpisode;video=d.step==2}
         .alert("加入生成队列？",isPresented:Binding(get:{confirm != nil},set:{if !$0{confirm=nil}}),presenting:confirm){item in
             Button("取消",role:.cancel){}
             Button("确认排队"){
@@ -1051,7 +1280,7 @@ struct OrderButton:View {
     @State private var show=false
     var body:some View {
         let q=line.snapshot(d.book.id)
-        let full=q.rows.isEmpty ? (s.busy ? "生成队列 · 处理中":"生成队列 · 空闲"):q.summary
+        let full=line.paused ? "队列暂停 · 等待 "+String(q.count(.waiting)):(q.rows.isEmpty ? (s.busy ? "生成队列 · 处理中":"生成队列 · 空闲"):q.summary)
         let compact="生成 \(q.count(.active)) · 等 \(q.count(.waiting)) · 阻 \(q.count(.blocked))"
         let tint:Color=(line.paused || q.count(.blocked)>0) ? .orange:iris
         return Button(action:{show.toggle()}){
@@ -1110,12 +1339,14 @@ struct InlineOrder:View {
 extension ProductionOrder {
     var summary:String {
         switch target {
+        case .work(let work):return work.title
         case .image(let a):return (imageFormat ?? "")+" · "+String(a.detail.prefix(65))
         case .video(let v):return v.shot.scene+" · "+String(v.shot.caption.prefix(80))
         }
     }
     @MainActor func unavailable(_ d:Director)->String? {
         switch target {
+        case .work:return nil
         case .image(let a):
             if a.locked {return "已锁定"}
             if a.kind=="声线" {return "仅音色"}
@@ -1132,14 +1363,17 @@ extension ProductionOrder {
 
 extension ProductionLine {
     func enqueue(_ batch:[ProductionOrder],_ d:Director,_ s:Studio,oneVersion:Bool=false)throws {
-        var keys=Set<UUID>()
+        guard !batch.isEmpty else{throw Issue("没有可排队的任务。")}
+        director=d
+        var checked=[ProductionOrder]()
         for item in batch {
             if oneVersion {
                 guard case .video(let v)=item.target,v.shot.qcRepair==nil || v.resume != nil,!v.shot.accepted else{throw Issue("试修仅适用于未验收且没有在途修复的镜头。")}
             }
-            guard !contains(item.key),keys.insert(item.key).inserted else{throw Issue(item.title+"已在队列中")}
+            guard !contains(item),!checked.contains(where:{$0.overlaps(item)}) else{throw Issue(item.title+"已在队列中")}
             if let reason=item.unavailable(d){throw Issue(item.title+" · "+reason)}
-            try item.validate(d.book,waiting:true)
+            try item.validate(d.book,waiting:true,jobs:s.jobs)
+            checked.append(item)
         }
         pending.append(contentsOf:batch.map{var order=$0;order.oneVersion=oneVersion;order.repairLimit=oneVersion ? 0:d.singleRepairLimit;return order})
         pump(d,s)

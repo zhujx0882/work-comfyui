@@ -3,6 +3,7 @@ import WebKit
 import UniformTypeIdentifiers
 
 @MainActor final class PublisherStore:ObservableObject {
+    var browseMovies=false
     static let root=Project.library.appendingPathComponent("发布中心")
     @Published var book=PostBook(file:root.appendingPathComponent("任务.json"))
     @Published var urls=[URL]()
@@ -10,6 +11,8 @@ import UniformTypeIdentifiers
     @Published var movie=true
     @Published var ai=true
     @Published var adapt=false
+    @Published var animationCategory=false
+    @Published var suggestedCover=true
     @Published var covers=[Destination:URL]()
     @Published var track=EditTrack.short
     @Published var intent="自然讨论"
@@ -105,6 +108,7 @@ import UniformTypeIdentifiers
         guard !busy,!files.isEmpty else{return}
         urls=files;self.movie=movie;covers.removeAll();cover=nil;brief=description
         targets=movie ? [.bili,.douyin,.red]:[.album]
+        animationCategory=false
         selected=movie ? .bili:.album
         status="";scheduled=false;drafts=[:];ai=true
     }
@@ -138,7 +142,13 @@ import UniformTypeIdentifiers
             let key=try await source.key()
             try book.validate(key,source.targets)
             status="正在本机准备画幅、封面和发布文件…"
-            let jobs=try await source.package(in:dir,key:key)
+            var jobs=try await source.package(in:dir,key:key)
+            for i in jobs.indices {
+                let target=jobs[i].target
+                jobs[i].animationCategory=target == .bili && animationCategory
+                jobs[i].suggestedCover=suggestedCover && (target == .bili || target == .douyin) &&
+                    source.cover == nil && source.customCovers[target] == nil
+            }
             try book.commit(jobs+book.jobs)
             status="已保存 "+String(jobs.count)+" 份发布包，请在发布队列核对。"
         }catch{
@@ -207,6 +217,10 @@ import UniformTypeIdentifiers
             }
         }catch{self.error=error.localizedDescription}
     }
+    func activeForm(for job:PostJob)->PostBrowser? {
+        guard let browser=browsers[job.target],browser.job?.id==job.id,browser.panel.isVisible else{return nil}
+        return browser
+    }
     func canTransfer(_ id:UUID)->Bool {
         !blocked && book.jobs.contains{$0.id==id && $0.stage == .review && !$0.confirmedByPage}
     }
@@ -262,6 +276,7 @@ import UniformTypeIdentifiers
     func distribute(_ jobs:[PostJob],autoSubmit:Bool=false){
         var seen=Set<Destination>()
         var loggedOut=[String]()
+        if status.contains("已保留待分发任务") {status=""}
         for job in jobs where job.actionable {
             if autoSubmit && logins[job.target == .album ? .red:job.target] == .no {
                 loggedOut.append(job.target.rawValue)
@@ -341,7 +356,7 @@ struct PostCenter:View {
                 Button(next == .sent ? "我已在平台提交":"确认取消本机任务"){store.change(job,next)}
             }
         }message:{
-            Text(batch.map{$0.target.rawValue+" · "+$0.copy.title}.joined(separator:"\n")+"\n"+(action == .review ? "请先核对以上账号、作品和文案。自动发布会按各网页当前设置，逐条点击「发布」或「立即投稿」，可能公开发布。同时选中小红书视频和图文时会发布两篇笔记。选择仅辅助上传则不会提交。":action == .sent ? "仅登记提交，审核状态以平台为准。":"只取消本机待办，不会撤销网页上传或投稿。"))
+            Text(batch.map{$0.target.rawValue+" · "+$0.copy.title}.joined(separator:"\n")+"\n"+(action == .review ? "请先核对以上账号、作品和文案。自动发布会核对视频 AI 声明，按发布包设置处理推荐封面和动画分区，并清理未选用的生活记录、记录、剪辑旧标签。图文标识请在网页核对。逐条点击「发布」或「立即投稿」，可能公开发布。同时选中小红书视频和图文时会发布两篇笔记。选择仅辅助上传则不会提交。":action == .sent ? "仅登记提交，审核状态以平台为准。":"只取消本机待办，不会撤销网页上传或投稿。"))
         }
         .alert("授权到点上传这份素材？",isPresented:Binding(get:{timerJob != nil},set:{if !$0{timerJob=nil}})){
             Button("返回",role:.cancel){}
@@ -397,6 +412,7 @@ struct PostCenter:View {
                 HStack{
                     Text("发布素材").font(.headline)
                     Spacer()
+                    Button("选择成片"){store.browseMovies=true;studio.tab=4}
                     Menu("最近生成"){
                         ForEach(studio.jobs.filter{$0.completed}.prefix(12)) {job in
                             Button(String((job.creationGoal ?? job.mode).prefix(28))+" · "+job.prefix){
@@ -428,6 +444,13 @@ struct PostCenter:View {
                     .disabled(store.refreshing || !store.book.jobs.contains{$0.canCheck})
                 Spacer()
                 Button("一键分发 · "+String(available.count)+" 个平台"){batch=available;action = .review}.solid().disabled(available.isEmpty || scope>1 || !query.clean.isEmpty)
+            }
+            ForEach(available.filter{store.logins[$0.target == .album ? .red:$0.target] == .no}) { job in
+                HStack {
+                    Label(job.target.rawValue+" 需要登录 · 已保留待分发任务",systemImage:"person.crop.circle.badge.exclamationmark")
+                    Spacer()
+                    Button("登录"+job.target.rawValue){store.browse(job.target)}
+                }.foregroundStyle(.orange)
             }
             DisclosureGroup("分发规则与定时说明") {
             Text("每个平台优先处理最早入队的一份。分发时可选自动发布，每条任务只提交一次。定时默认提醒，可单独开启上传辅助。定时公开请在平台内设置。").font(.callout).foregroundStyle(.secondary)
@@ -488,7 +511,14 @@ struct PostCenter:View {
             if let copy=store.drafts[store.selected], !copy.checks.isEmpty {
                 Text(copy.checks.joined(separator:" · ")).font(.caption).foregroundStyle(.orange)
             }
-            Toggle("在正文附上 AI 生成说明（还需核对平台标识）",isOn:$store.ai)
+            Toggle("正文附 AI 说明，自动发布视频时核对平台 AI 声明",isOn:$store.ai)
+            if store.targets.contains(.bili) {
+                Toggle("B 站投至动画分区，清理未选用的生活记录、记录、剪辑旧标签",isOn:$store.animationCategory)
+            }
+            if store.movie && !store.targets.isDisjoint(with:[.bili,.douyin]) {
+                Toggle("B 站和抖音缺封面时选用首张视频推荐帧",isOn:$store.suggestedCover)
+                Text("已指定封面时请在网页核对并选取发布包中的封面。").font(.caption).foregroundStyle(.secondary)
+            }
             HStack {
                 Toggle("定时提醒",isOn:$store.scheduled)
                 if store.scheduled {DatePicker("",selection:$store.due,in:Date()...,displayedComponents:[.date,.hourAndMinute]).labelsHidden()}
@@ -518,13 +548,24 @@ struct PostCenter:View {
                     Image(systemName:expanded==job.id ? "chevron.up":"chevron.down")
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            if expanded != job.id,job.stage == .review,let info=job.transfer,info.step == .uploading,let percent=info.percent {
+            if job.stage == .review,!job.confirmedByPage,let info=job.transfer,info.step == .needsInput {
+                HStack {
+                    Text(info.detail).foregroundStyle(.orange).textSelection(.enabled)
+                    Spacer()
+                    if let browser=store.activeForm(for:job) {
+                        Button("返回原投稿页"){browser.panel.makeKeyAndOrderFront(nil)}
+                    } else {
+                        Button("核对作品管理"){store.openManager(job.target)}
+                    }
+                }
+            }
+            if expanded != job.id,job.stage == .review,!job.confirmedByPage,let info=job.transfer,info.step == .uploading,let percent=info.percent {
                 ProgressView(value:Double(percent),total:100)
             }
             if expanded==job.id {
                 Divider()
                 Text(job.copy.title).textSelection(.enabled)
-            if job.stage == .review,let info=job.transfer {
+            if job.stage == .review,!job.confirmedByPage,let info=job.transfer {
                 if info.step == .uploading,let percent=info.percent {ProgressView(value:Double(percent),total:100)}
                 Text(info.at.formatted()+" · "+info.detail).font(.caption).foregroundStyle(.secondary)
             }
@@ -533,6 +574,9 @@ struct PostCenter:View {
                 if !check.outcome.matched,let last=job.lastMatch {
                     Text("上次匹配 · "+last.at.formatted()+" · "+last.outcome.rawValue).font(.caption)
                 }
+            }
+            if job.transfer?.step == .receipt {
+                Text("平台已返回投稿回执，公开状态以作品管理为准。").font(.caption).foregroundStyle(.secondary)
             }
             if !job.note.isEmpty {Text(job.note).foregroundStyle(.orange)}
             HStack {

@@ -223,12 +223,62 @@ struct GalleryPlayer:NSViewRepresentable {
     }
 }
 
+// Only a registered export identifies a finished project movie. Single shot
+// jobs can also have a file labelled 成片, and a cut folder can contain masters.
+struct GalleryMovie:Identifiable {
+    let entry:Exhibit
+    let video:ExhibitAsset
+    let project:String
+    let chapters:[UUID]
+    let title:String
+    let report:URL?
+    let review:String?
+    var version=1
+    var count=1
+    var id:String {video.url.standardizedFileURL.path}
+    var stamp:String {
+        entry.date == .distantPast ? "时间未知":entry.date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute().second())
+    }
+    init(book:Drama,chapters:[UUID],source:Exhibit,video:ExhibitAsset) {
+        self.video=video
+        self.project=book.title
+        self.chapters=chapters
+        let parts=book.parts.filter{chapters.contains($0.id)}.map(\.name)
+        if parts.count>1 {title="合辑 · "+parts.joined(separator:" / ")}
+        else {title=parts.first ?? (source.source=="发布前剪辑" ? source.title:"项目成片")}
+        let date=(try? video.url.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate ?? source.date
+        let poster=source.assets.filter{!$0.video && $0.url.lastPathComponent=="封面.jpg" && $0.url.deletingLastPathComponent()==video.url.deletingLastPathComponent()}
+        entry=Exhibit(id:source.id,title:source.source=="发布前剪辑" ? source.title:book.title+" · "+title,
+                      date:date,source:source.source,goal:source.goal,caption:source.caption,assets:[video]+poster)
+        let url=video.url.deletingLastPathComponent().appendingPathComponent("成片质检.txt")
+        if let data=try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),
+           data.isRegularFile==true,data.isSymbolicLink != true,let text=try? String(contentsOf:url,encoding:.utf8) {
+            report=url
+            if text.contains("画内文字待复核") {review="待复核"}
+            else if let row=text.split(whereSeparator:\.isNewline).first(where:{$0.hasPrefix("待复核 ")}) {review=String(row)}
+            else if text.contains("待复核") {review="待复核"}
+            else {review=text.contains("已通过上述检查") ? "合成检查通过":nil}
+        }else{report=nil;review=nil}
+    }
+    // Keep multi-episode compilations separate from single-episode versions.
+    // With a missing timeline we cannot infer that two cuts supersede each other.
+    static func versions(_ movies:[Self])->[Self] {
+        var sorted=movies.sorted{$0.entry.date==$1.entry.date ? $0.id<$1.id:$0.entry.date<$1.entry.date}
+        let groups=Dictionary(grouping:sorted.indices.filter{!sorted[$0].chapters.isEmpty},by:{sorted[$0].chapters})
+        for group in groups.values {
+            for (index,i) in group.enumerated(){sorted[i].version=index+1;sorted[i].count=group.count}
+        }
+        return sorted.reversed()
+    }
+}
+
 struct GalleryFolder:Identifiable {
     let id:UUID
     let title:String
     var unit="集"
     var ids:Set<String>
     var children:[GalleryFolder]=[]
+    var movies:[GalleryMovie]=[]
     static func supplement(_ books:[Drama],entries:[Exhibit])->[Exhibit] {
         var result=entries
         let known=Set(entries.map(\.id))
@@ -261,8 +311,16 @@ struct GalleryFolder:Identifiable {
     }
     static func build(_ books:[Drama],entries:[Exhibit])->[Self] {
         var paths=[String:Set<String>]()
+        let exports=Set(books.flatMap(\.exports).map{$0.standardizedFileURL.path})
+        var sources=[String:(Exhibit,ExhibitAsset)]()
         for entry in entries {
-            for asset in entry.assets {paths[asset.url.standardizedFileURL.path,default:[]].insert(entry.id)}
+            for asset in entry.assets {
+                let path=asset.url.standardizedFileURL.path
+                paths[path,default:[]].insert(entry.id)
+                if asset.video,exports.contains(path),sources[path]==nil || entry.source=="发布前剪辑" {
+                    sources[path]=(entry,asset)
+                }
+            }
         }
         let known=Set(entries.map(\.id))
         return books.compactMap{book in
@@ -299,16 +357,23 @@ struct GalleryFolder:Identifiable {
                 }
                 chapters[i].ids=ids.intersection(known)
             }
+            var movies=[GalleryMovie](),seen=Set<String>()
             for export in book.exports {
+                let path=export.standardizedFileURL.path
+                guard seen.insert(path).inserted else{continue}
                 let ids=files(export)
                 shared.formUnion(ids)
-                for chapter in book.exportChapters(export) {
+                let linked=book.exportChapters(export)
+                if let (source,video)=sources[path],video.available {
+                    movies.append(GalleryMovie(book:book,chapters:linked,source:source,video:video))
+                }
+                for chapter in linked {
                     if let i=chapters.firstIndex(where:{$0.id==chapter}) {chapters[i].ids.formUnion(ids)}
                 }
             }
             for group in chapters {shared.formUnion(group.ids)}
             guard !shared.isEmpty else{return nil}
-            return GalleryFolder(id:book.id,title:book.title,unit:book.long ? "章":"集",ids:shared,children:chapters)
+            return GalleryFolder(id:book.id,title:book.title,unit:book.long ? "章":"集",ids:shared,children:chapters,movies:GalleryMovie.versions(movies))
         }
     }
 }
@@ -334,6 +399,51 @@ private struct GalleryFolderTile:View {
     }
 }
 
+private struct GalleryMovieCard:View {
+    let movie:GalleryMovie
+    let open:()->Void
+    @State private var duration=""
+    var body:some View {
+        VStack(alignment:.leading,spacing:10){
+            Button(action:open){
+                HStack(spacing:12){
+                    Color.black.frame(width:118,height:80)
+                        .overlay{GalleryImage(file:movie.video,pixels:360)}
+                        .overlay{Image(systemName:"play.fill").foregroundStyle(.white).padding(9).background(.black.opacity(0.55),in:Circle())}
+                        .overlay(alignment:.bottomTrailing){
+                            if !duration.isEmpty {Text(duration).font(.caption2.monospacedDigit()).foregroundStyle(.white).padding(3).background(.black.opacity(0.72),in:RoundedRectangle(cornerRadius:4)).padding(4)}
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius:9))
+                    VStack(alignment:.leading,spacing:5){
+                        Text(movie.project).foregroundStyle(iris).font(.callout).lineLimit(1)
+                        Text(movie.title).font(.headline).foregroundStyle(ink).lineLimit(2)
+                        Text(movie.stamp).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength:0)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).help(movie.project+" · "+movie.title+" · "+movie.stamp)
+            HStack(spacing:8){
+                Text(movie.version==movie.count ? "最新版 · v\(movie.version)":"v\(movie.version) / \(movie.count)").foregroundStyle(.secondary)
+                if let report=movie.report {
+                    Button{NSWorkspace.shared.open(report)}label:{
+                        Label(movie.review ?? "质检报告",systemImage:"doc.text")
+                    }.buttonStyle(.plain).foregroundStyle(movie.review?.contains("待复核")==true ? Color.orange:iris).help("打开此版本的成片质检报告")
+                }
+                Spacer(minLength:0)
+                Button("查看与发布 ↗",action:open).buttonStyle(.plain).foregroundStyle(iris).fixedSize()
+            }.font(.caption.bold()).lineLimit(1)
+        }
+        .padding(13).background(surface,in:RoundedRectangle(cornerRadius:14))
+        .task(id:movie.id){
+            duration=""
+            if let seconds=try? await AVURLAsset(url:movie.video.url).load(.duration).seconds,seconds.isFinite,seconds>0,!Task.isCancelled {
+                let n=Int(seconds.rounded())
+                duration=String(format:"%02d:%02d",n/60,n%60)
+            }
+        }
+    }
+}
+
 struct Gallery:View {
     @ObservedObject var studio:Studio
     @ObservedObject var posts:PublisherStore
@@ -351,6 +461,7 @@ struct Gallery:View {
     @State private var standalone=false
     @State private var flat=false
     @State private var showFiles=false
+    @State private var moviesOnly=false
     private var folder:GalleryFolder? {folders.first{$0.id==project}}
     private var chapter:GalleryFolder? {folder?.children.first{$0.id==episode}}
     private var independent:Set<String> {
@@ -359,7 +470,43 @@ struct Gallery:View {
     private var root:Bool {folder==nil && !standalone && !flat}
     private var episodeShots:Bool {chapter != nil && !flat && !standalone && !showFiles}
     private func reset(){
-        filter=0;flat=false;standalone=false;project=nil;episode=nil;query="";showFiles=false
+        filter=0;flat=false;standalone=false;project=nil;episode=nil;query="";showFiles=false;moviesOnly=false
+    }
+    private var movies:[GalleryMovie] {
+        var seen=Set<String>()
+        let term=query.clean
+        return (folder?.movies ?? folders.flatMap(\.movies)).filter{movie in
+            (episode.map{movie.chapters.contains($0)} ?? true)
+                && (term.isEmpty || [movie.project,movie.title,movie.entry.title,movie.stamp].contains{$0.localizedCaseInsensitiveContains(term)})
+                && seen.insert(movie.id).inserted
+        }.sorted{$0.entry.date>$1.entry.date}
+    }
+    @ViewBuilder private var movieShelf:some View {
+        let all=movies
+        if moviesOnly || !all.isEmpty {
+            let visible=moviesOnly ? all:Array(all.lazy.filter{$0.version==$0.count}.prefix(3))
+            VStack(alignment:.leading,spacing:12){
+                HStack{
+                    Label("合成成片",systemImage:"film.stack").font(.title3.bold()).foregroundStyle(ink)
+                    Text(moviesOnly ? "共 \(all.count) 版 · 按合成时间倒序":"近期导出 · 每集显示最新版").font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(moviesOnly ? "返回作品库":"查看全部 \(all.count) 版 ›"){
+                        query="";filter=0;moviesOnly.toggle()
+                    }.foregroundStyle(iris)
+                }
+                if moviesOnly && all.isEmpty {
+                    if loading {ProgressView("正在读取成片")}
+                    else if query.clean.isEmpty {
+                        ContentUnavailableView("暂无合成成片",systemImage:"film",description:Text("在「影视创作 → 04 剪辑与导出」完成合成后，成片会自动出现在这里。"))
+                    }else{ContentUnavailableView.search(text:query)}
+                }
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:310),spacing:12)],spacing:12){
+                    ForEach(visible){movie in
+                        GalleryMovieCard(movie:movie){open=movie.entry}
+                    }
+                }
+            }
+        }
     }
     private func tile(_ title:String,_ ids:Set<String>,_ prefix:String,go:@escaping ()->Void)->some View {
         let works=entries.filter{ids.contains($0.id)}
@@ -416,22 +563,31 @@ struct Gallery:View {
             .filter{$0.matches(query,filter:filter)}
     }
     var body:some View {
-        let rows=rows
+        let rows:[Exhibit]=moviesOnly ? []:self.rows
         let shotsView=episodeShots
         let list = !root || !query.clean.isEmpty || folders.isEmpty && independent.isEmpty
         VStack(alignment:.leading,spacing:16){
             HStack{
                 Button("作品复盘"){Evo.open(studio,"",2)}
-                TextField(root ? "搜索作品名、剧集或创作需求":shotsView ? "搜索本集镜号、场景或提示词":"在当前目录搜索作品或创作需求",text:$query).textFieldStyle(.roundedBorder)
-                if list && !shotsView {
+                TextField(moviesOnly ? "搜索成片、项目、集名或合成时间":root ? "搜索作品名、剧集或创作需求":shotsView ? "搜索本集镜号、场景或提示词":"在当前目录搜索作品或创作需求",text:$query).textFieldStyle(.roundedBorder)
+                if !moviesOnly && list && !shotsView {
                     Picker("类型",selection:$filter){
                         Text("全部").tag(0);Text("视频").tag(1);Text("图片").tag(2)
                     }.pickerStyle(.segmented).labelsHidden().frame(width:208)
                 }
                 Button {revision+=1} label:{Image(systemName:"arrow.clockwise")}.help("重新读取本机作品")
             }.controlSize(.large)
-            directory
-            if shotsView,let project,let episode {
+            if moviesOnly || (!flat && !standalone && query.clean.isEmpty && filter != 2) {movieShelf}
+            if !moviesOnly {directory}
+            if !director.galleryWarnings.isEmpty {
+                HStack {
+                    Text(director.galleryWarnings.joined(separator:"\n")).foregroundStyle(.orange).textSelection(.enabled)
+                    Spacer()
+                    Button("知道了"){director.galleryWarnings=[]}
+                }
+            }
+            if moviesOnly {EmptyView()}
+            else if shotsView,let project,let episode {
                 GalleryEpisodeShots(director:director,studio:studio,project:project,chapter:episode,query:query){revision+=1}
             } else if list {
             Text("\(rows.count) 组作品  ·  点击封面查看素材和发布选项").font(.callout).foregroundStyle(.secondary)
@@ -471,6 +627,9 @@ struct Gallery:View {
             }
             }
         }
+        .onAppear{
+            if posts.browseMovies {reset();moviesOnly=true;posts.browseMovies=false}
+        }
         .task(id:revision){
             let originals=await Exhibit.collect(studio.jobs,root:Project.library,film:feed.item)
             let books=director.resourceBooks
@@ -481,14 +640,16 @@ struct Gallery:View {
             if !Task.isCancelled {folders=index;entries=result;loading=false;await posts.indexLegacy(result)}
         }
         .onChange(of:studio.jobs.map{"\($0.id)-\($0.cursor)-\($0.boardReady==true)-\($0.completed)"}){_,_ in revision+=1}
+        .onChange(of:director.resourceBooks.map(\.exports)){_,_ in revision+=1}
         .onChange(of:feed.item.map{"\($0.title)-\($0.actors)-\($0.boards)-\($0.videos)-\($0.done)"}){_,_ in revision+=1}
         .sheet(item:$open,onDismiss:{revision+=1}){entry in
-            GalleryDetail(entry:entry,filter:filter,posts:posts,studio:studio,all:entries.first{$0.id==entry.id} ?? entry){studio.tab=3}
+            GalleryDetail(director:director,entry:entry,filter:filter,posts:posts,studio:studio,all:entries.first{$0.id==entry.id} ?? entry){studio.tab=3}
         }
     }
 }
 
 struct GalleryDetail:View {
+    let director:Director?
     let entry:Exhibit
     @ObservedObject var posts:PublisherStore
     let studio:Studio
@@ -510,8 +671,8 @@ struct GalleryDetail:View {
     @State private var replace=false
     @State private var target:Destination?
     @State private var error=""
-    init(entry:Exhibit,filter:Int,posts:PublisherStore,studio:Studio,all:Exhibit,proceed:@escaping ()->Void){
-        self.entry=entry;self.posts=posts;self.studio=studio;self.all=all;self.proceed=proceed
+    init(director:Director?=nil,entry:Exhibit,filter:Int,posts:PublisherStore,studio:Studio,all:Exhibit,proceed:@escaping ()->Void){
+        self.director=director;self.entry=entry;self.posts=posts;self.studio=studio;self.all=all;self.proceed=proceed
         _selected=State(initialValue:entry.assets.first(where:{filter==0 || $0.video==(filter==1)}) ?? entry.assets[0])
     }
     var body:some View {
@@ -522,6 +683,9 @@ struct GalleryDetail:View {
                 Spacer()
                 if let source=sourceForEdit(){
                     Button("分镜编辑与剪辑合成"){shotSource=source}.disabled(studio.busy)
+                }
+                if let director,selected.video {
+                    GalleryAssetAcceptance(director:director,studio:studio,url:selected.url)
                 }
                 Button("评价"){dismiss();Evo.openFile(studio,selected.url)}
                 Button("定位文件"){NSWorkspace.shared.activateFileViewerSelecting([selected.url])}
@@ -648,6 +812,20 @@ extension PublisherStore {
                 let src=PostSource(urls:[file.url],movie:true,adapt:false,cover:nil,ai:false,targets:[.bili],drafts:[:],date:Date())
                 if let key=try? await src.key(),keys.remove(key) != nil {legacy[key]=file.url}
             }
+        }
+    }
+}
+
+private struct GalleryAssetAcceptance:View {
+    @ObservedObject var director:Director
+    let studio:Studio
+    let url:URL
+    var body:some View {
+        let targets=director.galleryDecisions(url)
+        if targets.count==1,let target=targets.first {
+            GalleryAcceptButton(director:director,studio:studio,item:target)
+        }else if targets.count>1 {
+            Text("多镜共用，请到分集版本卡验收").font(.caption)
         }
     }
 }

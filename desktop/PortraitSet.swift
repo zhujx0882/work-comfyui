@@ -26,7 +26,7 @@ extension Drama {
     }
     func viewReady(_ row:GuideRecord,_ a:ArtItem,_ v:PortraitView)->Bool {
         guard row.recipe.view==v,row.recipe.sources.first?.matches(a)==true,
-              let file=row.image,let check=lastCheck(row.id),check.file==file,check.result.approved,!needsStyleReview(a,check),
+              let file=row.image,let check=lastCheck(row.id),check.file==file,check.admitted,!needsStyleReview(a,check),
               let digest=row.recipe.baseDigest,check.anchors==[digest],check.digest != digest,
               FileManager.default.fileExists(atPath:file.path) else{return false}
         return true
@@ -35,7 +35,7 @@ extension Drama {
         let shot=parts[e].shots[i]
         // A queued AddGuide retry is bound to this exact failed take and
         // its selected views. Do not silently choose another portrait.
-        guard shot.job==nil,shot.qcRepair?.motionRound==nil else{return}
+        guard shot.job==nil,shot.qcRepair?.motionRound==nil,retryBinding(e,i)==nil else{return}
         var selected=[UUID:UUID]()
         if sixViews,smartDispatch,shot.firstFrame==nil,shot.photo==nil,shot.guideID==nil,look(shot)==style {
             let cast=identity(shot)
@@ -53,6 +53,16 @@ extension Drama {
                 selected[a.id]=row.id
             }
         }
+        // Do not silently invalidate an explicitly redrawn AddGuide just
+        // before prepareMotion looks it up. Keep its reference set only
+        // while the project, shot, prompt and current references still match.
+        // A changed script, reference or a manually accepted row cannot pin it.
+        if smartDispatch,sixViews,motionRecovery != false,
+           selected != (shot.viewSelections ?? [:]),
+           let rows=frameDecisions,rows.contains(where:{row in
+               row.project==id && row.shot==shot.id && row.slot == .motion &&
+               !row.accepted && row.redrawn==true && row.scope==frameScope(e,i)
+           }) {return}
         parts[e].shots[i].viewSelections=selected.isEmpty ? nil:selected
     }
     func selectedViews(_ refs:[ArtItem],_ shot:Reel)->[ArtItem] {
@@ -120,6 +130,9 @@ extension Drama {
                 if row==nil || row?.pending==true {
                     var plan=try book.makeGuide(.angle,[id],shot:nil,angle:view,instruction:fix)
                     plan.retake=attempt>0;plan.remedy=remedy
+                    if let remedy {
+                        plan.qwen=plan.qwen?.correcting(remedy.previous,target:plan.prompt,issues:remedy.defects,focus:remedy.focus,asset:a)
+                    }
                     if let existing=row {plan=existing.recipe}
                     guard viewBudget>0 else{waiting.append(view.rawValue);break}
                     viewBudget-=1
@@ -156,8 +169,8 @@ struct PortraitSetRow:View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
                 Text("角色六视图").font(.headline)
-                Button("补齐缺失视角…"){selected=nil;confirm=true}
-                    .disabled(!item.canMakeViews || item.needsStandard || s.busy)
+                Button(d.queueing(s) ? "排队补齐缺失视角…":"补齐缺失视角…"){selected=nil;confirm=true}
+                    .disabled(!item.canMakeViews || item.needsStandard || item.pendingImage != nil)
                 Text("普通镜头选单图，转身时自动组合已过检视角，每人占 1 个参考位。点角度可单独重做。").font(.caption).foregroundStyle(.secondary)
             }
             if let old=d.book.preRepairPortrait(item) {
@@ -172,15 +185,13 @@ struct PortraitSetRow:View {
             }
         }.alert("确认制作角色视角？",isPresented:$confirm){
             Button("取消",role:.cancel){}
-            Button("开始制作"){
-                let id=item.id,v=selected
-                s.perform(stage:"角色视角",production:true){
-                    d.stop=false;s.pause=false
-                    defer{s.monitorAfterInterruption()}
-                    d.viewBudget=v==nil ? 10:2
-                    defer{d.viewBudget=0}
-                    try await d.completeViews(s,id,only:v)
-                }
+            Button(d.queueing(s) ? "确认排队":"开始制作"){
+                do {
+                    guard let file=item.image else{throw Issue("请先生成角色正面图。")}
+                    let previous=selected.flatMap{d.book.viewRecord(item,$0)?.id}
+                    let job=ProductionWork.views(item,selected,try PictureReview.hash(file),previous)
+                    try d.productionLine.submit(job,d,s)
+                }catch {d.failure=error.localizedDescription}
             }
         }message:{Text("将发送角色图及设定，旧角色可能需要先识别画风。"+(selected.map{"重做"+$0.rawValue+"，最多 2 张。"} ?? "补齐五个角度，含重绘最多 10 张。")+"可能启动优云并计费。")}
     }
@@ -189,7 +200,7 @@ struct PortraitSetRow:View {
         let file=view==nil ? item.image:row?.image
         let name=view?.rawValue ?? "正面全身"
         let check=view==nil ? d.book.checks?.last(where:{$0.id==item.id && $0.file==file}):row.flatMap{d.book.lastCheck($0.id)}
-        let ok=check.map{$0.file==file && $0.result.approved && !d.book.needsStyleReview(item,$0)} ?? false
+        let ok=check.map{$0.file==file && $0.admitted && !d.book.needsStyleReview(item,$0)} ?? false
         return VStack(spacing:5){
             if let file {
                 AssetThumbnail(file:ExhibitAsset(url:file,label:item.name+" · "+name),pixels:320).frame(width:94,height:130)
@@ -198,8 +209,9 @@ struct PortraitSetRow:View {
             Text(row?.pending==true ? "待核对":file==nil ? "待生成":ok ? check?.result.identityScore.map{"身份 \($0) 分"} ?? "已通过":"待复核")
                 .font(.caption).foregroundStyle(ok ? Color.green:Color.orange).help(check?.result.label ?? "")
             if let view {
-                Button(row?.pending==true ? "继续":file==nil ? "生成":"重做"){selected=view;confirm=true}
-                    .disabled(!item.canMakeViews || item.needsStandard || s.busy)
+                if let row {AssetDecisionButton(d:d,s:s,target:row.id)}
+                Button((d.queueing(s) ? "排队":"")+(row?.pending==true ? "继续":file==nil ? "生成":"重做")){selected=view;confirm=true}
+                    .disabled(!item.canMakeViews || item.needsStandard || item.pendingImage != nil)
             }
         }
     }
@@ -247,7 +259,7 @@ extension Drama {
             guard codes.count>1 else{return nil}
             angles=codes.compactMap{BlockingPlan.angles[$0]}
         }else{angles=r.turningViews(actor.name,solo:solo)}
-        guard !angles.isEmpty,let base=lastCheck(actor.id),base.file==front,base.result.approved,
+        guard !angles.isEmpty,let base=lastCheck(actor.id),base.file==front,base.admitted,
               !needsStyleReview(actor,base),try PictureReview.hash(front)==base.digest else{return nil}
         var inputs=[URL](),hashes=[String]()
         if requested?.contains("front") != false {inputs.append(front);hashes.append(base.digest)}
@@ -302,7 +314,7 @@ extension Drama {
                   check.refs.filter({$0.kind=="角色" && $0.name==actor.name}).count==1,
                   let verified=StillWardrobe.selected(actor.name,from:visualAssets(r),in:r,at:r.end-1),
                   verified.id==look.id,let file=verified.image,look.image==file,
-                  let qc=lastCheck(look.id),qc.result.approved,qc.file==file,
+                  let qc=lastCheck(look.id),qc.admitted,qc.file==file,
                   qc.context.contains(verified.reviewLine),qc.digest==(try? PictureReview.hash(file)) else{continue}
             let matches=lines.indices.filter{lines[$0]==actor.line}
             guard matches.count==1,let line=matches.first else{continue}
@@ -325,8 +337,22 @@ extension Drama {
         p.visualGuide=lines.joined(separator:"\n")
     }
 
-    func stageCapture(_ p:inout Project,_ check:CaptureCheck,_ e:Int,_ i:Int,anchor:URL?,plan:ShotDispatch)throws {
+    func stageCapture(_ p:inout Project,_ check:CaptureCheck,_ e:Int,_ i:Int,anchor input:URL?,plan:ShotDispatch,
+                      automaticMotionEntry:Bool=false)throws {
         let r=parts[e].shots[i],cast=identity(r)
+        // With AddGuide the raw tail is an editing source, not a second
+        // opening. Only the frame that passes prepareMotion belongs in H3.
+        // Resolve the offset before numbering both portraits and text tags.
+        var stagedShot=r
+        if automaticMotionEntry {
+            guard input != nil,r.tail,r.autoTail==true,r.keepTail==nil,r.firstFrame==nil,
+                  r.middleGuide==nil,r.lastFrame==nil,plan.draw==nil,!plan.anchorPrior,
+                  !check.refs.isEmpty,p.mode=="参考图视频",p.receipt==nil else{
+                throw Issue.shot("自动接镜与指定帧或参考图冲突，未提交视频")
+            }
+            stagedShot.tail=false
+        }
+        let anchor=automaticMotionEntry ? nil:input
         let edition=flowEdition
         p.flowEdition=edition
         p.flowProject=id
@@ -336,7 +362,7 @@ extension Drama {
             guard let actor=cast.first(where:{$0.id==item.id}),let (url,seal)=try turnSheet(actor,r,solo:cast.count==1) else{continue}
             staged.refs[j].image=url;slots.append(j+(anchor==nil ? 1:2));seals[url.path]=seal
         }
-        try p.applyCapture(staged,r,anchor:anchor)
+        try p.applyCapture(staged,stagedShot,anchor:anchor)
         if edition>=2,p.mode=="参考图视频" {
             p.h3Writing?.bindCostumes(check)
             if edition>=8,p.receipt==nil,p.workflowCalls?.isEmpty != false {

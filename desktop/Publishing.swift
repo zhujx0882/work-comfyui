@@ -15,10 +15,17 @@ enum Destination:String,Codable,CaseIterable,Identifiable {
         case .album:return URL(string:"https://creator.xiaohongshu.com/publish/publish?target=image")!
         }
     }
+    // Use the same narrow route list for WebKit navigation and the isolated form script.
+    var editorPaths:[String] {
+        switch self {
+        case .douyin:return [url.path,"/creator-micro/content/publish","/creator-micro/content/publish/","/creator-micro/content/post/video"]
+        case .bili:return [url.path,"/platform/upload/video/"]
+        case .red,.album:return [url.path]
+        }
+    }
     func accepts(_ page:URL?)->Bool {
         guard let page,page.scheme=="https",page.host==url.host,page.port==nil || page.port==443 else{return false}
-        return page.path==url.path || (self == .douyin && (page.path=="/creator-micro/content/publish" || page.path.hasPrefix("/creator-micro/content/publish/"))) ||
-            (self == .bili && page.path.hasPrefix("/platform/upload/video/"))
+        return editorPaths.contains { page.path==$0 || ($0.hasSuffix("/") && page.path.hasPrefix($0)) }
     }
 }
 struct PostText:Codable,Equatable {
@@ -87,6 +94,8 @@ struct PostJob:Codable,Identifiable {
     var transfer:PostTransfer?
     var submissionAttempt:Date?
     var originals:[URL]?
+    var animationCategory:Bool?
+    var suggestedCover:Bool?
     var folder:URL {files[0].deletingLastPathComponent()}
     var caption:String {copy.caption(ai:ai)}
     var actionable:Bool {submissionAttempt == nil && !confirmedByPage && (stage == .ready || stage == .failed || stage == .review)}

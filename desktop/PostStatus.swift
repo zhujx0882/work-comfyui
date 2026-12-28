@@ -6,7 +6,7 @@ extension Destination {
         switch self {
         case .bili:return URL(string:"https://member.bilibili.com/platform/upload-manager/article")!
         case .douyin:return URL(string:"https://creator.douyin.com/creator-micro/content/manage")!
-        case .album,.red:return URL(string:"https://creator.xiaohongshu.com/creator/post")!
+        case .album,.red:return URL(string:"https://creator.xiaohongshu.com/new/note-manager")!
         }
     }
 }
@@ -42,6 +42,7 @@ extension PostJob {
         if stage == .review,let transfer,observation?.outcome.matched != true,lastMatch == nil {return transfer.label}
         if canCheck,let check=observation {
             if !check.outcome.matched,stage == .sent {return "手动登记提交 · "+check.outcome.rawValue}
+            if !check.outcome.matched,let lastMatch {return "上次"+lastMatch.outcome.rawValue+" · "+check.outcome.rawValue}
             return check.outcome.rawValue
         }
         return stage == .review ? "待核对 · 尚无平台回执":stage.rawValue
@@ -54,10 +55,23 @@ let postStatusScript = #"""
 if(location.origin!==originURL || location.pathname.replace(/\/$/,'')!==route)return '暂时无法核实';
 const clean=x=>(x||'').trim().replace(/\s+/g,' ');
 const shown=e=>e.getClientRects().length && getComputedStyle(e).visibility!=='hidden' && getComputedStyle(e).opacity!=='0';
-const fields=[...document.querySelectorAll('a,span,div,h1,h2,h3,h4,p,button,td,strong,[title]')].filter(e=>e.childElementCount<3 && shown(e));
+const fields=[...document.querySelectorAll('a,span,div,h1,h2,h3,h4,p,button,[role=button],td,strong,[title]')].filter(e=>e.childElementCount<3 && shown(e));
 if(fields.some(e=>/^(请先登录|扫码登录|立即登录|验证码登录|密码登录|登录已过期|登录|请重新登录)$/.test(clean(e.innerText))))return '需登录';
-const matches=fields.filter(e=>clean(e.innerText)===clean(title)||clean(e.title)===clean(title));
+// Douyin displays a single title + description button. A title prefix alone
+// is unsafe (e.g. episode 1 versus episode 10). Require the original body too.
+const douyin=location.hostname==='creator.douyin.com';
+const bili=location.hostname==='member.bilibili.com';
+function combined(e){
+ if(!douyin || typeof body!=='string' || !clean(body) || !e.matches('button,[role=button]'))return false;
+ const label=clean(e.innerText),prefix=clean(title)+' '+clean(body);
+ return label===prefix || label.startsWith(prefix+' #') || label.startsWith(prefix+' 本作品含 AI 生成内容。');
+}
+const matches=fields.filter(e=>clean(e.innerText)===clean(title)||clean(e.title)===clean(title)||combined(e));
 if(!matches.length){
+ // A title followed only by the AI notice can indicate a dropped rich-text body.
+ // Never call this a successful match or let the missing entry suggest a new upload.
+ if(douyin && typeof body==='string' && clean(body) && fields.some(e=>
+    e.matches('button,[role=button]') && clean(e.innerText)===clean(title)+' 本作品含 AI 生成内容。'))return '待核实';
  const managed=/(全部稿件|全部笔记|全部作品|已发布|审核中|进行中)\s*[(（]?\s*\d+|暂无(笔记|稿件|作品)|20\d\d[年./-]\d{1,2}[月./-]\d{1,2}/.test(document.body.innerText);
  return managed?'当前页未见':'待核对';
 }
@@ -81,10 +95,20 @@ for(const el of matches) {
      if(video===album)continue;
      if(video!==(kind==='video'))break;
    }
-   const states=[...row.querySelectorAll('span,div,p,em,strong,td,small')].filter(shown).map(e=>clean(e.innerText)).filter(x=>x!==clean(title));
-   const rules=[['仅自己可见',/^(仅自己可见|私密|仅自己可看)$/],['未通过',/^(审核未通过|审核不通过|未通过|已退回|已驳回|不通过)$/],['发布失败',/^(投稿失败|发布失败|上传失败)$/],['审核中',/^(审核中|待审核|审核中，请耐心等待)$/],['定时发布中',/^(定时发布中|待定时发布)$/],['处理中',/^(转码中|处理中|发布中)$/],['已发布',/^(已发布|已公开|发布成功)$/],['已提交',/^(已提交|投稿成功)$/]];
+   const states=[...row.querySelectorAll('span,div,p,em,strong,td,small,a,button')].filter(shown).map(e=>clean(e.innerText)).filter(x=>x!==clean(title));
+   const rules=[['仅自己可见',/^(仅自己可见|私密|仅自己可看)$/],['未通过',/^(审核未通过|审核不通过|未通过|已退回|已驳回|不通过)$/],['发布失败',/^(投稿失败|发布失败|上传失败)$/],['审核中',/^(审核中|待审核|修改审核中|审核中，请耐心等待)$/],['定时发布中',/^(定时发布中|待定时发布)$/],['处理中',/^(转码中|处理中|发布中)$/],['已发布',/^(已发布|已公开|发布成功)$/],['已提交',/^(已提交|投稿成功)$/]];
    const state=rules.find(([,re])=>states.some(x=>re.test(x)));
    if(state){candidates.set(row,state[0]);break}
+   // Some published rows have no textual moderation badge. Only confirm
+   // submission, never infer public visibility from a date or a view count.
+   const metrics=['播放','点赞','评论'].every(m=>states.includes(m));
+   const link=bili && [...row.querySelectorAll('a[href]')].some(a=>
+     shown(a) && clean(a.innerText)===clean(title) && /^https:\/\/www\.bilibili\.com\/video\/BV[A-Za-z0-9]{10}\/?(?:[?#]|$)/.test(a.href));
+   const note=location.hostname==='creator.xiaohongshu.com' && row.matches('.note-card') &&
+       row.querySelector('.note-card__row--time') && row.querySelector('.note-card__row--stats');
+   if(note || (douyin && combined(el) && metrics) || (link && states.includes('编辑'))){
+     candidates.set(row,'已提交');break;
+   }
  }
 }
 return candidates.size===1 ? [...candidates.values()][0]:'待核实';
@@ -96,7 +120,7 @@ return candidates.size===1 ? [...candidates.values()][0]:'待核实';
         guard let page=web.url,page.scheme=="https" else{return .offline}
         if page.host=="passport.bilibili.com" || (page.host==url.host && page.path.contains("login")) {return .login}
         guard page.host==url.host else{return .offline}
-        let args:[String:Any]=["originURL":"https://"+url.host!,"route":url.path,"title":job.copy.title,"earliest":job.due.timeIntervalSince1970*1000,"kind":job.target == .red ? "video":job.target == .album ? "album":"other"]
+        let args:[String:Any]=["originURL":"https://"+url.host!,"route":url.path,"title":job.copy.title,"body":job.copy.body,"earliest":(job.submissionAttempt ?? job.due).timeIntervalSince1970*1000,"kind":job.target == .red ? "video":job.target == .album ? "album":"other"]
         do {guard let result=try await web.callAsyncJavaScript(postStatusScript,arguments:args,in:nil,contentWorld:.defaultClient) as? String,
               let state=PostOutcome(rawValue:result),web.url==page else{return .offline}
         return state
@@ -140,7 +164,7 @@ return candidates.size===1 ? [...candidates.values()][0]:'待核实';
                 switch outcome {
                 case .login:detail="请在智驾内登录后刷新"
                 case .missing:detail="当前管理页未见此标题，请核对账号、作品标题和分页"
-                case .ambiguous:detail="无法唯一确认标题、投稿时间、类型或状态，请手动核对"
+                case .ambiguous:detail=job.target == .douyin ? "请核对原作品的标题、正文、话题与时间。若只剩 AI 声明，请编辑原作品，勿重复投稿。":"无法唯一确认标题、投稿时间、类型或状态，请手动核对"
                 case .pending,.offline:detail="未读取到明确的作品状态，请打开平台管理页核对"
                 default:detail="平台管理页匹配到作品和状态"
                 }

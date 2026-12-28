@@ -440,12 +440,40 @@ enum SpeechTiming {
         }
         return result
     }
+    // Borrow only the tail of an explicit pause after the stop signal. Retain
+    // the original storyboard, reply, total duration and all pinned timings.
+    static func performance(_ r:Reel)->String {
+        let source=r.framePrompt
+        guard source.contains("lips moving in "),r.start==0,r.tightDub != false,
+              r.dialogueDelay==nil,r.editPiece?.locked != true,r.middleGuide==nil,
+              r.vocalFrame(0)==nil,r.vocalFrame(1)==nil else{return source}
+        let lines=r.speechLines
+        guard lines.count==2,!offscreen(lines[0]),offscreen(lines[1]),
+              let mark=lines[0].firstIndex(where:{$0=="：" || $0==":"}),
+              let cues=try? ShotCues.intervals(source,end:r.end),cues.count>=3 else{return source}
+        let question=cues[cues.count-2],pause=cues[cues.count-3]
+        let speaker=String(lines[0][..<mark]).clean
+        guard !speaker.isEmpty,question.text.hasPrefix("@["+speaker+"]"),
+              question.text.range(of:#"lips moving in a (?:soft |quiet |brief )?question\b"#,options:.regularExpression) != nil,
+              H3Writing.setCues(pause.text) != pause.text,pause.text.contains("falls quiet"),
+              !pause.text.contains("lip"),!pause.text.contains("speaks"),
+              cues.last?.text.contains("offscreen reply")==true else{return source}
+        let count=lines[0][lines[0].index(after:mark)...].unicodeScalars.filter{(0x4e00...0x9fff).contains($0.value)}.count
+        guard count>=8,Double(count)*24>5.5*Double(question.span.count) else{return source}
+        let seconds=Reel.speakingSeconds(lines[0][...])/(r.delivery(0).scale*r.lineSpeed(0))
+        let desired=question.span.upperBound-Int(ceil((seconds+0.25)*24))
+        let percent=Int(floor(100*Double(desired)/Double(r.end)))
+        let start=Int((Double(percent*r.end)/100).rounded())
+        guard start>=pause.span.lowerBound+36,(1...36).contains(question.span.lowerBound-start) else{return source}
+        return (source as NSString).replacingCharacters(in:question.marker,with:"[\(percent)%]")
+    }
+
     static func turns(_ r:Reel,_ people:[ArtItem],_ speakers:[UUID?])->[Range<Int>?] {
         var result=[Range<Int>?](repeating:nil,count:speakers.count)
         let rows=r.speechLines
         guard rows.count==speakers.count,
-              let cues=try? ShotCues.intervals(r.framePrompt,end:r.end) else{return result}
-        let verbs = #"(?i)\b(?:speaks?|speaking|says?|answers?|repl(?:y|ies)|ask(?:s|ing)?|shouts?|whispers?|yells?|protests?|calls?(?: out)?|mouthing|talks|talking|utters|exclaims|murmurs|responds|retorts|lips (?:move|part)\b)\b|开口|说话|回答|喊道|问道|低语|说出|说道|反问|回应"#
+              let cues=try? ShotCues.intervals(performance(r),end:r.end) else{return result}
+        let verbs = #"(?i)\b(?:speaks?|speaking|says?|answers?|repl(?:y|ies)|ask(?:s|ing)?|shouts?|whispers?|yells?|protests?|calls?(?: out)?|mouthing|talks|talking|utters|exclaims|murmurs|responds|retorts|lips (?:move|part|moving in (?:a |an )?(?:soft |quiet |brief )?(?:question|answer|reply))\b)\b|开口|说话|回答|喊道|问道|低语|说出|说道|反问|回应"#
         let ids=rows.indices.filter{i in
             guard let id=speakers[i],people.contains(where:{$0.id==id && !$0.groupRole}) else{return false}
             return !offscreen(rows[i])
@@ -457,7 +485,7 @@ enum SpeechTiming {
             var tags=[String?]()
             for part in pieces {
                 // A continuing or ending performance is not another line.
-                let clean=part.replacingOccurrences(of:#"(?i)without (?:speaking|answering)|(?:does not|doesn't|never|not) (?:speak(?:ing)?|answer(?:ing)?|talk(?:ing)?)\b|(?:stops?|finish(?:es|ed)?|continues?|keeps?) (?:speaking|talking|answering|saying)\b|不说话|没有开口|闭口不语|(?:停止|继续|正在)说话"#,with:"",options:.regularExpression)
+                let clean=H3Writing.setCues(part).replacingOccurrences(of:#"(?i)without (?:speaking|answering)|(?:does not|doesn't|never|not) (?:speak(?:ing)?|answer(?:ing)?|talk(?:ing)?)\b|(?:stops?|finish(?:es|ed)?|continues?|keeps?) (?:speaking|talking|answering|saying)\b|不说话|没有开口|闭口不语|(?:停止|继续|正在)说话"#,with:"",options:.regularExpression)
                 guard !["offscreen","off-screen","voice-over","画外"].contains(where:clean.lowercased().contains),
                       let action=clean.range(of:verbs,options:.regularExpression) else{continue}
                 let before=String(clean[..<action.lowerBound])

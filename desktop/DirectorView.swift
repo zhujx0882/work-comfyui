@@ -86,11 +86,6 @@ struct DirectorView:View {
     @State private var separate=true
     @State private var versions=[Drama]()
     @State private var showVersions=false
-    @State private var decision:PropDecision?
-    private func previewCandidate(_ id:UUID) {
-        guard !s.busy,let item=d.book.art.first(where:{$0.id==id}),let check=d.book.propCandidate(id) else{return}
-        decision=PropDecision(project:d.book.id,record:check,name:item.name)
-    }
     @State private var boundPreview:ExhibitAsset?
     @State private var afterPrompt:UUID?
     @State private var artID:UUID?
@@ -99,12 +94,8 @@ struct DirectorView:View {
     @State private var assetBatch=[ArtItem]()
     @State private var showLibrary=false
     @State private var todoOnly=false
-    private var working:Bool {s.busy || d.automated}
-    @State private var browsing:UUID?
-    private var e:Int {
-        if let browsing,let index=d.book.parts.firstIndex(where:{$0.id==browsing}) {return index}
-        return d.episode
-    }
+    private var working:Bool {d.queueing(s)}
+    private var e:Int {d.viewedEpisode}
     private func queueImages(_ items:[ArtItem],_ label:String)->some View {
         InlineOrder(d:d,s:s,line:d.productionLine,orders:items.map{ProductionOrder(d.book,.image($0))},label:label)
     }
@@ -193,19 +184,19 @@ struct DirectorView:View {
                     ForEach(d.library){item in
                         Button(item.title+" · "+String(item.id.uuidString.prefix(5))){checked{try d.resumeProject(item)}}
                     }
-                }label:{Label("项目",systemImage:"square.grid.2x2")}.frame(width:84)
-                TextField("项目名称",text:$d.book.title).textFieldStyle(.plain).font(.title3.bold()).frame(minWidth:100,maxWidth:270)
+                }label:{Label("项目",systemImage:"square.grid.2x2")}.frame(width:84).disabled(working)
+                TextField("项目名称",text:$d.book.title).disabled(working).textFieldStyle(.plain).font(.title3.bold()).frame(minWidth:100,maxWidth:270)
                 Image(systemName:d.saved ? "checkmark.circle":"pencil").foregroundStyle(d.saved ? aqua:iris).help(d.saved ? "已保存":"编辑中")
                 Divider().frame(height:19)
                 Menu {
                     ForEach(d.book.parts.indices,id:\.self){n in
-                        Button("\(n+1) · "+d.book.parts[n].name){d.episode=n;d.focus=0;tools=false}
+                        Button("\(n+1) · "+d.book.parts[n].name){d.browse(n,0,whileWorking:working);tools=false}
                     }
                     Divider()
                     Button("添加"+group){
                         d.book.quick=false
                         d.book.parts.append(Chapter(name:"第 \(d.book.parts.count+1) "+group));d.focus=0;d.episode=d.book.parts.count-1
-                    }
+                    }.disabled(working)
                 }label:{Text("\(e+1) / \(d.book.parts.count)  ·  "+part.name).lineLimit(1)}
                 .frame(minWidth:145,maxWidth:270).help(part.name)
                 Spacer(minLength:2)
@@ -220,8 +211,8 @@ struct DirectorView:View {
                 }
                 Button{finding=true}label:{Label("快速定位   ⌘K",systemImage:"magnifyingglass").foregroundStyle(iris).padding(.horizontal,12).padding(.vertical,7).background(iris.opacity(0.12),in:Capsule())}.buttonStyle(.plain).keyboardShortcut("k")
                 Button("项目资源"){d.resources=ResourceLink(d.book,e)}
-                Button("历史版本"){checked{try d.save();versions=try DramaDB.list(d.book.id);showVersions=true}}
-            }.disabled(s.busy)
+                Button("历史版本"){checked{try d.save();versions=try DramaDB.list(d.book.id);showVersions=true}}.disabled(working)
+            }
             OrderButton(d:d,s:s,line:d.productionLine)
             }
             let count=part.shots.filter(\.included).count
@@ -239,8 +230,7 @@ struct DirectorView:View {
                                     let item=d.book.parts[n]
                                     Button {
                                         if n != e {
-                                            d.focus=0;tools=false
-                                            if working {browsing=item.id}else{browsing=nil;d.episode=n}
+                                            d.browse(n,0,whileWorking:working);tools=false
                                         }
                                     }label:{
                                         HStack(spacing:8){
@@ -263,7 +253,7 @@ struct DirectorView:View {
         var list=[(Int,Int,String)]()
         for e in d.book.parts.indices {
             for (i,shot) in d.book.parts[e].shots.enumerated() where shot.included && shot.isHeldShot {
-                list.append((e,i,shot.status))
+                list.append((e,i,ShotConcern.resumeStatus(shot.status)))
             }
         }
         return list
@@ -275,20 +265,19 @@ struct DirectorView:View {
                 ForEach(list.indices,id:\.self){k in
                     let row=list[k]
                     Button("第 \(row.0+1) 集 · 第 \(row.1+1) 镜 · "+String(row.2.prefix(48))) {
-                        d.episode=row.0;d.focus=row.1;d.step=2
+                        d.browse(row.0,row.1,whileWorking:working);d.step=2
                     }
                 }
-            }.fixedSize().foregroundStyle(.orange).disabled(s.busy)
+            }.fixedSize().foregroundStyle(.orange)
             .help("点击定位。未通过的镜头不参与交付，依赖镜头等待续拍。")
         }
     }
     private var actionDock:some View {
         HStack(spacing:14){
             Button{scopeOpen.toggle()}label:{Label("范围 · "+scopeName,systemImage:"slider.horizontal.3")}
-                .popover(isPresented:$scopeOpen){scopePanel}.disabled(s.busy)
+                .popover(isPresented:$scopeOpen){scopePanel}.disabled(working)
             if d.step==2 {
                 Button("联合预检"){jointOpen=true}
-                    .disabled(s.busy)
                     .sheet(isPresented:$jointOpen){JointReviewPanel(s:s,d:d)}
                 heldMenu
             }
@@ -303,8 +292,14 @@ struct DirectorView:View {
                 }
             }else {Text("当前"+group+"未选中").foregroundStyle(.orange)}
             Spacer(minLength:0)
-            if s.busy {
-                Text(s.status).lineLimit(1).help(s.status).foregroundStyle(iris)
+            if working {
+                Text(d.productionLine.paused ? "队列已暂停，可在顶部继续":s.status).lineLimit(1).help(s.status).foregroundStyle(iris)
+                if d.step==2 && !part.shots.isEmpty {
+                    let unshot=part.shots.indices.filter{part.shots[$0].included && part.shots[$0].takes.isEmpty && part.shots[$0].job==nil}
+                    if !unshot.isEmpty {
+                        InlineOrder(d:d,s:s,line:d.productionLine,orders:unshot.map{ProductionOrder(d.book,.video(SingleCapture(d.book,e,$0)))},label:"排队本"+group+"未拍镜头")
+                    }
+                }
                 if s.directing || d.automated {Button("暂停后续"){d.stop=true;s.pause=true}}
                 Button("任务中心"){s.tab=1}
             }else {
@@ -351,10 +346,22 @@ struct DirectorView:View {
                     HStack{Image(systemName:"info.circle");Text(text).lineLimit(statusOpen ? nil:1);Spacer();Image(systemName:statusOpen ? "chevron.up":"chevron.down")}
                 }.buttonStyle(.plain).foregroundStyle(iris).help(text)
             }
-            if d.step==0 {info}
+            if d.step==0 && working {
+                VStack(alignment:.leading,spacing:14) {
+                    HStack {
+                        Label(part.name,systemImage:"doc.text").font(.headline)
+                        Spacer()
+                        Text("制作中 · 仅浏览").foregroundStyle(.secondary)
+                        Button("复制剧本"){copyPost(part.script)}.disabled(part.script.isEmpty)
+                    }
+                    Text(part.script.isEmpty ? "本集暂无剧本":part.script)
+                        .textSelection(.enabled).lineSpacing(6).fixedSize(horizontal:false,vertical:true)
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                }.panel()
+            }else if d.step==0 {info}
             else if d.step==1 {assets}
             else if d.step==2 {if part.shots.isEmpty || (tools && !working) {generate.disabled(working)}else{timeline}}
-            else {delivery;if tools {DisclosureGroup("原始镜头与精细调整"){timeline}}}
+            else {delivery;if tools && !working {DisclosureGroup("原始镜头与精细调整"){timeline}}}
         }.padding(.vertical,5).padding(.horizontal,2)
     }
     var body:some View {
@@ -372,24 +379,21 @@ struct DirectorView:View {
                     Button{d.boundNotice=nil}label:{Image(systemName:"xmark")}.help("收起")
                 }.padding(12).background(aqua.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
             }
-            ScrollView{content.disabled(working && d.step != 1 && d.step != 2).frame(maxWidth:.infinity,alignment:.leading)}
+            ScrollView{content.frame(maxWidth:.infinity,alignment:.leading)}
                 .id([finderJump.uuidString,d.book.id.uuidString,part.id.uuidString,String(d.step),String(tools),editAsset?.uuidString ?? "",String(showLibrary)])
             actionDock
         }.padding(.horizontal,10).padding(.vertical,5)
         .onChange(of:d.step){_,_ in tools=false}
-        .onChange(of:working){_,busy in
-            tools=false
-            if !busy,let browsing {
-                if let n=d.book.parts.firstIndex(where:{$0.id==browsing}) {d.episode=n}
-                self.browsing=nil
-            }
+        .onChange(of:working,initial:true){_,busy in
+            if busy {tools=false}
+            else if d.browsing != nil {d.settleBrowsing()}
         }
         .onChange(of:part.id){_,_ in tools=false;editAsset=nil;artQuery="";kind="全部";artPending=false}
         .sheet(isPresented:$finding){
             CreationFinder(d:d,s:s){e,i,id in
                 tools=false
                 if let id {showLibrary=true;editAsset=id;d.step=1}
-                else {d.episode=e;d.focus=i ?? 0;d.step=i==nil ? 0:2}
+                else {d.browse(e,i ?? 0,whileWorking:working);d.step=i==nil ? 0:2}
                 finding=false;finderJump=UUID()
             }
         }.textFieldStyle(.roundedBorder)
@@ -428,15 +432,6 @@ struct DirectorView:View {
         }message:{
             Text("范围共 \(d.range.count) 集。内置首季使用本地图解和固定旁白。涉及绘图、H3、云配音或缺图时可能开机计费。已完成镜头按版本复用，逐集导出，不会自动发布。")
         }
-        .onChange(of:d.reviewPropID,initial:true){_,id in
-            if let id {d.reviewPropID=nil;previewCandidate(id)}
-        }
-        .sheet(item:$decision){value in
-            AssetImagePreview(file:ExhibitAsset(url:value.record.file,label:value.name+" · 候选原图"),reason:value.record.result.reason,adopt:{
-                guard !s.busy else{throw Issue("制作中，请稍后再试")}
-                try d.adoptProp(value.record,project:value.project)
-            })
-        }
         .sheet(item:$boundPreview){file in AssetImagePreview(file:file)}
         .sheet(isPresented:$automatic){
             VStack {
@@ -456,7 +451,20 @@ struct DirectorView:View {
                 let ranges=d.all && separate ? d.range.map{$0..<($0+1)}:[d.range]
                 let rows=selectedRows,inspect=reviewBatch
                 s.perform(stage:"分镜与拍摄",production:true){
-                    try await d.withViews(d.libraryViewLimit){try await d.shootBatch(s,rows:rows,inspect:inspect,episodeBurn:perEpisode ? burn:nil)}
+                    do {
+                        try await d.withViews(d.libraryViewLimit){try await d.shootBatch(s,rows:rows,inspect:inspect,episodeBurn:perEpisode ? burn:nil)}
+                    } catch let summary as Issue {
+                        guard d.productionLine.canContinueRedraws(after:summary,book:d.book),
+                              !Task.isCancelled,!s.pause,!d.stop,s.active==nil,s.pending==nil,
+                              s.preparingJob==nil,s.error.isEmpty,
+                              summary.canYield(d.book,receipts:try? s.outstanding()) else{throw summary}
+                        // No export. The queue validates each live frame again before
+                        // any paid request. Held shots stay visible in the task center.
+                        d.message=summary.text+"\n继续处理已排队的引导帧重绘与复核，未通过镜头保留在「问题待处理」。"
+                        s.status=d.message
+                        d.productionLine.pump(d,s)
+                        return
+                    }
                     if !perEpisode && d.autoExport && !d.stop && !s.pause && d.book.work(d.range).isEmpty && d.range.allSatisfy({d.book.parts[$0].frames>0}) {
                         try await d.deliver(ranges,burn:burn)
                     }
@@ -705,9 +713,7 @@ struct DirectorView:View {
             Text(item.appearance.base.clean.isEmpty ? "暂无镜头共用提示词":item.appearance.base).lineLimit(3).font(.callout)
                 .foregroundStyle(.secondary).help(item.detail)
             if !item.appearance.temporary.isEmpty {Text("已分离剧情临时状态").font(.caption).foregroundStyle(iris)}
-            if d.book.propCandidate(item.id) != nil {
-                Button("查看并采用"){previewCandidate(item.id)}.tint(aqua).disabled(working)
-            }
+            AssetDecisionButton(d:d,s:s,target:item.id)
             Button(working ? "查看提示词":"查看与编辑提示词"){promptAsset=item.id}.tint(iris)
             Text("\(uses(item)) 镜引用 · "+(item.locked ? "已锁定": "全剧共享")).font(.caption).foregroundStyle(.secondary)
             HStack{
@@ -784,7 +790,7 @@ struct DirectorView:View {
             }
             if shot.job==nil {CaptureNotes(check:d.book.captureCheck(e,i))}
             DisclosureGroup("本镜提示词"){
-                ShotPromptEditor(r:$d.book.parts[e].shots[i],index:i).disabled(working)
+                ShotPromptEditor(r:$d.book.parts[e].shots[i],index:i,readOnly:working)
             }
             if items.isEmpty {note("本镜尚未关联视觉资产。点击「关联资产」选择角色、造型、场景和道具。")}
             else if visible.isEmpty {note("本镜标准图已全部绑定。")}
@@ -850,11 +856,11 @@ struct DirectorView:View {
                     Text("全剧资产 · \(d.book.art.count)").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width:240).disabled(part.shots.isEmpty)
                 Spacer()
-                if working {
-                    Text("可切换镜头和资产，点击排队生成").foregroundStyle(iris)
-                }else{
                 GuideButton(d:d,s:s,e:e,i:index)
                 VoiceLibraryButton(items:d.book.art)
+                if working {
+                    Text("可继续选镜和排队").foregroundStyle(iris)
+                }else{
                 Button("智能匹配音色"){checked{
                     d.message=try d.book.castEnsemble(replaceAutomatic:true)
                     try d.save()
@@ -871,8 +877,8 @@ struct DirectorView:View {
                 Text(d.book.librarySummary).foregroundStyle(iris).bold()
                 note("全剧角色、造型、场景和道具统一备图。全部过检后才拍摄，同一资产跨集复用。")
             }
-            if !working {
             AssetAuditControls(d:d,s:s)
+            if !working {
             DisclosureGroup("画质、多视图与生成规则"){
             AssetSettings(d:d)
             Toggle("自动补齐角色六视图",isOn:Binding(get:{d.book.sixViews},set:{d.book.multiView=$0})).toggleStyle(.switch)
@@ -888,8 +894,24 @@ struct DirectorView:View {
                     Button{editAsset=nil}label:{Label(library ? "返回资产库":"收起编辑",systemImage:"chevron.left")}
                     Text(d.book.art[k].kind+" · "+d.book.art[k].name).font(.headline).foregroundStyle(iris)
                 }
-                if working && d.book.art[k].kind != "声线" {queueImages([d.book.art[k]],"排队生成标准图")}
-                assetEditor($d.book.art[k]).disabled(working)
+                if working && d.book.art[k].kind != "声线" {
+                    let asset=d.book.art[k]
+                    HStack {
+                        if let pic=asset.image {
+                            AssetThumbnail(file:ExhibitAsset(url:pic,label:asset.name),pixels:540).frame(width:148,height:138)
+                        }
+                        VStack(alignment:.leading,spacing:10) {
+                            queueImages([asset],asset.image==nil ? "排队生成标准图":"排队重绘标准图")
+                            if asset.image != nil {
+                                GuideButton(d:d,s:s,e:e,i:index,primary:asset.id)
+                                if !asset.locked {BulkAssetReviewButton(d:d,s:s,ids:[asset.id],enabled:true)}
+                            }
+                            AssetDecisionButton(d:d,s:s,target:asset.id)
+                        }
+                    }
+                    if asset.kind=="角色" && !asset.groupRole {PortraitSetRow(d:d,s:s,item:asset)}
+                    AssetPrompts(item:$d.book.art[k],book:d.book,jobs:s.jobs,readOnly:true)
+                }else{assetEditor($d.book.art[k]).disabled(working)}
             }else if library {assetGallery}
         }.panel()
         .sheet(isPresented:Binding(get:{promptAsset != nil},set:{if !$0 {promptAsset=nil}}),onDismiss:{
@@ -912,7 +934,7 @@ struct DirectorView:View {
                     PendingStandardBanner(d:d,s:s,item:a)
                     Text("全剧共用 · "+String(uses(a))+" 镜引用。修改资产设定会影响引用镜头的待拍状态。").font(.callout)
                     ScrollView {
-                        AssetPrompts(item:$d.book.art[k],book:d.book,jobs:s.jobs).disabled(working)
+                        AssetPrompts(item:$d.book.art[k],book:d.book,jobs:s.jobs,readOnly:working)
                     }
                 }.padding(24).frame(width:720,height:570)
             }
@@ -941,7 +963,7 @@ struct DirectorView:View {
                     }
                     AssetPrompts(item:$item,book:d.book,jobs:s.jobs)
                     if item.kind=="角色" && !item.groupRole {PortraitSetRow(d:d,s:s,item:item)}
-                    if d.book.propCandidate(item.id) != nil {Button("查看并采用"){previewCandidate(item.id)}.tint(aqua).disabled(working)}
+                    AssetDecisionButton(d:d,s:s,target:item.id)
                     if item.kind != "声线" {PictureReviewRow(d:d,s:s,item:item)}
                     HStack{
                         if let pic=item.image {
@@ -1082,8 +1104,8 @@ struct DirectorView:View {
     }
     var delivery:some View {
         VStack(alignment:.leading,spacing:12){
-            if !tools {EditingRoom(d:d,s:s,e:e).id(part.id)}
-            if tools {
+            if !tools || working {EditingRoom(d:d,s:s,e:e).id(part.id)}
+            if tools && !working {
             CinemaSwitches(book:$d.book)
             Text("原始"+group+"时间线 · "+String(format:"%.2f 秒",Double(part.frames)/24)).bold()
             HStack{
@@ -1216,7 +1238,7 @@ struct ReelPanel:View {
                 Button("后移"){move(1)}.disabled(i+1==d.book.parts[e].shots.count)
                 Spacer()
                 Button("新增候选"){r.chooseTake(nil)}.disabled(r.choice==nil || r.job != nil)
-            }.disabled(r.job != nil)
+            }.disabled(r.job != nil || d.queueing(s))
             if d.step==2 {
                 ShotPromptInspector(d:d,s:s,r:$r,e:e,i:i)
             }else{
@@ -1236,7 +1258,7 @@ struct ReelPanel:View {
             if r.voice==nil,let hint=r.screenCue(in:d.book.parts[e].script) {Text(hint).font(.callout).foregroundStyle(.orange)}
             if let risk=r.speechRisk,r.voice==nil {Text(risk).font(.callout).foregroundStyle(.orange)}
             if r.keepTail != nil {
-                Button("已保留旧片 · 恢复尾帧联动"){r.keepTail=nil}.disabled(r.job != nil)
+                Button("已保留旧片 · 恢复尾帧联动"){r.keepTail=nil}.disabled(r.job != nil || d.queueing(s))
             }
             if let id=r.job ?? r.media?.job,let p=s.jobs.first(where:{$0.id==id}) {
                 Text(p.workflowPlan).font(.callout).foregroundStyle(iris).textSelection(.enabled)
@@ -1273,8 +1295,11 @@ struct ReelPanel:View {
             }
             JoinNotes(book:d.book,e:e,i:i)
             if r.media != nil && r.job==nil {
-                JoinPanel(pair:d.book.reviewBoundary(e,i),r:$r,protectsEnd:d.book.protectsOutPoint(e,i))
-                Button("用图文模型复核 · 发送参考图与接镜抽帧"){s.perform(stage:"镜头质检"){_=try await d.check(s,e,i)}}
+                JoinPanel(pair:d.book.reviewBoundary(e,i),r:$r,protectsEnd:d.book.protectsOutPoint(e,i)).disabled(d.queueing(s))
+                Button(d.queueing(s) ? "排队复核 · 发送参考图与接镜抽帧":"用图文模型复核 · 发送参考图与接镜抽帧"){
+                    do {try d.productionLine.submit(.inspect(SingleCapture(d.book,e,i)),d,s)}
+                    catch {d.failure=error.localizedDescription}
+                }.disabled(d.productionLine.contains(r.id))
                     .help("包括可用的相邻镜头或上集末镜，检查实际出点与入点。")
             }
             if let report=r.media?.inspection {
@@ -1301,13 +1326,13 @@ struct ReelPanel:View {
                                     if let next {r.queueRepair(next)}
                                 }catch{d.failure=error.localizedDescription}
                             }
-                                .help("保留原片，加入待拍列表。确认生成时才提交。")
+                                .disabled(d.queueing(s)).help("保留原片，加入待拍列表。确认生成时才提交。")
                         }
                     }
                 }
             }
-            if !r.status.isEmpty {Text(r.status).font(.caption).foregroundStyle(iris)}
-            if d.step==2 {details.disabled(r.job != nil)}else{cut}
+            if !r.status.isEmpty {Text(r.job==nil ? ShotConcern.resumeStatus(r.status):r.status).font(.caption).foregroundStyle(iris)}
+            if d.step==2 {details}else{cut.disabled(d.queueing(s))}
         }
     }
     func move(_ by:Int){
@@ -1315,6 +1340,8 @@ struct ReelPanel:View {
     }
     var details:some View {
         VStack(alignment:.leading,spacing:10){
+            let locked=d.queueing(s) || r.job != nil
+            Group {
             Stepper("镜头时长 "+String(format:"%.2f 秒",Double(r.frames)/24),value:Binding(get:{max(1,(r.frames+23)/24)},set:{value in
                 r.start=0;r.end=value*24
             }),in:1...15)
@@ -1322,17 +1349,20 @@ struct ReelPanel:View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             BeatEditor(r:$r)
             ContinuityPanel(r:$r,art:d.book.art)
+            }.disabled(locked)
             HStack {
                 GuideButton(d:d,s:s,e:e,i:i)
                 if r.guideID != nil {
                     Text(d.book.activeGuide(r)?.recipe.title ?? "辅助图已失效，请重新选择").font(.caption)
                     Button("取消辅助图"){
                         do{try d.book.selectGuide(nil,e,i)}catch{d.failure=error.localizedDescription}
-                    }.disabled(r.job != nil)
+                    }.disabled(locked)
                 }
             }
             ShotReferenceGrid(items:d.book.pictures(r)).id(r.id)
+            FrameDecisionButtons(d:d,s:s,e:e,i:i)
             ShotGuideStrip(s:s,r:r).id(r.id)
+            Group {
             if d.book.sceneLock==true {
                 let group=d.book.group(e,i)
                 Text("同场镜头 "+group.map{String($0+1)}.joined(separator:"、")).font(.headline)
@@ -1375,6 +1405,7 @@ struct ReelPanel:View {
                     }
                 }.disabled(r.tail || (r.many ?? d.book.multi ?? false))
             }
+            }.disabled(locked)
         }
     }
     var cut:some View{
@@ -1452,8 +1483,8 @@ private struct AssetAuditControls:View {
     var body:some View {
         VStack(alignment:.leading,spacing:6){
             HStack{
-                Button("批量复核全部资产"){plan=AssetAuditPlan(d.book)}
-                    .disabled(s.busy || !d.book.art.contains{$0.image != nil && $0.kind != "声线"})
+                Button(d.queueing(s) ? "排队批量复核全部资产":"批量复核全部资产"){plan=AssetAuditPlan(d.book)}
+                    .disabled(!d.book.art.contains{$0.image != nil && $0.kind != "声线"})
                 Text("全剧标准图 · 不受当前镜头筛选影响").font(.caption).foregroundStyle(.secondary)
             }
             if let report=d.auditReport,report.project==d.book.id {
@@ -1473,7 +1504,7 @@ private struct AssetAuditControls:View {
         }
     }
     private func start(_ p:AssetAuditPlan,_ repair:Bool){
-        s.perform(stage:"批量复核全部资产",production:repair){try await d.auditAssets(s,p,repair:repair)}
+        do {try d.productionLine.submit(.audit(p,repair),d,s)}catch {d.failure=error.localizedDescription}
     }
 }
 
@@ -1599,17 +1630,12 @@ private struct CreationFinder:View {
                                 if hit.pending {Text("待处理").font(.caption).foregroundStyle(.orange)}
                                 Image(systemName:"chevron.right").foregroundStyle(.secondary)
                             }.padding(12).background(surface,in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())
-                        }.buttonStyle(.plain).disabled(s.busy)
+                        }.buttonStyle(.plain)
                     }
                 }
             }
         }.padding(22).frame(width:710,height:510).background(graphite).onAppear{typing=true}
     }
-}
-
-private struct PropDecision:Identifiable {
-    let project:UUID,record:PictureReview,name:String
-    var id:UUID {record.id}
 }
 
 struct ShotReferenceGrid:View {
@@ -1687,7 +1713,7 @@ private struct JointReviewPanel:View {
                                 Button("定位镜头"){
                                     guard d.book.parts.indices.contains(row.episode),
                                         let i=d.book.parts[row.episode].shots.firstIndex(where:{$0.id==row.id}) else{return}
-                                    d.episode=row.episode;d.focus=i;dismiss()
+                                    d.browse(row.episode,i,whileWorking:d.queueing(s));dismiss()
                                 }.disabled(fixing)
                             }
                             Text(row.detail).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)

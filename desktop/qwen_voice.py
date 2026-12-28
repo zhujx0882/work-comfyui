@@ -40,6 +40,21 @@ def idle():
     return queue.get("queue_running") == [] and queue.get("queue_pending") == []
 
 
+def readiness():
+    # SSH can be up well before ComfyUI. Only poll the read-only queue,
+    # never retry a synthesis or free memory based on an unknown queue.
+    for delay in (0, 2, 4, 6, 8, 10, 10, 10, 10):
+        if delay:
+            time.sleep(delay)
+        try:
+            return None if idle() else b"GPU_BUSY"
+        except ConnectionRefusedError:
+            continue
+        except (OSError, RuntimeError, ValueError):
+            return b"QUEUE_UNAVAILABLE"
+    return b"QUEUE_UNAVAILABLE"
+
+
 def prepare(device, loaded):
     if not idle():
         return False
@@ -91,6 +106,9 @@ def render(data, engine):
     text = p["input"].strip()
     if p["model"] != MODEL or not 0 < len(text) <= 200:
         raise ValueError("invalid model or line length")
+    status = readiness()
+    if status:
+        return status
     import torch
     import soundfile as sf
     from qwen_tts import Qwen3TTSModel
@@ -151,7 +169,7 @@ def serve():
                         if data and len(data) <= 8192:
                             result = render(data, engine)
                             c.sendall(result)
-                            if result == b"GPU_BUSY":
+                            if result in (b"GPU_BUSY", b"QUEUE_UNAVAILABLE"):
                                 return
                     except Exception:
                         traceback.print_exc()

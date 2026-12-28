@@ -57,10 +57,9 @@ struct ReferencePanel:View {
     @ViewBuilder private var workspace:some View {
             Picker("方式",selection:$mode) {
                 ForEach(GuideKind.allCases,id:\.self){Text($0.rawValue).tag($0)}
-            }.pickerStyle(.segmented).labelsHidden().disabled(s.busy)
+            }.pickerStyle(.segmented).labelsHidden()
             HStack(alignment:.top,spacing:16) {
                 ScrollView{VStack(alignment:.leading,spacing:12){settings}.padding(14)}.frame(width:370).background(soft,in:RoundedRectangle(cornerRadius:16))
-                    .disabled(s.busy)
                 results
                     .alert(item:$sceneRequest) {scope in
                         Alert(title:Text("将换装图用于本场待拍镜头？"),message:Text(scope.message),primaryButton:.default(Text("应用到 \(scope.ids.count) 镜")){
@@ -78,13 +77,14 @@ struct ReferencePanel:View {
                 HStack{ProgressView().controlSize(.small);Text(s.status).lineLimit(1);Spacer()
                     if s.directing {Button("暂停后续"){d.stop=true;s.pause=true}}
                 }
-            }else if let pending {
+            }
+            if let pending,!d.queueing(s) {
                 recovery(pending)
             }else {
                 HStack {
                     Text(mode == .wardrobe ? "FLUX.2 Klein · 8 步 · 局部合成":mode == .upscale ? "Real-ESRGAN · 保留原图":(d.book.qwen==nil ? "千问 2.1 Turbo · 8 步":QwenStill.label)+" · 先预览再使用").foregroundStyle(.secondary)
                     Spacer()
-                    Button("生成 \(count) 张候选图…"){attempt{request=GuideRequest(recipes:try plan())}}.solid()
+                    Button((d.queueing(s) ? "排队生成":"生成")+" \(count) 张候选图…"){attempt{request=GuideRequest(recipes:try plan())}}.solid()
                         .disabled(first==nil || (mode == .pair && second==nil) || (mode == .board && shot==nil) || (mode == .wardrobe && (garment==nil || painted==nil)))
                 }
             }
@@ -155,6 +155,7 @@ struct ReferencePanel:View {
                 }.pickerStyle(.segmented).labelsHidden().frame(maxWidth:400)
             }
             if showHistory,let shot,viewPins {
+                FrameDecisionButtons(d:d,s:s,e:e,i:i)
                 ShotGuideBrowser(choices:ShotGuideVersion.list(shot,s.guideJobs)).id(shot.id)
             }else{
                 workspace
@@ -175,11 +176,18 @@ struct ReferencePanel:View {
             let names=choice.recipes.map{$0.title+" · "+$0.label}.joined(separator:"\n")
             return Alert(title:Text(choice.resume==nil ? "生成参考图？":"核对并继续原任务？"),
                 message:Text(names+"\n将向烟火 AI 发送所选图片和对应提示词，可能启动优云并计费。只生成候选图。"),
-                primaryButton:.default(Text("继续")){
+                primaryButton:.default(Text(choice.resume==nil && d.queueing(s) ? "确认排队":"继续")){
                     warning=""
                     attempt {
                         let recipes=try choice.persist(in:d.book)
-                        s.perform(stage:"生成参考图",production:true){try await d.createGuides(s,recipes,resume:choice.resume)}
+                        if let resume=choice.resume {
+                            guard !d.queueing(s) else{throw Issue("原任务有回执，请等队列结束后核对。")}
+                            s.perform(stage:"生成参考图",production:true){try await d.createGuides(s,recipes,resume:resume)}
+                        }else{
+                            let hashes=try recipes.flatMap(\.files).map(PictureReview.hash)
+                            try d.productionLine.submit(.reference(recipes,hashes),d,s)
+                            warning="已加入生成队列 · \(recipes.count) 张候选图，可关闭工作台。"
+                        }
                     }
                 },secondaryButton:.cancel(Text("取消")){choice.discardDraft()})
         }
@@ -228,7 +236,7 @@ struct ReferencePanel:View {
         if mode != .upscale {
             TextField(mode == .wardrobe ? "衣服细节，如领口、材质和颜色（可选）":"补充构图或动作要求（可选）",text:$noteText,axis:.vertical).lineLimit(2...6)
             HStack{
-                Button("优化提示词"){rewrite()}.disabled(noteText.clean.isEmpty)
+                Button("优化提示词"){rewrite()}.disabled(noteText.clean.isEmpty || optimizing)
                 if let original {Button("还原"){noteText=original;self.original=nil}}
             }
             Text("优化只将补充文字发送到统一写作模型。").font(.caption).foregroundStyle(.secondary)
@@ -246,21 +254,29 @@ struct ReferencePanel:View {
             AssetThumbnail(file:ExhibitAsset(url:file,label:a.name),pixels:360).frame(maxWidth:.infinity).frame(height:104).clipped()
         }
     }
+    @State private var optimizing=false
     private func rewrite(){
         let before=noteText,context=mode.rawValue
-        s.perform {
-            let writer=try s.unifiedWriter()
-            let text=try await writer.client.rewrite(before,model:writer.model,picture:true,context:context)
-            original=before;noteText=text
+        optimizing=true
+        Task { @MainActor in
+            defer {optimizing=false}
+            do {
+                let writer=try s.unifiedWriter()
+                let text=try await writer.client.rewrite(before,model:writer.model,picture:true,context:context)
+                guard noteText==before,mode.rawValue==context else{return}
+                original=before;noteText=text
+            }catch {warning=error.localizedDescription}
         }
     }
     @ViewBuilder private var moviePicker:some View {
         Button("从本地视频选取构图…"){
             let panel=NSOpenPanel();panel.allowedContentTypes=[.movie,.mpeg4Movie,.quickTimeMovie]
             if panel.runModal() == .OK,let url=panel.url {
-                s.perform {
-                    let media=try await ReferenceMedia.extract(url,audio:false)
-                    keyframes=media.frames;keyIndex=nil
+                Task { @MainActor in
+                    do {
+                        let media=try await ReferenceMedia.extract(url,audio:false)
+                        keyframes=media.frames;keyIndex=nil
+                    }catch {warning=error.localizedDescription}
                 }
             }
         }
@@ -354,7 +370,7 @@ struct ReferencePanel:View {
                             }
                         }
                         if let check=d.book.lastCheck(d.book.costume(current)?.id ?? current.id),check.file==current.image {
-                            Text(check.result.label).foregroundStyle(check.result.approved ? Color.green:Color.orange)
+                            Text(check.statusText).foregroundStyle(check.admitted ? Color.green:Color.orange)
                         }
                         Text(current.recipe.kind == .wardrobe ? "按镜头替换角色参考，保留全剧标准图。移除后恢复原造型。":"保留人物标准图和尾帧。更换辅助图会影响本镜，下次拍摄保留旧候选片。").font(.caption).foregroundStyle(.secondary)
                     }

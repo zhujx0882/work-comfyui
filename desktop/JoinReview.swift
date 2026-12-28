@@ -38,6 +38,11 @@ extension Drama {
         guard let pair=reviewBoundary(e,i),pair.prior.job==nil,
               (smartDispatch && sceneLock==true) || continuitySource(e,i) != nil,
               pair.prior.media != nil,fresh(pair.episode,pair.index) else{return nil}
+        // A failed trial is not the outgoing side of an independent cut.
+        // Re-check the cut when the earlier take passes or is accepted manually.
+        // A previous review tied to a different take still fails the key check.
+        if pair.kind=="转场",["cut","time"].contains(parts[e].shots[i].link?.transition ?? ""),
+           pair.prior.media?.inspection?.verdict=="fail",!pair.prior.manuallyAccepted {return nil}
         return pair
     }
 

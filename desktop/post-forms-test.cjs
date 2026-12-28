@@ -103,6 +103,217 @@ async function main(){
   assert.notEqual(await call('commitSubmission'),'clicked')
   assert.equal(await page.evaluate(()=>window.clicks),1)
   console.log('PASS automatic submission · exact title, one click, manual click, disabled, required, dialog, ambiguity')
+  await setup()
+  await page.evaluate(()=>{
+    document.querySelector("textarea").remove()
+    document.querySelector("#form").insertAdjacentHTML("beforeend",'<input placeholder="标题" style="visibility:hidden">')
+  })
+  assert.match(await call('fill'),/已填标题/)
+  assert.notEqual(await call('commitSubmission'),'clicked')
+  await page.evaluate(()=>document.querySelector("#form").insertAdjacentHTML('beforeend','<textarea placeholder="简介"></textarea>'))
+  assert.match(await call('fill'),/已填写/)
+  assert.equal(await call('checkSubmission'),'ready')
+  await page.evaluate(()=>document.querySelector("#form").insertAdjacentHTML('beforeend','<div class="captcha-container">请验证</div>'))
+  assert.match(await call('commitSubmission'),/验证/)
+  await page.evaluate(()=>{
+    document.querySelector(".captcha-container").remove()
+    document.querySelector("#form").insertAdjacentHTML("beforeend",'<textarea placeholder="简介"></textarea>')
+  })
+  assert.notEqual(await call('commitSubmission'),'clicked')
+  assert.equal(await page.evaluate(()=>window.clicks),0)
+  console.log('PASS staged form · delayed description, hidden title, verification and duplicate fields')
+  // Reproduce the three field layouts and the two real pre-submit failures.
+  const form=(action,args={})=>page.evaluate(({code,args})=>Function(...Object.keys(args),code)(...Object.values(args)),{code,args:{action,originURL:'https://member.bilibili.com',allowed:['/platform/upload/video/frame'],ticket:'one',title:'雨线之前',caption:'城市比赛',count:1,image:false,combine:false,ai:true,...args}})
+  await setup()
+  await page.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<input readonly placeholder="创作声明"><div>添加封面</div><div>当前速度：0.6MB/s 剩余时间：1分钟</div><div>55%</div>'))
+  assert.equal(await form('progress'),'progress:55')
+  assert.match(await form('commitSubmission'),/声明/)
+  await page.evaluate(()=>document.querySelector('[placeholder="创作声明"]').value='含AI生成内容')
+  assert.match(await form('commitSubmission'),/视频封面/)
+  assert.equal(await page.evaluate(()=>window.clicks),0)
+  await page.evaluate(()=>{document.body.insertAdjacentHTML('beforeend','<p>Σ( ° △ °|||) 请先上传封面</p>');document.querySelector('#commit').click()})
+  assert.equal(await form('progress'),'coverError')
+  console.log('PASS Bili · speed and percent, AI and missing-cover gates, decorated rejection')
+  await setup()
+  await page.evaluate(()=>{
+    document.body.insertAdjacentHTML('beforeend','<input id=decl readonly placeholder="创作声明"><div><h3>分区</h3><span role=combobox>游戏</span></div><div id=tags><div><input placeholder="按回车键Enter创建标签"></div></div>')
+    document.querySelector('#decl').onclick=()=>{
+      const li=document.createElement('li');li.innerText='含AI生成内容';document.body.appendChild(li)
+      li.onclick=()=>{document.querySelector('#decl').value=li.innerText;li.remove()}
+    }
+    const box=document.querySelector('[role=combobox]')
+    box.onclick=()=>{
+      const opt=document.createElement('li');opt.innerText='动画';document.body.appendChild(opt)
+      opt.onclick=()=>{box.innerText=opt.innerText;opt.remove()}
+    }
+    const tags=document.querySelector('#tags')
+    tags.onkeydown=e=>{if(e.key==='Enter'){const span=document.createElement('span');span.innerText=e.target.value;tags.appendChild(span);e.target.value=''}}
+  })
+  const animation=action=>form(action,{animationCategory:true,topics:'#原创动画 #国风武侠'})
+  for(let i=0;i<6;i++)assert.equal(await animation('prepareForm'),'preparing')
+  assert.equal(await animation('checkSubmission'),'ready')
+  assert.equal(await page.locator('[role=combobox]').innerText(),'动画')
+  assert.equal(await page.evaluate(()=>window.clicks),0)
+  assert.equal(await animation('commitSubmission'),'clicked')
+  assert.notEqual(await animation('commitSubmission'),'clicked')
+  console.log('PASS Bili · confirmed animation category, matching tags and AI selection before one submit')
+  await setup()
+  await page.evaluate(()=>{
+    document.body.insertAdjacentHTML('beforeend','<input readonly placeholder="创作声明" value="含AI生成内容"><div><h3>分区</h3><span role=combobox>动画</span></div><div class="tag-list"><input placeholder="创建标签"><span>原创动画</span><span>国风武侠</span><span>保留的标签</span></div><div id=empty>添加封面</div><section id=covers><div>以下为系统推荐封面，使用AI生成可获取更优质封面</div><div style="display:flex;gap:8px"><div>AI生成</div></div></section>')
+    const tags=document.querySelector('.tag-list')
+    for(const name of ['生活记录','记录','剪辑']){
+      const item=document.createElement('div')
+      item.innerHTML='<span>'+name+'</span><svg class="close" width="9" height="9"></svg>'
+      item.lastChild.onclick=()=>item.remove()
+      tags.appendChild(item)
+    }
+    for(let i=0;i<5;i++){
+      const card=document.createElement('div')
+      card.style.cssText='width:100px;height:77px;background-image:url("data:image/svg+xml,%3Csvg/%3E")'
+      card.onclick=()=>{window.chosen=i;document.querySelector('#empty').remove()}
+      document.querySelector('#covers').lastChild.appendChild(card)
+    }
+  })
+  const cover=action=>form(action,{animationCategory:true,topics:'#原创动画 #国风武侠',suggestedCover:true})
+  assert.match(await cover('checkSubmission'),/旧标签/)
+  for(let i=0;i<3;i++)assert.equal(await cover('prepareForm'),'preparing')
+  assert.match(await animation('prepareForm'),/视频封面/)
+  assert.equal(await cover('prepareForm'),'preparing')
+  assert.equal(await page.evaluate(()=>window.chosen),0)
+  assert.match(await page.locator('.tag-list').innerText(),/保留的标签/)
+  assert.equal(await cover('commitSubmission'),'clicked')
+  assert.notEqual(await cover('commitSubmission'),'clicked')
+  console.log('PASS Bili · known stale defaults only, CSS cover row and no duplicate')
+
+  const newPath='/creator-micro/content/post/video'
+  const dy=(action,overrides={})=>form(action,{originURL:'https://creator.douyin.com',allowed:['/creator-micro/content/upload',newPath],filename:'首集.mp4',bytes:3,combine:true,...overrides})
+  await page.goto('https://creator.douyin.com/creator-micro/content/upload')
+  await page.setContent('<input type=file accept="video/*">')
+  await page.evaluate(()=>{window.clicks=0;document.querySelector('input').onclick=e=>e.preventDefault()})
+  assert.equal(await dy('upload'),'已请求选择素材')
+  await page.locator('input[type=file]').setInputFiles({name:'首集.mp4',mimeType:'video/mp4',buffer:Buffer.from('abc')})
+  await page.evaluate(path=>{
+    history.pushState({},'',path)
+    document.body.innerHTML='<p>已上传： 45.0MB/83.5MB</p><p>53%</p><input placeholder="填写作品标题，为作品获得更多流量"><div contenteditable=true>&#8203;</div><button onclick="window.clicks++">发布</button>'
+  },newPath)
+  assert.equal(await dy('progress'),'progress:53')
+  await page.evaluate(()=>{
+    document.querySelectorAll('p').forEach(e=>e.remove())
+    document.body.insertAdjacentHTML('beforeend','<p>重新上传</p><p>预览视频</p><p>快速检测</p><div>选择封面</div><div>选择封面</div><span id=ai>请选择自主声明</span>')
+    document.querySelector('#ai').onclick=()=>{
+      document.body.insertAdjacentHTML('beforeend','<div role=dialog><span>对作品内容添加声明</span><span id=option>内容由AI生成</span><button id=ok>确定</button></div>')
+      document.querySelector('#option').onclick=()=>document.querySelector('[role=dialog]').insertAdjacentHTML('beforeend','<span>作者声明：内容由AI生成</span>')
+      document.querySelector('#ok').onclick=()=>{document.querySelector('[role=dialog]').remove();document.querySelector('#ai').innerText='内容由AI生成'}
+    }
+  })
+  assert.equal(await dy('progress'),'uploaded')
+  assert.match(await dy('fill'),/已填写/)
+  assert.equal(await page.locator('[contenteditable]').innerText(),'城市比赛')
+  assert.match(await dy('checkSubmission'),/声明/)
+  for(let i=0;i<3;i++)assert.equal(await dy('prepareForm'),'preparing')
+  assert.match(await dy('commitSubmission'),/封面/)
+  await page.evaluate(async()=>{
+    const area=document.createElement('section')
+    area.innerHTML='<span>智能推荐封面</span>'
+    document.body.appendChild(area)
+    for(let i=0;i<2;i++){
+      const img=new Image()
+      img.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"></svg>')
+      area.appendChild(img)
+      await img.decode()
+      img.onclick=()=>{
+        const dialog=document.createElement('section');dialog.setAttribute('role','dialog')
+        dialog.innerHTML='<span>是否确认应用此封面？</span><button>确定</button>'
+        document.body.appendChild(dialog)
+        dialog.querySelector('button').onclick=()=>{
+          dialog.remove()
+          document.querySelectorAll('div:not([contenteditable])').forEach(e=>e.remove())
+        }
+      }
+    }
+  })
+  assert.match(await dy('prepareForm',{suggestedCover:false}),/封面/)
+  for(let i=0;i<2;i++)assert.equal(await dy('prepareForm',{suggestedCover:true}),'preparing')
+  assert.equal(await page.evaluate(()=>window.clicks),0)
+  assert.equal(await dy('checkSubmission'),'ready')
+  assert.equal(await dy('commitSubmission'),'clicked')
+  assert.notEqual(await dy('commitSubmission'),'clicked')
+  assert.equal(await page.evaluate(()=>window.clicks),1)
+  console.log('PASS Douyin · post/video, split upload progress, blank rich-text editor, verified AI declaration, dual covers and one submit')
+  await page.goto('https://creator.douyin.com'+newPath)
+  await page.setContent('<input type=file accept="video/*" onclick="return false">')
+  assert.equal(await dy('upload'),'已请求选择素材')
+  await page.locator('input[type=file]').setInputFiles({name:'首集.mp4',mimeType:'video/mp4',buffer:Buffer.from('abc')})
+  await page.evaluate(()=>{
+    window.clicks=0
+    document.body.innerHTML='<input placeholder="作品标题"><div contenteditable=true></div><button onclick="window.clicks++">发布</button><button onclick="window.wrong=true">确定</button><div id="ai">请选择自主声明</div><span>作者声明：内容由AI生成</span><span id="missing">选择封面</span><section><h5>智能推荐封面</h5><div id="row" style="display:flex;gap:6px"></div></section>'
+    document.querySelector('#ai').onclick=()=>{
+      const sheet=document.createElement('section')
+      sheet.innerHTML='<h5><span>对作品内容添加声明</span><span>帮助他人减少困惑</span></h5><p>请选择声明类型（单选）</p><label><input type=radio name=ai><span>内容由AI生成</span></label><label><input type=radio name=ai>无需添加自主声明</label><button>取消</button><button>确定</button>'
+      sheet.lastChild.onclick=()=>{
+        if(!sheet.querySelector('input').checked)window.wrong=true
+        else document.querySelector('#ai').innerText='内容由AI生成'
+        sheet.remove()
+      }
+      document.body.appendChild(sheet)
+    }
+  })
+  assert.match(await dy('fill'),/已填写/)
+  const mobile=action=>dy(action,{suggestedCover:true})
+  for(let i=0;i<3;i++)assert.equal(await mobile('prepareForm'),'preparing')
+  await page.evaluate(async()=>{
+    for(let i=0;i<3;i++){
+      const img=new Image()
+      img.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="81" height="61"></svg>')
+      document.querySelector('#row').appendChild(img)
+      await img.decode()
+      img.onclick=()=>{
+        window.chosen=i
+        const sheet=document.createElement('section')
+        sheet.innerHTML='<h5>是否确认应用此封面？</h5><button>取消</button><button>确定</button>'
+        sheet.lastChild.onclick=()=>{sheet.remove();document.querySelector('#missing').remove()}
+        document.body.appendChild(sheet)
+      }
+    }
+  })
+  assert.equal(await mobile('prepareForm'),'preparing')
+  assert.notEqual(await mobile('commitSubmission'),'clicked')
+  await page.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<div role="dialog" id="other">核对手机<button onclick="window.wrong=true">确定</button></div>'))
+  assert.match(await mobile('prepareForm'),/弹窗/)
+  await page.locator('#other').evaluate(e=>e.remove())
+  assert.equal(await mobile('prepareForm'),'preparing')
+  assert.equal(await mobile('commitSubmission'),'clicked')
+  assert.notEqual(await mobile('commitSubmission'),'clicked')
+  assert.ok(await page.evaluate(()=>window.clicks===1 && window.chosen===0 && !window.wrong))
+  console.log('PASS Douyin · unlabeled h5 sheets, scoped radio and buttons, external modal, 81px covers')
+
+  await page.goto('https://creator.douyin.com'+newPath)
+  await page.setContent('<input type=file accept="video/*" onclick="return false">')
+  assert.equal(await dy('upload'),'已请求选择素材')
+  await page.locator('input[type=file]').setInputFiles({name:'首集.mp4',mimeType:'video/mp4',buffer:Buffer.from('abc')})
+  await page.evaluate(()=>{
+    window.clicks=0
+    document.body.innerHTML='<input placeholder="作品标题"><div contenteditable=true></div><span id="count">0 / 1000</span><span>内容由AI生成</span><button onclick="window.clicks++">发布</button>'
+    const field=document.querySelector('[contenteditable]')
+    field.oninput=()=>{
+      window.saved=field.innerText.split('\n').pop()
+      document.querySelector('#count').innerText=window.saved.length+' / 1000'
+    }
+  })
+  const multi='拍了六年，她没退。\n#动画短剧 #一枪跨越八百年\n本作品含 AI 生成内容。'
+  const rich=action=>dy(action,{caption:multi})
+  assert.match(await rich('fill'),/已填写/)
+  assert.equal(await page.evaluate(()=>window.saved),multi.replace(/\n/g,' '))
+  assert.equal(await rich('checkSubmission'),'ready')
+  await page.locator('#count').evaluate(e=>e.innerText='13 / 1000')
+  assert.match(await rich('commitSubmission'),/字数/)
+  assert.equal(await page.evaluate(()=>window.clicks),0)
+  await page.locator('#count').evaluate(e=>e.innerText='雨线之前 '+window.saved)
+  assert.equal(await rich('checkSubmission'),'ready')
+  await page.locator('[contenteditable]').press('End')
+  await page.keyboard.type('a')
+  assert.match(await rich('commitSubmission'),/已改变/)
+  console.log('PASS Douyin · rich editor stores one full block, 13-character loss, preview and later manual edits')
   for(const type of ['red-video','red-album','douyin']){
     const image=type==='red-album',combine=type==='douyin'
     const originURL=combine?'https://creator.douyin.com':'https://creator.xiaohongshu.com'
@@ -134,6 +345,44 @@ async function main(){
     await run('fill')
     await page.locator('.tiptap').fill('edited')
     assert.notEqual(await run('commitSubmission'),'clicked')
+    if(type==='red-video'){
+      await prepare()
+      const red=(action,overrides={})=>form(action,{originURL,allowed:[route],ticket:'confirmed',filename:expected[0].name,expected,bytes:5,ai:true,...overrides})
+      await page.evaluate(()=>{
+        document.body.insertAdjacentHTML('beforeend','<div>重新上传</div><div>video.mp4</div><div>默认截取第一帧作为封面。优质的封面会吸引更多人浏览笔记</div><p>笔记预览</p><span id=menu>添加内容类型声明</span>')
+        const menu=document.querySelector('#menu')
+        menu.onclick=()=>{
+          const el=document.createElement('li');el.innerText='笔记含AI合成内容';document.body.appendChild(el)
+          el.onclick=()=>{menu.innerText=el.innerText;el.remove()}
+        }
+      })
+      assert.equal(await red('progress',{filename:'wrong.mp4'}),'unknown')
+      assert.equal(await red('progress'),'uploaded')
+      assert.match(await red('fill'),/已填写/)
+      assert.match(await red('checkSubmission'),/内容类型声明/)
+      assert.equal(await red('prepareForm'),'preparing')
+      assert.equal(await red('prepareForm'),'preparing')
+      assert.equal(await red('checkSubmission'),'ready')
+      assert.equal(await red('commitSubmission'),'clicked')
+      assert.notEqual(await red('commitSubmission'),'clicked')
+      assert.equal(await page.evaluate(()=>window.clicks),1)
+      await prepare()
+      await page.evaluate(()=>{
+        document.querySelector('body > button').disabled=true
+        document.body.insertAdjacentHTML('beforeend','<button>重新上传</button><div><span>video</span><span>.mp4</span></div><div>默认截取第一帧作为封面。</div><h3>笔记预览</h3><span id="busy">正在转码</span><div>笔记含AI合成内容</div>')
+      })
+      assert.equal(await red('progress'),'unknown')
+      await page.locator('#busy').evaluate(e=>e.remove())
+      assert.equal(await red('progress',{filename:'other.mp4'}),'unknown')
+      assert.equal(await red('progress'),'uploaded')
+      assert.match(await red('fill'),/已填写/)
+      assert.match(await red('commitSubmission'),/尚不可用/)
+      await page.locator('body > button').first().evaluate(e=>e.disabled=false)
+      assert.equal(await red('commitSubmission'),'clicked')
+      assert.notEqual(await red('commitSubmission'),'clicked')
+      console.log('PASS Red · split filename, reupload button, transcode and disabled commit')
+      console.log('PASS Red · progress disappearance, video filename and preview, AI declaration, no repeat')
+    }
     if(image){
       await prepare(true)
       assert.match(await run('fill'),/未能核对/)
@@ -164,6 +413,30 @@ async function main(){
   assert.equal(await check(pair,'album'),'审核中')
   assert.equal(await check(item('发布失败')),'发布失败')
   console.log('PASS publication status · counts, login, date, ambiguity, video vs album, moderation')
+  const verifyRow=async(originURL,route,html)=>{
+    await page.goto(originURL+route)
+    await page.setContent(html)
+    return page.evaluate(({originURL,route,status})=>Function('originURL','route','title','earliest','kind','body',status)(originURL,route,'雨线之前',new Date(2026,11,19,22,9).getTime(),'other','城市比赛'),{originURL,route,status})
+  }
+  const dyRow=html=>verifyRow('https://creator.douyin.com','/creator-micro/content/manage',html)
+  const metrics='<article><button>雨线之前 城市比赛 #短剧</button><p>2026年12月19日 22:11</p><span>播放</span><span>点赞</span><span>评论</span></article>'
+  assert.equal(await dyRow(metrics),'已提交')
+  assert.equal(await dyRow(metrics.replace('城市比赛 #短剧','本作品含 AI 生成内容。')),'待核实')
+  assert.equal(await dyRow(metrics.replace('</article>','<span>修改审核中</span></article>')),'审核中')
+  assert.equal(await dyRow(metrics+metrics),'待核实')
+  assert.equal(await dyRow(metrics.replace('之前 ','之前2 ')),'当前页未见')
+  assert.equal(await dyRow(metrics.replace('城市比赛','另一集')),'当前页未见')
+  assert.equal(await dyRow(metrics.replace('19日','10日')),'待核实')
+  assert.equal(await dyRow(metrics.replace('</article>','<span>审核未通过</span></article>')),'未通过')
+  const bv='<div>已发布 14</div><article><a href="https://www.bilibili.com/video/BV1234567890">雨线之前</a><p>2026年12月19日 22:11</p><a>编辑</a></article>'
+  const bRow=html=>verifyRow('https://member.bilibili.com','/platform/upload-manager/article',html)
+  assert.equal(await bRow(bv),'已提交')
+  assert.equal(await bRow(bv.replace('www.bilibili.com','fake.invalid')),'待核实')
+  const redRow=html=>verifyRow('https://creator.xiaohongshu.com','/new/note-manager',html)
+  const note='<div class="note-card"><div>01:45</div><span>雨线之前</span><div class="note-card__row--time">2026-12-19 22:11</div><div class="note-card__row--stats">0</div></div>'
+  assert.equal(await redRow(note),'已提交')
+  assert.equal(await redRow(note.replace('01:45','审核中')),'审核中')
+  console.log('PASS management · combined caption, similar names, changed body, duplicate, moderation, dated BV link alone is not public status')
  }finally{await browser.close()}
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

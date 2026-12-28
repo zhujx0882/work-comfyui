@@ -181,7 +181,7 @@ extension Client {
             : "你是影视提示词精修师。按原顺序逐镜返回 shots 数组，每项只含原 id、frame、motion。英文单行 frame 用于静帧绘图，描绘单一首帧的主体、服饰、构图、光线、景别、镜头方向和环境；英文单行 motion 用于 H3，按实际秒数描述动作起落、物理运动、运镜、停顿和结束姿态。保留原剧情、人物、色彩、轴线、道具位置和相邻镜头接续。不要拼贴、字幕、对白文本、分屏和硬切。frame 和 motion 各不超过 100 个英文单词，不重复列举特征。只改善有具体问题的部分，已清楚的原句可原样返回。frame 只写动作发生前的单一瞬间，不提前画出结果。motion 以一个主要动作与自然反应为主，写清受力、持物手、视线落点和收势。对白密集时保留嘴部可见和呼吸停顿，减少运镜。景别焦段服从 beat，静止机位不强加推拉。同场按 previous 和 next 核对起止位置，转场换装按本镜设定。不要复述下一镜剧情。"
 
         let sound="有 speechPlan 时逐句核对人物、语气、开口顺序和预计秒数，镜内帧从零计，每秒24帧。missingSpeechCues 补全出镜说话段，shortSpeechCues 先提前开口或调整动作留白。换人时用独立百分比段，明确 @[角色名] speaks 或 replies。听者只做表情反应，画外音和内心独白只配音。音效只写实际动作发生时的声音，注明声源与次数，特写对白留白，不添加配乐、字幕或新台词。"
-        let rules=[task,ShotCues.instruction,sound,StoryContinuity.editorial,StoryContinuity.polish,review ? StoryContinuity.audit+" "+StoryContinuity.direction:""].joined(separator:"\n")
+        let rules=[task,ShotCues.instruction,sound,ActionRehearsal.direction,StoryContinuity.editorial,StoryContinuity.polish,review ? StoryContinuity.audit+" "+StoryContinuity.direction:""].joined(separator:"\n")
         // A passage is authoritative only if every time boundary matches.
         let chapter=Chapter(script:original)
         let ranges=chapter.scriptRanges

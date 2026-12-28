@@ -17,6 +17,8 @@ struct EditPiece:Codable,Equatable,Identifiable {
     var high:Int
     var locked=false,mute=false,style="继承",music="跟随剧情",effect="无",hit=0,transition="继承",note=""
     var keepInk:Bool?,useEmbedded:Bool?
+    // Explicit offline cut. A different neighbour or source version invalidates it.
+    var cutBefore:UUID?
     // The first cue stays in effect/hit so old timelines need no migration.
     var extraSounds:[FoleyCue]?
     static let cueLimit=6
@@ -69,6 +71,17 @@ struct EditPiece:Codable,Equatable,Identifiable {
 }
 extension Chapter {
     var pieces:[EditPiece] {montage ?? shots.filter(\.included).map{EditPiece(id:$0.id,source:$0.id,take:$0.choice,low:$0.start,high:$0.end)}}
+    func canEndBeforeCut(_ clips:[EditPiece],at index:Int)->Bool {
+        guard clips.indices.contains(index),clips.indices.contains(index+1) else{return false}
+        let c=clips[index],after=clips[index+1]
+        guard let i=shots.firstIndex(where:{$0.id==c.source}),let following=shots.dropFirst(i+1).first(where:\.included),
+              following.id==after.source,following.choice==after.take,!following.tail,after.low==following.start,
+              ["cut","time"].contains(following.link?.transition ?? "") else{return false}
+        let r=shots[i]
+        return r.choice==c.take && c.low==r.start && r.media?.guidedEnd==true && !r.tail &&
+            r.caption.clean.isEmpty && r.voice==nil && (r.lines ?? []).isEmpty && r.effect==nil &&
+            r.moves.isEmpty && r.middleGuide==nil && r.firstFrame==nil && r.lastFrame==nil && c.soundCues.isEmpty
+    }
     func conformed()throws->Chapter {
         guard let cuts=montage else{return self}
         if let editSources,editSources != shots.filter(\.included).map(\.id) {throw Issue(name+" 原始镜头发生变化，请重置时间线。")}
@@ -77,7 +90,8 @@ extension Chapter {
         out.shots=try cuts.enumerated().map{ index,c in
             guard var r=shots.first(where:{$0.id==c.source}),c.take==r.choice,c.length>0,c.low>=r.start,c.high<=r.end else{throw Issue(name+" 选片或入出点已变化，请复核时间线。")}
             guard c.validSounds else{throw Issue("请检查第 \(index+1) 段音效名称、重复落点或越界帧")}
-            if (r.start != c.low || r.end != c.high) && !r.canSlice {throw Issue(name+" 含对白、关键帧或音效的镜头需要完整保留。")}
+            let explicitCut=c.cutBefore != nil && c.length>=6 && canEndBeforeCut(cuts,at:index) && c.cutBefore==cuts[index+1].take
+            if (r.start != c.low || r.end != c.high) && !r.canSlice && !explicitCut {throw Issue(name+" 含对白、关键帧或音效的镜头需要完整保留。")}
             r.start=c.low;r.end=c.high;r.editPiece=c
             if c.transition != "继承"{r.cutEffect=c.transition}
             if c.mute {r.sourceLevel=0}
@@ -245,6 +259,7 @@ struct EditingRoom:View {
     private var violet:Color {Color(red:0.72,green:0.62,blue:1)}
     private func reel(_ c:EditPiece)->Reel? {part.shots.first{$0.id==c.source}}
     private func apply(_ next:[EditPiece]?,record:Bool=true){
+        guard !d.queueing(s) else{return}
         if record {history=Array((history+[part.montage]).suffix(40));future=[]}
         let ids=part.shots.filter(\.included).map(\.id)
         d.book.parts[e].editSources=next==nil ? nil:ids
@@ -354,7 +369,16 @@ struct EditingRoom:View {
                 Picker("配乐",selection:field(\.music,c)){ForEach(EditPiece.moods,id:\.self){Text($0)}}
                 soundEditor(c)
                 Button("在游标处分割"){split(c)}.disabled(frame<6 || c.length-frame<6 || reel(c)?.canSlice != true)
-                if reel(c)?.canSlice != true {Text("对白、音效或关键帧受保护").font(.caption)}
+                if part.canEndBeforeCut(clips,at:index) {
+                    Button("在此帧后切到下一镜"){
+                        var next=clips
+                        guard part.canEndBeforeCut(next,at:index),frame>=5,frame<c.length-1 else{return}
+                        next[index].high=c.low+frame+1
+                        next[index].cutBefore=clips[index+1].take
+                        apply(next)
+                    }.disabled(frame<5 || frame>=c.length-1)
+                    .help("仅对无对白、无指定尾帧的独立转场提前剪出。只改剪辑表，原始选片保留。")
+                }else if reel(c)?.canSlice != true {Text("对白、音效或关键帧受保护").font(.caption)}
                 Button("从剪辑中移除"){var next=clips;next.remove(at:index);apply(next)}.disabled(clips.count<2 || clips.dropFirst(index).contains{$0.locked})
             }.disabled(c.locked)
             if !c.note.isEmpty {Text(c.note).foregroundStyle(violet)}
@@ -383,7 +407,7 @@ struct EditingRoom:View {
                         .frame(width:max(48,Double(c.length)*zoom/24),height:lane==0 ? 39:29,alignment:.leading)
                         .background(color.opacity(title.isEmpty ? 0.05:(index==i ? 0.5:0.21)),in:RoundedRectangle(cornerRadius:6))
                         .overlay(RoundedRectangle(cornerRadius:6).stroke(index==i ? color:.clear))
-                }.buttonStyle(.plain).draggable(c.id.uuidString).dropDestination(for:String.self){ ids,_ in move(ids.first ?? "",i)}
+                }.buttonStyle(.plain).draggable(c.id.uuidString).dropDestination(for:String.self){ ids,_ in !d.queueing(s) && move(ids.first ?? "",i)}
             }
         }
     }
@@ -392,10 +416,14 @@ struct EditingRoom:View {
             HStack{
                 Label("智能剪辑工作室",systemImage:"film.stack").font(.title2.bold()).foregroundStyle(violet)
                 Spacer()
+                if d.queueing(s) {
+                    Text("制作中 · 可浏览时间线和播放源片").foregroundStyle(.secondary)
+                }else{
                 Button("撤销"){if let prev=history.popLast(){future.append(part.montage);apply(prev,record:false)}}.disabled(history.isEmpty)
                 Button("重做"){if let next=future.popLast(){history.append(part.montage);apply(next,record:false)}}.disabled(future.isEmpty)
                 Button("重置时间线"){apply(nil)}
                 Button("DeepSeek 剪辑导演"){advise()}.disabled(clips.isEmpty)
+                }
             }
             if !clips.isEmpty {
                 Text("当前剪辑   "+String(clips.count)+" 段  ·  "+String(format:"%.2f 秒",Double(clips.reduce(0){$0+$1.length})/24)).font(.headline)
@@ -419,11 +447,11 @@ struct EditingRoom:View {
                         Slider(value:Binding(get:{Double(min(frame,c.length-1))},set:{seek(c,Int($0))}),in:0...Double(max(1,c.length-1)),step:1)
                         HStack{
                             Button("源片"){seek(c,0);player.play()}
-                            Button("接点预览"){previewCut(true)}
-                            Button("配音与字幕预览"){previewCut(false)}
+                            Button("接点预览"){previewCut(true)}.disabled(d.queueing(s))
+                            Button("配音与字幕预览"){previewCut(false)}.disabled(d.queueing(s))
                         }
                     }
-                    ScrollView {inspector(c)}.frame(width:268,height:355)
+                    ScrollView {inspector(c).disabled(d.queueing(s))}.frame(width:268,height:355)
                 }
                 HStack {
                     Toggle("画内字幕检测与安全裁边",isOn:Binding(get:{d.book.filterInk != false},set:{d.book.filterInk=$0}))
@@ -438,7 +466,7 @@ struct EditingRoom:View {
                         }
                     }
                     Text("原画与带字幕预览可对照。招牌或手机文字可选「保留剧情文字」。").font(.caption)
-                }
+                }.disabled(d.queueing(s))
                 HStack{Text(info).foregroundStyle(violet);Spacer();Text("缩放");Slider(value:$zoom,in:8...65).frame(width:125)}
                 ScrollView(.horizontal){
                     VStack(alignment:.leading,spacing:4){
@@ -449,7 +477,7 @@ struct EditingRoom:View {
                     Picker("全剧字幕",selection:Binding(get:{d.book.globalCaption ?? "经典"},set:{d.book.globalCaption=$0})){ForEach(EditPiece.looks,id:\.self){Text($0)}}
                     Picker("本集字幕",selection:Binding(get:{part.captionLook ?? "继承"},set:{d.book.parts[e].captionLook=$0=="继承" ? nil:$0})){ForEach(["继承"]+EditPiece.looks,id:\.self){Text($0)}}
                     Toggle("对白时压低配乐与音效",isOn:Binding(get:{part.mixAssist ?? true},set:{d.book.parts[e].mixAssist=$0}))
-                }
+                }.disabled(d.queueing(s))
                 Text("配乐情绪用于自动配乐，保留导入音乐。剪辑顺序独立于拍摄顺序。").font(.caption).foregroundStyle(.secondary)
             }else{Text("选入镜头后即可开始剪辑")}
         }.onDisappear{player.pause();player.replaceCurrentItem(with:nil);if let preview {try? FileManager.default.removeItem(at:preview)}}

@@ -42,8 +42,9 @@ struct PipelineAudit {
         }
         var nextSteps: [String] {
             var steps = [String]()
-            if rootCauses > 0 {
-                steps.append("先处理 \(rootCauses) 个直接问题；每组按处理提示调整参考图、站位或分镜文字后再重做。")
+            if count(.join)>0 {steps.append("先只复核接镜 "+String(count(.join))+" 镜，保留原选片。")}
+            if rootCauses > count(.join) {
+                steps.append("处理其余 \(rootCauses-count(.join)) 个直接问题；每组按处理提示调整参考图、站位或分镜文字后再重做。")
             }
             if waiting > 0 {
                 steps.append("等待上游 \(waiting) 镜会随上游通过自动续拍，无需单独重绘。")
@@ -87,7 +88,7 @@ struct PipelineAudit {
             spent += chapter.spent
             for (i, r) in chapter.shots.enumerated() where r.included {
                 included += 1
-                if r.accepted && r.job == nil { accepted += 1 }
+                if book.pictureConfirmed(e,i) { accepted += 1 }
                 let audit = r.repairAudit ?? []
                 audits += audit.count
                 for entry in audit { for label in entry.defects { defects[label, default:0] += 1 } }

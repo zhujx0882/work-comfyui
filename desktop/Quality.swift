@@ -239,7 +239,7 @@ extension Reel {
         var copy=self
         copy.continuity?.next=""
         let parts=prompt.components(separatedBy:"\n对白：")
-        let picture=framePrompt.withoutOverlayCues.components(separatedBy:.newlines).map(\.shotText).filter{!$0.isEmpty}.joined(separator:"\n")
+        let picture=SpeechTiming.performance(self).withoutOverlayCues.components(separatedBy:.newlines).map(\.shotText).filter{!$0.isEmpty}.joined(separator:"\n")
         copy.prompt=([picture]+parts.dropFirst()).joined(separator:"\n对白：")
         copy.beat?.purpose=beat?.purpose.shotText ?? ""
         copy.handoff=handoff.beforeTransition
@@ -496,7 +496,9 @@ extension Drama {
         if let mid=r.middleGuide,mid.index<=r.start || mid.index>=r.end-1 {blockers.append("中间关键帧超出本镜剪辑范围，请重新定位。")}
         if r.framePrompt.clean.isEmpty {blockers.append("请先填写本镜的画面或动作提示词")}
         if source.framePrompt != source.framePrompt.withoutOverlayCues {fixes.append("字幕叠加指令留在原稿")}
-        if source.framePrompt.withoutOverlayCues != r.framePrompt {
+        let performance=SpeechTiming.performance(source)
+        if source.framePrompt != performance {fixes.append("从喊停后的静场留出发问时间，保持画外回复与收尾时刻")}
+        if performance.withoutOverlayCues != r.framePrompt {
             fixes.append("移出画面中的转场指令")
         }
         if i==0 && e>0 && (!parts[e-1].ending.isEmpty || previous(e,i) != nil) {fixes.append("隔离上集剧情")}
@@ -509,7 +511,8 @@ extension Drama {
             if let line=pose?.line,!line.isEmpty {prior="仅作起始姿态参考 · "+line}
         }
         let dressed=activeGuide(r).flatMap(costume)
-        let assets=visualAssets(r).map{a in
+        let originals=visualAssets(r)
+        let assets=originals.map{a in
             let subject=dressed.flatMap{$0.id==a.id ? $0:nil} ?? a
             let design=subject.generationDesign
             if design.detail != subject.detail,r.assetDetails?[a.id]==nil {
@@ -563,6 +566,7 @@ extension Drama {
         let props=assets.filter{$0.kind=="道具"}.map(\.name)
         let names=cast.joined(separator:"、")
         var rules=displayInstructions(r)
+        if let inset=DisplayInsert(r,assets) {rules.append(inset.video)}
         let clap=r.openingClap(assets)
         if let clap {
             rules.append("第 0 帧"+clap.name+"拍杆与板身清楚分开。随后在画内看见拍杆落下接触板身，拍合后继续原动作。")
@@ -578,6 +582,7 @@ extension Drama {
                 }
             }
         }
+        if let pullback=PairPullback(r) {rules.append(pullback.video)}
         let lipGuide=talkingGuide(r)
         if !lipGuide.isEmpty {rules.append(lipGuide)}
         let changing=PropSurface.sequence(assets,r.framePrompt)
@@ -681,7 +686,14 @@ extension Drama {
         if !r.exitText.isEmpty {body.append("仅本镜收势 · "+r.exitText)}
         body += [sceneGuide(e,i,capture:true),filmGuide(r,capture:true)]
         let basePrompt=sceneLock==true ? r.framePrompt:r.prompt
-        let prompt=changing ? PropSurface.normalize(basePrompt):basePrompt
+        var prompt=changing ? PropSurface.normalize(basePrompt):basePrompt
+        // Scoping a prop for display can remove its structural quantity.
+        // Use the same bound, per-shot design that drives guide review.
+        if let allocation=GroupAllocation(r.framePrompt,assets:originals.map{r.forThisShot($0)}) {
+            prompt=allocation.normalized(prompt)
+            body.insert("队列出现时执行："+allocation.rule,at:2)
+            fixes.append("群像与成组道具按总数逐人分配")
+        }
         do {
             _=try ShotCues.render(prompt,assets:assets,refs:refs,offset:r.tail ? 1:0,end:r.end)
         }catch let issue as Issue {blockers.append(issue.text)}
@@ -713,6 +725,7 @@ extension Project {
     }
     mutating func refreshCapture(_ book:Drama,_ e:Int,_ i:Int)async throws {
         guard canRefreshCapture,directorKey==book.fingerprint(e,i) else{return}
+        let (book,i)=try book.renderStage(e,i)
         let shot=book.parts[e].shots[i]
         try book.checkIdentity(shot)
         var check=book.captureCheck(e,i)
@@ -749,6 +762,9 @@ extension Project {
         h3Writing=H3Writing(end:shot.end,roles:roles,names:(roles.first=="prior" ? [""]:[])+check.refs.map(\.name),prefix:labels.isEmpty ? "":labels.joined(separator:"\n")+"\n",cleanPicture:true)
         h3Writing?.standardMandarin=true
         h3Writing?.normalizeVoiceDirections=true
+        if shot.speechLines.contains(where:SpeechTiming.offscreen) {
+            h3Writing?.separateBackgroundCues=true
+        }
         if check.spoken.isEmpty && shot.caption.clean.isEmpty {h3Writing?.ambienceOnly=true}
         if anchor != nil,shot.lastFrame != nil,H3Writing.holdsEmbrace(check.prompt) {
             h3Writing?.sustainEmbrace=true
@@ -1792,6 +1808,9 @@ extension Drama {
             copy.assignViews(e,i)
             let (view,j)=try copy.renderStage(e,i)
             let shot=view.parts[e].shots[j],plan=view.dispatch(e,j)
+            if shot.framePrompt != row.framePrompt,let stage=copy.rehearsed(e,i) {
+                notes.append("动作预演 · "+stage.summary)
+            }
             var check=view.captureCheck(e,j)
             if plan.mode != "参考图视频" {check.refs=[]}
             if !check.summary.isEmpty {notes.append(check.summary)}

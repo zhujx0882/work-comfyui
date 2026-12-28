@@ -96,7 +96,7 @@ enum RepairLadder {
                shot.guideID==nil,shot.viewSelections?[a.id]==nil,shot.assetDetails?[a.id]==nil,
                a.standardLook==book.look(shot),!a.needsStandard,
                !["参考图","标准图","基准图","换脸","串脸","身份漂移","发色错误","脸型不符"].contains(where:evidence.contains),
-               let review=book.lastCheck(a.id),review.result.approved,review.anchors.isEmpty,
+               let review=book.lastCheck(a.id),review.admitted,review.anchors.isEmpty,
                let bound=BoundAssetNotice(book,a.id),bound.item.image==a.image,bound.current(book) {
                 let clauses=evidence.components(separatedBy:CharacterSet(charactersIn:"；。！\n"))
                 if clauses.contains(where:{$0.contains(a.name) &&
@@ -192,8 +192,8 @@ enum RepairLadder {
         (error as? PictureBlocked)?.result.verdict=="fail"
     }
     static func batchOutcome(single: Bool, local: Bool, hasJob: Bool, stop: Bool, pause: Bool, cancelled: Bool, fatal: Bool = false) -> BatchOutcome {
-        if cancelled { return .cancel }
         if stop || pause { return .pause }
+        if cancelled { return .cancel }
         if fatal { return .fail }
         if single { return local && !hasJob ? .deferShot("暂缓质检 · ") : .fail }
         return .deferShot(local ? "暂缓质检 · " : "暂缓处理 · ")

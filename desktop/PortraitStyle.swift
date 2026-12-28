@@ -106,7 +106,7 @@ extension Drama {
         return PortraitTarget(Looks.defaultPreset.1,origin:"新角色默认")
     }
     func needsStyleReview(_ a:ArtItem,_ check:PictureReview)->Bool {
-        guard a.portraitAsset,check.result.approved else{return false}
+        guard a.portraitAsset,check.admitted else{return false}
         if preRepairPortrait(a) != nil {return true}
         guard let target=portraitTarget(a) else{return false}
         return !check.context.contains("\n目标画风（独立核对） "+target.text+"\n")

@@ -49,6 +49,7 @@ struct GuideRecipe:Codable,Equatable {
     var mask:URL?
     var qwen:QwenStill?
     var motionKey:String?
+    var motionSourceKey:String?  // Stable across changes to the per-frame repair advice.
     var motionEdit:Bool {motionKey != nil && kind == .board && qwen != nil && target != nil}
     var files:[URL] { sources.map(\.file)+[frame,mask].compactMap{$0} }
     var label:String {"\(width) × \(height) · PNG"}

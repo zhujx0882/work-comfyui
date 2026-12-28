@@ -145,7 +145,12 @@ extension Drama {
     // ID, edit, audio and budget. The actual chapter is never renumbered.
     func renderStage(_ e:Int,_ i:Int)throws->(Drama,Int) {
         let source=parts[e].shots[i]
-        guard let fix=source.qcRepair,fix.splitAt != nil || fix.anchorEntry==true else{return (self,i)}
+        guard let fix=source.qcRepair,fix.splitAt != nil || fix.anchorEntry==true else{
+            guard let plan=rehearsed(e,i) else{return (self,i)}
+            var copy=self
+            copy.parts[e].shots[i]=plan.shot
+            return (copy,i)
+        }
         var view=self,first=source
         if fix.anchorEntry==true {
             guard sceneLock==true,smartDispatch,source.firstFrame==nil,let (n,j)=previousIndex(e,i),n==e,continuitySource(e,i) != nil,
@@ -324,7 +329,7 @@ extension Reel {
     }
 
     var isHeldShot:Bool {
-        job==nil && !accepted && (status.hasPrefix("暂缓质检") || status.hasPrefix("暂缓处理") || status.hasPrefix("等待接镜") || media?.inspection != nil || needsRepair || blockedRepairChoice != nil && blockedRepairChoice==choice)
+        job==nil && !accepted && (status.hasPrefix("暂缓质检") || status.hasPrefix("暂缓处理") || status.hasPrefix("等待接镜") || ShotConcern.resumeStatus(status)==ShotConcern.pausedReview || media?.inspection != nil || needsRepair || blockedRepairChoice != nil && blockedRepairChoice==choice)
     }
 }
 
@@ -387,6 +392,10 @@ extension Director {
             guard oneVersionShot==nil,remaining==nil,resumingBoard==nil,request.shot.qcRepair==nil || request.resume != nil,!request.shot.accepted else{
                 throw Issue("镜头已有修复计划或已验收，请核对后再试修。")
             }
+            if let retry=request.retry {
+                try retry.require(book.motionRepair(request.e,request.i,signature:book.fingerprint(request.e,request.i)))
+            }
+            oneVersionRetry=request.retry
             remaining=1
             oneVersionShot=request.shot.id
             resumingBoard=request.resume
@@ -394,7 +403,7 @@ extension Director {
         confirmedRepairs=oneVersion ? 0:min(singleRepairLimit,limit)
         defer{
             confirmedRepairs=saved
-            if oneVersion {oneVersionShot=nil;resumingBoard=nil;remaining=prior}
+            if oneVersion {oneVersionShot=nil;oneVersionRetry=nil;resumingBoard=nil;remaining=prior}
         }
         try await shootBatch(s,rows:rows,inspect:true,single:true)
     }

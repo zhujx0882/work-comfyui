@@ -168,13 +168,11 @@ enum CutRenderer {
     static func overlay(_ text:String,size:CGSize,title:Bool,look:String?=nil)throws ->CIImage {
         let lines=text.clean.replacingOccurrences(of:"\n",with:" ")
         let w=size.width,h=size.height
-        let fontSize=min(w,h)*(title ? 0.083:(look=="高对比" ? 0.067:0.056))
-        var attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:fontSize,weight:title ? .heavy:.semibold),.foregroundColor:NSColor.white]
-        if look=="日系动画" || look=="高对比" {
-            attrs[.strokeColor]=NSColor.black
-            attrs[.strokeWidth] = -4
-            if look=="高对比"{attrs[.foregroundColor]=NSColor.yellow}
-        }
+        let outlined=look=="日系动画" || look=="高对比"
+        let fontSize=min(w,h)*(title ? 0.083:(look=="高对比" ? 0.067:(outlined ? 0.060:0.056)))
+        let fallback=NSFont.systemFont(ofSize:fontSize,weight:title ? .heavy:.semibold)
+        let font=outlined ? (NSFont(name:"PingFangSC-Semibold",size:fontSize) ?? fallback):fallback
+        let attrs:[NSAttributedString.Key:Any]=[.font:font,.foregroundColor:look=="高对比" ? NSColor.yellow:NSColor.white]
         let line=CTLineCreateWithAttributedString(NSAttributedString(string:lines,attributes:attrs))
         let length=CGFloat(CTLineGetTypographicBounds(line,nil,nil,nil))
         let scale=min(1,w*0.84/max(length,1))
@@ -188,9 +186,21 @@ enum CutRenderer {
         }
         ctx.translateBy(x:(bw-length*scale)/2,y:(bh-fontSize*scale)/2+fontSize*scale*0.18)
         ctx.scaleBy(x:scale,y:scale)
+        // Painting the fill last protects thin Chinese strokes on bright backgrounds.
+        if outlined {
+            var border=attrs
+            border[.strokeColor]=NSColor.black
+            border[.strokeWidth]=9
+            let outline=CTLineCreateWithAttributedString(NSAttributedString(string:lines,attributes:border))
+            ctx.saveGState()
+            ctx.setLineJoin(.round)
+            ctx.setShadow(offset:CGSize(width:0,height:-fontSize*0.045),blur:fontSize*0.10,color:CGColor(gray:0,alpha:0.75))
+            ctx.textPosition = .zero;CTLineDraw(outline,ctx)
+            ctx.restoreGState()
+        }
         ctx.textPosition = .zero;CTLineDraw(line,ctx)
         guard let image=ctx.makeImage() else{throw Issue("文字生成失败。")}
-        return CIImage(cgImage:image).transformed(by:CGAffineTransform(translationX:(w-bw)*0.5,y:title ? h*0.82-bh:(look=="上方避让" ? h*0.84-bh:h*0.13)))
+        return CIImage(cgImage:image).transformed(by:CGAffineTransform(translationX:((w-bw)*0.5).rounded(),y:(title ? h*0.82-bh:(look=="上方避让" ? h*0.84-bh:h*0.13)).rounded()))
     }
     static func render(source:URL,poster:URL?,title:String,seconds:Double,lines:[Subtitle],goal:String,root:URL=CutRecord.root,style:ReleaseStyle?=nil)async throws ->URL {
         let asset=AVURLAsset(url:source)

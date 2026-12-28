@@ -48,10 +48,10 @@ enum DeliveryGate {
         var included = 0, accepted = 0, missing = 0, failedQC = 0
         var scopeIDs = Set<UUID>()
         for e in chapters {
-            for r in book.parts[e].shots where r.included {
+            for (i,r) in book.parts[e].shots.enumerated() where r.included {
                 included += 1
                 scopeIDs.insert(r.id)
-                if r.accepted && r.job == nil { accepted += 1 }
+                if book.pictureConfirmed(e,i) { accepted += 1 }
                 if r.prompt.clean.isEmpty { missing += 1 }
                 if let report = r.media?.inspection, report.verdict == "fail", !r.accepted { failedQC += 1 }
             }

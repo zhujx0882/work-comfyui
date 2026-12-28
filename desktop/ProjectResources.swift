@@ -90,8 +90,16 @@ struct ProjectResources:View {
     private var part:Chapter {book.parts[e]}
     private var unit:String {book.long ? "章":"集"}
     private func enter(_ stage:Int,_ id:UUID?=nil,shoot:ResourceTarget?=nil){
-        guard !s.busy else{return}
         do {
+            if d.queueing(s) {
+                guard d.book.id==book.id,shoot==nil,let e=d.book.parts.firstIndex(where:{$0.id==part.id}) else{
+                    throw Issue("生成中请从当前项目选择其他镜头排队。")
+                }
+                let i=id.flatMap{key in d.book.parts[e].shots.firstIndex{$0.id==key}}
+                guard id==nil || i != nil else{throw Issue("原镜头已变化。")}
+                d.browse(e,i ?? 0,whileWorking:true);d.step=stage;s.tab=5;dismiss()
+                return
+            }
             try d.locate(book.id,part.id,id,step:stage)
             s.tab=5
             dismiss()
@@ -123,7 +131,7 @@ struct ProjectResources:View {
                         if section>=2 {Toggle("仅本"+unit,isOn:$localOnly)}
                         Button(["分镜与拍摄","编辑分镜","管理资产","剪辑与导出"][section]){
                             enter(section==3 ? 3:section==2 ? 1:2)
-                        }.disabled(s.busy)
+                        }.disabled(d.queueing(s) && d.book.id != book.id)
                     }
                     ScrollView {
                         if section==0 {shots}
@@ -208,11 +216,18 @@ struct ProjectResources:View {
                                 }
                             }.frame(width:112).disabled(r.takes.isEmpty)
                             Spacer()
-                            Button("修改分镜"){enter(2,r.id)}.disabled(s.busy)
-                            Button("剪辑"){enter(3,r.id)}.disabled(s.busy)
-                            Button(r.job != nil ? "核对续跑…":r.takes.isEmpty ? "生成此镜…":"重拍此镜…"){
-                                requested=ResourceTarget(book,e,i)
-                            }.disabled(s.busy || !r.included || book.sceneSelection?.contains(r.id)==false)
+                            Button(d.queueing(s) ? "查看分镜":"修改分镜"){enter(2,r.id)}
+                                .disabled(d.queueing(s) && d.book.id != book.id)
+                            Button("剪辑"){enter(3,r.id)}.disabled(d.queueing(s) && d.book.id != book.id)
+                            if d.queueing(s),d.book.id==book.id {
+                                InlineOrder(d:d,s:s,line:d.productionLine,orders:[ProductionOrder(book,.video(SingleCapture(book,e,i)))],
+                                            label:r.takes.isEmpty ? "排队拍摄":"排队重拍")
+                                    .disabled(book.sceneSelection?.contains(r.id)==false)
+                            }else{
+                                Button(r.job != nil ? "核对续跑…":r.takes.isEmpty ? "生成此镜…":"重拍此镜…"){
+                                    requested=ResourceTarget(book,e,i)
+                                }.disabled(d.queueing(s) || !r.included || book.sceneSelection?.contains(r.id)==false)
+                            }
                         }
                     }
                 }.padding(14).background(surface,in:RoundedRectangle(cornerRadius:12))

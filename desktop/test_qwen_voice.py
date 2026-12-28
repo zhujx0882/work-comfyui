@@ -19,6 +19,18 @@ class TestQueue(unittest.TestCase):
                     voice.render(voice.json.dumps({"voice": name}), [])
             gpu.assert_not_called()
 
+    @patch("qwen_voice.time.sleep")
+    def test_cold_start(self, sleep):
+        with patch.object(voice, "idle", side_effect=[ConnectionRefusedError(), True]):
+            self.assertIsNone(voice.readiness())
+            sleep.assert_called_once_with(2)
+        for status, expected in [(False, b"GPU_BUSY"), (ConnectionRefusedError(), b"QUEUE_UNAVAILABLE"),
+                                 (RuntimeError("auth"), b"QUEUE_UNAVAILABLE")]:
+            with patch.object(voice, "idle", side_effect=[status]*9) as idle, patch.object(voice, "prepare") as gpu:
+                self.assertEqual(voice.render(voice.json.dumps(dict(voice="Serena", model=voice.MODEL, input="好")), []),expected)
+                self.assertEqual(idle.call_count, 9 if isinstance(status, ConnectionRefusedError) else 1)
+                gpu.assert_not_called()
+
     def test_directions(self):
         moods = ["自然", "轻声", "急切", "愤怒", "哽咽", "释然", "喜悦"]
         self.assertEqual(len({voice.direction(m) for m in moods}), len(moods))

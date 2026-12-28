@@ -1134,7 +1134,7 @@ struct StillRequest {
         if version==3,draw == .opening,last?.passed==false,original.guideID==nil,original.firstFrame==nil,
            poles.count==1,let pole=poles.first,original.assetDetails?[pole.id]==nil,
            pole.pendingImage==nil,pole.imageIssue==nil,let file=pole.image,let check=book.lastCheck(pole.id),
-           check.result.approved,check.file==file,check.context.contains(pole.reviewLine),
+           check.admitted,check.file==file,check.context.contains(pole.reviewLine),
            check.digest==(try? PictureReview.hash(file)),
            StillAxis.reverseSlope(pole,source:check.result.reason,frame:moment,failure:past) {
             angles.insert(pole.name)
@@ -1171,7 +1171,7 @@ struct StillRequest {
             let wardrobe=allowed.filter{$0.kind=="角色"}.compactMap{actor -> Obj? in
                 guard let look=StillWardrobe.selected(actor.name,from:all,in:original,at:instant),
                       pool.contains(where:{$0.id==look.id}),let file=look.image,
-                      let check=book.lastCheck(look.id),check.result.approved,check.file==file,
+                      let check=book.lastCheck(look.id),check.admitted,check.file==file,
                       check.context.contains(look.reviewLine),check.digest==(try? PictureReview.hash(file)) else{return nil}
                 verified[actor.name]=look.name
                 return ["角色":actor.name,"指定造型":look.name,"造型图可见细节":String(check.result.reason.prefix(160))]
@@ -1180,6 +1180,7 @@ struct StillRequest {
                 input["本帧服装"]=wardrobe
                 input["服装核对"]="造型图描述仅作可见细节证据。将本帧实际可见的领型、袖口、内搭、腰带、配色写进各自 outfit，画外部分省略。人脸按角色图，穿着按指定造型，基础常服不参与。"
             }
+            if let inset=DisplayInsert(original,all) {input["屏内与现场"]=inset.instruction(point)}
             if audience {input["背景边界"]=Reel.audienceRule}
             else if !allowed.contains(where:{$0.groupRole && $0.kind=="角色"}) {
                 input["背景边界"]="只画当帧点名的角色。画外话音、掌声和摄制组反应留在画外，构图用布景及固定环境交代空间，背景不额外添加人物。"
@@ -1243,7 +1244,7 @@ struct StillRequest {
                 for a in cast where !a.groupRole && cast.filter({$0.name==a.name}).count==1 {
                     guard original.assetDetails?[a.id]==nil,a.imageIssue==nil,a.pendingImage==nil,
                           let file=a.image,let selected=pool.first(where:{$0.id==a.id})?.image,
-                          let check=book.lastCheck(a.id),check.result.approved,check.file==file,
+                          let check=book.lastCheck(a.id),check.admitted,check.file==file,
                           check.context.contains(a.reviewLine),check.digest==(try? PictureReview.hash(file)) else{continue}
                     if selected != file {
                         guard let id=original.viewSelections?[a.id],let view=book.guides?.first(where:{$0.id==id}),
@@ -1263,7 +1264,7 @@ struct StillRequest {
         var layers=[String:String]()
         if lastRejection != nil,version==3 {
             for prop in pool where prop.kind=="道具" && prop.detail.contains("堆叠") {
-                guard let image=prop.image,let check=book.lastCheck(prop.id),check.file==image,check.result.approved,
+                guard let image=prop.image,let check=book.lastCheck(prop.id),check.file==image,check.admitted,
                       check.context.contains(prop.reviewLine),check.digest==(try? PictureReview.hash(image)) else{continue}
                 let evidence=check.result.reason
                 if let range=evidence.range(of:#"(?<![0-9一二三四五六七八九十])[二三四五六七八九2-9]层"#,options:.regularExpression) {

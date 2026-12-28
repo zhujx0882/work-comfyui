@@ -222,7 +222,7 @@ enum Evo {
                     var topics:[Craft]=[.speed]
                     if report?.identityScore != nil {topics.append(.identity)}
                     if r.qcRepair?.splitAt != nil || t.qcRepair?.splitAt != nil {topics.append(.motion)}
-                    let checked=t.checkedJoin.map{!$0.isEmpty && $0 != "edited"} ?? false
+                    let checked=t.checkedJoin.map{!$0.isEmpty && $0 != "edited" && (t.id != r.choice || $0 == d.reviewKey(e,i))} ?? false
                     if checked{topics.append(.cut)}
                     for topic in issues where !topics.contains(topic){topics.append(topic)}
                     if let fix=t.qcRepair{

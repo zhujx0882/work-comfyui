@@ -180,7 +180,6 @@ struct GalleryEpisodeShots:View {
     @State private var message=""
     @State private var error=""
     @State private var burn=true
-    @State private var pendingAccept:(Reel,Take)?
     @State private var newestFirst=true
     private let columns=[GridItem(.adaptive(minimum:200,maximum:260),spacing:12,alignment:.topLeading)]
 
@@ -198,25 +197,34 @@ struct GalleryEpisodeShots:View {
             VStack(alignment:.leading,spacing:12){
                 HStack{Text(item.label).bold().lineLimit(2);Spacer();Button("关闭"){preview=nil}.keyboardShortcut(.cancelAction)}
                 if item.video {
+                    let targets=director.galleryDecisions(item.url,project:project,chapter:chapter)
+                    if targets.count==1,let target=targets.first {
+                        HStack{Text(target.caption).lineLimit(1);Spacer();GalleryAcceptButton(director:director,studio:studio,item:target,busy:busy)}
+                    }
                     let shot=part?.shots.first{r in r.takes.contains{$0.url==item.url && r.guardLocationSound($0)}}
                     LocationPlayer(url:item.url,playOnOpen:true,guarded:shot != nil,allowAudience:shot?.scriptedAudience ?? false)
                 }else{GalleryImage(file:item,pixels:1440)}
             }.padding(16).frame(width:860,height:560).background(graphite).preferredColorScheme(.dark)
         }
-        .alert("人工验收版本 \(pendingAccept.map{versionNumber($0.0,$0.1)} ?? 0)？",
-               isPresented:Binding(get:{pendingAccept != nil},set:{if !$0 {pendingAccept=nil}})){
-            Button("取消",role:.cancel){pendingAccept=nil}
-            Button("验收，不再复拍"){
-                if let (r,take)=pendingAccept {accept(r,take,true)}
-                pendingAccept=nil
-            }
-        }message:{
-            Text("该版本将作为本镜成片并用于按集合成，跳过视觉质检结论，之后不会再自动复拍或修复。依赖本镜尾帧的下游镜头会按这个版本续拍。")
-        }
     }
     private func content(_ book:Drama,_ part:Chapter,_ e:Int)->some View {
         VStack(alignment:.leading,spacing:14){
+            let exports=partExports(book,part)
             header(book,part)
+            if let url=exports.first(where:{FileManager.default.fileExists(atPath:$0.path)}) {
+                let item=ExhibitAsset(url:url,label:book.title+" · "+part.name)
+                HStack(spacing:12){
+                    Button{preview=item}label:{Label("播放最新成片",systemImage:"play.circle.fill")}.solid()
+                    if let date=try? url.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate {
+                        Text(date.formatted(date:.numeric,time:.shortened)).monospacedDigit()
+                    }
+                    Text("已导出版本").foregroundStyle(.secondary)
+                    Spacer(minLength:2)
+                    Button("定位成片"){NSWorkspace.shared.activateFileViewerSelecting([url])}
+                }.font(.callout).padding(12).background(iris.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
+            }
+            if !director.galleryWaiting.isEmpty {status("人工验收排队中 · 共 \(director.galleryWaiting.count) 项，空闲时核对版本。",color:aqua)}
+
             if !message.isEmpty {status(message,color:iris)}
             if !error.isEmpty {status(error,color:.orange)}
             let indices=visibleShots(part)
@@ -227,7 +235,7 @@ struct GalleryEpisodeShots:View {
             }else{
                 ForEach(indices,id:\.self){i in shotCard(book,part,e,i,part.shots[i])}
             }
-            exportSection(book,part)
+            exportSection(book,part,exports)
         }
     }
     private func header(_ book:Drama,_ part:Chapter)->some View {
@@ -243,9 +251,14 @@ struct GalleryEpisodeShots:View {
                 Button("按集合成"){compose(download:false)}.solid().disabled(busy || studio.busy || included==0)
                 Button("合成本集并导出…"){compose(download:true)}.disabled(busy || studio.busy || included==0)
             }
+            if !part.sourceDialogueShots.isEmpty {
+                let ids=part.sourceDialogueShots.map(String.init).joined(separator:"、")
+                Label("第 "+ids+" 镜有台词，尚未配置独立配音。请试听原声，或到「04 剪辑与导出」按角色配音。",systemImage:"waveform.badge.exclamationmark")
+                    .font(.callout).foregroundStyle(TaskPhase.attention.color).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            }
             if busy {ProgressView().controlSize(.small)}
             HStack {
-                Text("点击缩略图预览，点击版本号选用。标有「约」的时间根据本机文件修改时间估算。")
+                Text("预览或在版本卡上点击「人工验收」，确认后不再自动复拍。标有「约」的时间根据本机文件修改时间估算。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 Spacer(minLength:4)
                 Picker("版本顺序",selection:$newestFirst){
@@ -283,14 +296,6 @@ struct GalleryEpisodeShots:View {
         if r.manualOK==take.id && r.choice==take.id {return ("人工验收 · 不再复拍",aqua)}
         return takeStatus(take)
     }
-    private func accept(_ r:Reel,_ take:Take,_ on:Bool) {
-        guard !busy else{return}
-        do {
-            try director.acceptGalleryTake(project:project,chapter:chapter,shot:r.id,take:take.id,accept:on)
-            message=on ? "已人工验收版本 \(versionNumber(r,take))，该镜不再复拍。":"已撤销人工验收，该镜会按质检与修复设置处理。"
-            error=""
-        }catch{self.error=error.localizedDescription}
-    }
     private func shotCard(_ book:Drama,_ part:Chapter,_ e:Int,_ i:Int,_ r:Reel)->some View {
         let selected=r.media
         return VStack(alignment:.leading,spacing:10){
@@ -326,8 +331,6 @@ struct GalleryEpisodeShots:View {
         let file=ExhibitAsset(url:take.url,label:"\(part.name) · 第 \(i+1) 镜 · 版本 \(j+1) · "+stamp)
         let available=file.available
         let status=takeStatus(r,take)
-        let acceptedHere=r.manualOK==take.id && chosen
-        let canAccept=available && !busy && !studio.busy && !studio.directing && !director.automated && r.job==nil
         return VStack(alignment:.leading,spacing:7){
             Button{preview=file}label:{
                 ZStack(alignment:.topTrailing){
@@ -351,22 +354,12 @@ struct GalleryEpisodeShots:View {
                 .lineLimit(1).minimumScaleFactor(0.85).help(stamp)
             if let method=take.editMethod {Text(method).font(.caption2).lineLimit(2).help(method)}
             if let status {Text(status.text).font(.caption2).foregroundStyle(status.color).lineLimit(1).help(status.text)}
-            if acceptedHere {
-                Button("撤销验收"){accept(r,take,false)}.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-                    .disabled(!canAccept)
-                    .help("撤销后按当前质检与修复设置处理本镜，可能重新拍摄。")
-            }else{
-                Button{pendingAccept=(r,take)}label:{Label("人工验收",systemImage:"checkmark.seal")}
-                    .buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(aqua)
-                    .disabled(!canAccept)
-                    .help(r.job != nil ? "本镜有未核对的任务，请先到任务中心核对。":"选用该版本作为成片，之后批次、一键修复和设定变化都不再复拍。")
-            }
+            GalleryAcceptButton(director:director,studio:studio,item:GalleryDecision(book,part,i,r,j,take),busy:busy)
         }.padding(8).frame(minWidth:0,maxWidth:.infinity,alignment:.leading)
             .background(chosen ? iris.opacity(0.12):graphite.opacity(0.6),in:RoundedRectangle(cornerRadius:12))
             .overlay(RoundedRectangle(cornerRadius:12).stroke(chosen ? iris:Color.white.opacity(0.08),lineWidth:chosen ? 2:1))
     }
-    private func exportSection(_ book:Drama,_ part:Chapter)->some View {
-        let list=partExports(book,part)
+    private func exportSection(_ book:Drama,_ part:Chapter,_ list:[URL])->some View {
         return VStack(alignment:.leading,spacing:10){
             HStack{Text("本集成片").font(.headline);Text("\(list.count) 个导出").font(.callout).foregroundStyle(.secondary);Spacer()}
             if list.isEmpty {
@@ -463,5 +456,99 @@ struct GalleryEpisodeShots:View {
                 self.message=""
             }
         }
+    }
+}
+
+struct GalleryDecision {
+    let project:UUID,chapter:UUID,shot:UUID,take:UUID
+    let original:Take,prompt:String
+    let choice:UUID?,manual:UUID?,versions:[UUID],url:URL,caption:String
+    init(_ b:Drama,_ p:Chapter,_ i:Int,_ r:Reel,_ j:Int,_ t:Take) {
+        project=b.id;chapter=p.id;shot=r.id;take=t.id
+        original=t;prompt=r.prompt
+        choice=r.choice;manual=r.manualOK;versions=r.takes.map(\.id);url=t.url
+        caption="\(b.title) · \(p.name) · 第 \(i+1) 镜 · 版本 \(j+1)"
+    }
+    var revoke:Bool {manual==take && choice==take}
+    func matches(_ r:Reel)->Bool {
+        r.id==shot && r.choice==choice && r.manualOK==manual && r.takes.map(\.id)==versions &&
+        r.prompt==prompt && r.takes.contains(original)
+    }
+}
+@MainActor extension Director {
+    func galleryDecisions(_ url:URL,project:UUID?=nil,chapter:UUID?=nil)->[GalleryDecision] {
+        var result=[GalleryDecision]()
+        for b in resourceBooks where project==nil || b.id==project {
+            for p in b.parts where chapter==nil || p.id==chapter {
+                for (i,r) in p.shots.enumerated() {
+                    for (j,t) in r.takes.enumerated() where t.url==url {
+                        result.append(GalleryDecision(b,p,i,r,j,t))
+                    }
+                }
+            }
+        }
+        return result
+    }
+    func applyGalleryDecision(_ item:GalleryDecision)throws {
+        guard let r=galleryBook(item.project)?.parts.first(where:{$0.id==item.chapter})?.shots.first(where:{$0.id==item.shot}),
+              item.matches(r) else{throw Issue("镜头版本或选片已变化，请重新预览并确认。")}
+        try acceptGalleryTake(project:item.project,chapter:item.chapter,shot:item.shot,take:item.take,accept:!item.revoke)
+    }
+    func finishGalleryDecisions() {
+        guard !automated,!galleryWaiting.isEmpty else{return}
+        let items=galleryWaiting
+        galleryWaiting=[]
+        for item in items {
+            do {try applyGalleryDecision(item)}
+            catch {galleryWarnings.append(item.caption+" · 未执行 · "+error.localizedDescription)}
+        }
+    }
+    func enqueueGalleryDecision(_ item:GalleryDecision,_ studio:Studio) {
+        galleryWaiting.removeAll{$0.project==item.project && $0.shot==item.shot}
+        galleryWaiting.append(item)
+        guard !watchingGallery else{return}
+        watchingGallery=true
+        Task { @MainActor [weak self,weak studio] in
+            while let studio,let self,!self.galleryWaiting.isEmpty,
+                  studio.busy || studio.directing || self.automated || self.reviewing {
+                try? await Task.sleep(nanoseconds:500_000_000)
+            }
+            self?.watchingGallery=false
+            if studio != nil {self?.finishGalleryDecisions()}
+        }
+    }
+}
+
+struct GalleryAcceptButton:View {
+    @ObservedObject var director:Director
+    @ObservedObject var studio:Studio
+    let item:GalleryDecision
+    var busy=false
+    @State private var pending:GalleryDecision?
+    @State private var failure=""
+    private var running:Bool {studio.busy || studio.directing || director.automated || director.reviewing}
+    private var queued:Bool {director.galleryWaiting.contains{$0.project==item.project && $0.shot==item.shot && $0.take==item.take}}
+    var body:some View {
+        let action=item.revoke ? "撤销验收":"人工验收"
+        Button {
+            if queued {director.galleryWaiting.removeAll{$0.project==item.project && $0.shot==item.shot && $0.take==item.take}}
+            else {pending=item}
+        } label:{
+            Label(queued ? "取消排队 · "+action:action,systemImage:queued ? "clock.arrow.circlepath":item.revoke ? "arrow.uturn.backward":"checkmark.seal")
+                .font(.callout.bold()).foregroundStyle(queued ? Color.orange:aqua)
+        }
+        .buttonStyle(.bordered).tint(aqua)
+        .disabled(!queued && (busy || (!item.revoke && !ExhibitAsset(url:item.url,label:"").available)))
+        .help(queued ? "取消这次申请":running ? "任务结束后核对版本再执行，关闭应用会取消排队。":"仅针对当前版本，保留原始质检记录。")
+        .alert(action+"？",isPresented:Binding(get:{pending != nil},set:{if !$0 {pending=nil}}),presenting:pending){ request in
+            Button("取消",role:.cancel){}
+            Button(running ? "确认排队":request.revoke ? "确认撤销":"验收，不再复拍"){
+                if running {director.enqueueGalleryDecision(request,studio)}
+                else {do {try director.applyGalleryDecision(request)}catch{failure=error.localizedDescription}}
+            }
+        }message:{ request in
+            Text(request.caption+"\n"+(request.revoke ? "撤销后按质检与修复设置处理。":"将选用此版合成，跳过自动质检结论，后续不再自动复拍。依赖此镜的接镜需重新核对。")+(running ? "\n本批继续执行。空闲后生效，版本变化时取消申请。关闭应用会取消排队。":""))
+        }
+        .alert("操作未完成",isPresented:Binding(get:{!failure.isEmpty},set:{if !$0 {failure=""}})){Button("知道了") {}}message:{Text(failure)}
     }
 }

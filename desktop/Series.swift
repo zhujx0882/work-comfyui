@@ -69,6 +69,7 @@ struct Reel:Identifiable,Codable,Equatable {
     var repairAudit:[ShotAudit]?
     var repairStart:Take?
     var failedParts:[UUID]?,blockedRepairChoice:UUID?
+    var replayPlateID:UUID?
     var link:ShotLink?
     var deviceCues:[UUID:DeviceCue]?
     var assetDetails:[UUID:String]?
@@ -149,8 +150,10 @@ struct SingleCapture:Identifiable {
     let project:UUID,chapter:UUID,shot:Reel
     let e:Int,i:Int
     let resume:SavedBoardReview?
+    let retry:MotionRetryBinding?
     init(_ book:Drama,_ e:Int,_ i:Int,resume:SavedBoardReview?=nil){
         self.resume=resume
+        retry=resume==nil ? book.retryBinding(e,i):nil
         self.e=e;self.i=i;project=book.id;chapter=book.parts[e].id;shot=book.parts[e].shots[i]
     }
     func rows(_ book:Drama,checkDependencies:Bool=true)throws->[(Int,Int)] {
@@ -217,6 +220,7 @@ struct Drama:Identifiable,Codable,Equatable {
     var matchTone:Bool?
     var multiView:Bool?
     var checks:[PictureReview]?
+    var frameDecisions:[FrameDecision]?
     var guides:[GuideRecord]?
     var castQuality:AssetQuality?
     var portraitQuality:AssetQuality {get{castQuality ?? .two} set{castQuality=newValue}}
@@ -417,6 +421,22 @@ extension Project {
     @Published var resources:ResourceLink?
     @Published var noticeJump=UUID()
     @Published var episode=0
+    // UI browsing must not redirect a running chapter/range operation.
+    @Published var browsing:UUID?
+    var viewedEpisode:Int {browsing.flatMap{id in book.parts.firstIndex{$0.id==id}} ?? episode}
+    func browse(_ e:Int,_ i:Int,whileWorking:Bool) {
+        guard book.parts.indices.contains(e) else{return}
+        browsing=whileWorking ? book.parts[e].id:nil
+        if !whileWorking {episode=e}
+        focus=book.parts[e].shots.indices.contains(i) ? i:0
+    }
+    func settleBrowsing() {
+        if let browsing,let n=book.parts.firstIndex(where:{$0.id==browsing}) {episode=n}
+        browsing=nil
+    }
+    func queueing(_ s:Studio)->Bool {
+        s.busy || s.directing || automated || reviewing || productionLine.hasOrders
+    }
     let productionLine=ProductionLine()
     @Published var step=0
     @Published var focus=0
@@ -432,7 +452,6 @@ extension Project {
     @Published var locateAsset:UUID?
     @Published var openPromptAsset:UUID?
     @Published var auditReport:AssetAuditReport?
-    @Published var reviewPropID:UUID?
     @Published var boundNotice:BoundAssetNotice?
     @Published var message=""
     @Published var failure=""
@@ -442,13 +461,22 @@ extension Project {
     @Published var stop=false
     var autosave:Task<Void,Never>?
     var loading=false
+    @Published var galleryWaiting=[GalleryDecision]()
+    @Published var galleryWarnings=[String]()
+    var watchingGallery=false
     @Published var automated=false
     @Published var options=FilmOptions()
     var jointAttempts=[String:Result<String,Issue>]()
     var reviewing=false
     var confirmedRepairs:Int?
     var oneVersionShot:UUID?
+    var oneVersionRetry:MotionRetryBinding?
+    // Non-nil only during an image-only batch, reset for each shot.
+    var guideOnlyEdits:Int?
     var resumingBoard:SavedBoardReview?
+    #if TESTING
+    var testBeforeMakeJob: ((Int,Int) async throws -> Void)?
+    #endif
     var blockedH3=Set<H3Path>()
     var disabledRoutes=Set<String>()
     var currentRow:(Int,Int)?
@@ -694,6 +722,28 @@ extension Director {
         message="已合并同名资产，原有设定优先。";step=1
     }
     func makeJob(_ s:Studio,_ e:Int,_ parent:Int) async throws ->Project {
+        guard guideOnlyEdits==nil else{throw Issue("引导帧专检期间不能建立视频任务")}
+        var p=try await preparedCapture(s,e,parent,guidesOnly:false)
+        let original=book.parts[e].shots[parent]
+        try reserve(e)
+        if reviewing,p.drawingFrame,p.stillQwen != nil,let draw=p.dispatchInfo?.draw,
+           let audit=original.repairAudit?.last(where:{$0.stage==(draw == .middle ? "中间帧":draw.rawValue)}),
+           audit.passed,let source=s.jobs.first(where:{$0.id==audit.job}),
+           try p.reuseGuide(from:source,audit:audit) {
+            message=p.stillPick ?? "引导帧待复检"
+        }
+        try p.save()
+        book.parts[e].shots[parent].job=p.id
+        try save()
+        return p
+    }
+
+    // Build the same reviewed inputs for a dry video handoff. Only makeJob
+    // can reserve a video attempt, persist the video job and attach its ID.
+    private func preparedCapture(_ s:Studio,_ e:Int,_ parent:Int,guidesOnly:Bool) async throws ->Project {
+        #if TESTING
+        try await testBeforeMakeJob?(e,parent)
+        #endif
         // Always recheck the final routed inputs, including queued retakes.
         try book.requireJointPass(e,parent)
         book.assignViews(e,parent)
@@ -719,11 +769,13 @@ extension Director {
         }
         var plan=book.dispatch(e,i)
         if let replay {
-            capture=try replay.plateCheck(capture,shot:r,style:book.captureLook(e,i))
+            capture=try replay.plateCheck(capture,shot:r,style:book.captureLook(e,i),turns:book.h3Lines(r))
             plan=ShotDispatch(mode:"参考图视频",reason:"空屏拍摄，上一镜本地倒放",draw:nil,anchorPrior:false,target:nil)
         }
         let motion = reviewing && replay==nil && !capture.refs.isEmpty && (!plan.anchorPrior || r.autoTail==true)
             ? book.motionRepair(e,i,signature:key):nil
+        if guidesOnly,motion==nil {throw Issue.shot("没有匹配当前参考图的动作引导方案，已保留原片")}
+        if oneVersionShot==original.id {try oneVersionRetry?.require(motion)}
         if r.qcRepair?.motionRound != nil && motion==nil {
             throw Issue.shot("精准修复的来源或参考已变化，请重新预检，未提交无引导视频。")
         }
@@ -777,7 +829,8 @@ extension Director {
         if let route=p.shotRoute {
             p.h3Path=book.chooseH3(e,i,review:reviewing,route:route,blocked:blockedH3)
         }
-        try book.stageCapture(&p,capture,e,i,anchor:file,plan:plan)
+        let guidedEntry=motion != nil && r.tail && r.autoTail==true && r.keepTail==nil
+        try book.stageCapture(&p,capture,e,i,anchor:file,plan:plan,automaticMotionEntry:guidedEntry)
         if let motion,motion.round>0,p.qcRepair?.motionRound==nil {
             var repair=QualityRepair(motion.report,attempt:motion.round,steps:motion.source?.actualSteps)
             repair?.motionRound=motion.round
@@ -835,6 +888,11 @@ extension Director {
             p.dispatchInfo?.patch=patch
             p.dispatchInfo?.optionalGuide=false
         }
+        if let fix=r.qcRepair,let plan=p.dispatchInfo,let draw=plan.draw,let qwen=p.stillQwen,
+           let reason=fix.pictureReason(draw,index:p.middleGuide?.index,shot:r) {
+            let moment=try GuideInstant(r,draw,index:plan.guideIndex)
+            p.stillQwen=qwen.correcting(reason,target:moment.moment+"\n"+(plan.text ?? ""))
+        }
         p.videoSeed=Int.random(in:1...2147483647)
         p.planStillCandidates(StillCandidates.count())
         p.directorKey=key
@@ -846,26 +904,83 @@ extension Director {
               self.book.fingerprint(e,parent)==key else{throw Issue(ShotConcern.pausedBeforeSubmit)}
         try await admit(s,&p,e,parent)
         if let motion {
-            try checkRepairBudget(e,1)
+            if !guidesOnly {try checkRepairBudget(e,1)}
             let pins=try await prepareMotion(s,motion,view:book,refs:capture.refs,e:e,i:parent,original:original,priorAnchor:r.tail ? file:nil)
+            if guidedEntry {
+                guard let start=pins.frames.first,start.index==0,
+                      pins.seals?[start.file.path] == (try PictureReview.hash(start.file)) else{
+                    throw Issue.shot("自动接镜缺少已复核的第 0 帧，未提交视频")
+                }
+            }
             p.motionGuides=pins
             p.dispatchInfo?.optionalGuide=false
             p.creationGoal=(p.creationGoal ?? "")+" · 动作引导 "+pins.indices.map(String.init).joined(separator:" / ")
             try p.checkMotionPlan()
             try await admit(s,&p,e,parent)
         }
-        try reserve(e)
-        if reviewing,p.drawingFrame,p.stillQwen != nil,let draw=p.dispatchInfo?.draw,
-           let audit=original.repairAudit?.last(where:{$0.stage==(draw == .middle ? "中间帧":draw.rawValue)}),
-           audit.passed,let source=s.jobs.first(where:{$0.id==audit.job}),
-           try p.reuseGuide(from:source,audit:audit) {
-            message=p.stillPick ?? "引导帧待复检"
-        }
-        try p.save()
-        self.book.parts[e].shots[parent].job=p.id
-        try save()
+        guard !stop,!s.pause,!Task.isCancelled,self.book.id==book.id,
+              self.book.parts.indices.contains(e),self.book.parts[e].shots.indices.contains(parent),
+              self.book.parts[e].shots[parent]==original,self.book.fingerprint(e,parent)==key else{throw Issue(ShotConcern.pausedBeforeSubmit)}
         return p
     }
+    func reviewGuideBatch(_ s:Studio,project:UUID,ids:Set<UUID>,order:UUID?=nil)async throws {
+        guard book.id==project,!ids.isEmpty,!automated,!reviewing,!s.directing,
+              oneVersionShot==nil,guideOnlyEdits==nil,productionLine.admits(order) else{throw Issue("请等待当前制作结束，再核对引导帧范围。")}
+        let current=ShotConcern.guideIDs(ShotConcern.collect(book),book)
+        guard ids.isSubset(of:current) else{throw Issue("镜头状态已更新，请重新核对待修引导帧。")}
+        _=try critic(s)
+        let items=book.parts.enumerated().flatMap{ e,part in
+            part.shots.enumerated().compactMap{ i,shot in ids.contains(shot.id) ? (e,i,shot.id):nil }
+        }
+        guard items.count==ids.count else{throw Issue("引导帧范围已变化")}
+        stop=false;s.pause=false;s.directing=true;reviewing=true;s.cancelIdle()
+        productionLine.begin(project)
+        defer {
+            productionLine.end();currentRow=nil;guideOnlyEdits=nil;reviewing=false
+            s.directing=false;s.nextInputs=[];s.monitorAfterInterruption()
+        }
+        for (e,i,id) in items {productionLine.plan(id,"第 \(e+1) 集第 \(i+1) 镜 · 仅引导帧")}
+        var passed=0,failed=0
+        for (n,item) in items.enumerated() {
+            let (e,i,id)=item
+            guard !stop,!s.pause,!Task.isCancelled else{break}
+            guard book.id==project,book.parts.indices.contains(e),book.parts[e].shots.indices.contains(i),
+                  book.parts[e].shots[i].id==id,book.parts[e].shots[i].job==nil,
+                  !book.parts[e].shots[i].accepted else{throw Issue("引导帧批次已变化，未改写镜头")}
+            currentRow=(e,i);guideOnlyEdits=singleRepairLimit
+            let label="引导帧 \(n+1)/\(items.count) · 第 \(e+1) 集第 \(i+1) 镜"
+            message=label;s.status=label;productionLine.mark(id,.active)
+            let verdict:String
+            do {
+                guard book.waitingForShot(e,i,held:[])==nil else{throw Issue.shot("上游接点尚未通过")}
+                let preview=try await preparedCapture(s,e,i,guidesOnly:true)
+                guard let guides=preview.motionGuides else{throw Issue.shot("缺少已复核的引导帧")}
+                try guides.validate(book.parts[e].shots[i].end)
+                guard !stop,!s.pause,!Task.isCancelled else{break}
+                verdict=ShotConcern.guideReady+guides.indices.map(String.init).joined(separator:" / ")+" · 未提交视频"
+                passed+=1
+                productionLine.mark(id,.done)
+            }catch {
+                if stop || s.pause || Task.isCancelled {break}
+                // Never continue across an unsettled cloud receipt, account,
+                // I/O or network error. Only local frame failures are isolated.
+                guard let issue=error as? Issue,issue.isolatedShot,
+                      s.active?.receipt==nil,book.id==project,
+                      book.parts.indices.contains(e),book.parts[e].shots.indices.contains(i),
+                      book.parts[e].shots[i].id==id,book.parts[e].shots[i].job==nil else{throw error}
+                verdict="暂缓质检 · 引导图修复 · "+String(issue.text.prefix(1800))
+                failed+=1;productionLine.mark(id,.blocked)
+            }
+            book.parts[e].shots[i].status=verdict
+            try save()
+        }
+        let state=(stop || s.pause || Task.isCancelled) ? "引导帧已暂停":"引导帧复核结束"
+        message=state+" · 通过 \(passed) 镜 · 待修 \(failed) 镜 · 未处理 \(items.count-passed-failed) 镜 · 未提交视频"
+        s.status=message
+        if s.active?.completed==true {s.active=nil}
+        s.pause=false
+    }
+
     func run(_ s:Studio,rows:[(Int,Int)]?=nil,cuts:EpisodeQueue?=nil,single:Bool=false)async throws {
         let graph=ShotGraph.order(book,rows:rows ?? jobs)
         let batch=graph.ordered
@@ -873,10 +988,12 @@ extension Director {
         else if !automated {book.prepareBookLeaves();book.schedulePending(batch)}
         try save()
         guard !batch.isEmpty else{throw Issue("没有待生成的镜头")}
+        let priorReceipts=single || automated ? nil:(try? Set(s.outstanding().map(\.receiptKey)))
         disabledRoutes.removeAll()
         blockedH3.removeAll()
         defer {disabledRoutes.removeAll();blockedH3.removeAll()}
         s.directing=true;stop=false;s.pause=false;s.cancelIdle()
+        s.status="正在核对本批 \(batch.count) 镜的参考图和拍摄条件"
         let lengths=batch.map{book.parts[$0.0].shots[$0.1].shootSeconds}
         productionLine.begin(book.id)
         productionLine.shots(book,batch)
@@ -990,17 +1107,29 @@ extension Director {
             // A resumed failed take keeps its spent attempts. A deliberate new
             // repair plan has its own confirmed allowance.
             var repairs=current.qcRepair?.attempt ?? (!single && (current.needsRepair || (reviewing && current.needsRecoveredReview)) && book.fresh(e,i) ? current.media?.qcRepair?.attempt ?? 0:0)
+            var checkedContact=false
             repairLoop: while true {
             var preflightReceipts:Set<String>?
             if stop || s.pause {break}
 
             message="\(n+1)/\(batch.count) · "+book.parts[e].name+" · 镜头 \(i+1)"
             do {
+                if reviewing,book.parts[e].shots[i].status.contains("屏幕合成失败"),
+                   let plate=try book.replayPlate(e,i,jobs:Project.read()) {
+                    book.parts[e].shots[i].job=plate.id
+                    book.parts[e].shots[i].replayPlateID=plate.id
+                    try save()
+                    message="复用已下载的回放底片，重新跟踪屏幕"
+                }
                 let candidate=book.parts[e].shots[i]
                 // A paused final review must never cost a third video submission.
-                if !single,(reviewing || FilmReport.incomplete(candidate.status)),candidate.needsRecoveredReview,book.fresh(e,i) {
+                let resample = !single && reviewing && !checkedContact && candidate.needsRepair &&
+                    candidate.qcRepair==nil && candidate.repairStart==nil && candidate.blockedRepairChoice==nil &&
+                    candidate.media?.inspection?.hasSamplingGap(candidate)==true
+                if !single,(reviewing || FilmReport.incomplete(candidate.status)),candidate.needsRecoveredReview || resample,book.fresh(e,i) {
                     guard reviewing else{throw Issue.shot(FilmReport.waiting)}
-                    message="第 \(e+1) 集第 \(i+1) 镜 · 复核已下载视频"
+                    checkedContact=true
+                    message="第 \(e+1) 集第 \(i+1) 镜 · "+(resample ? "加密抽帧复核原片接触动作":"复核已下载视频")
                     let report=try await check(s,e,i)
                     if report.approved {
                         productionLine.mark(trackingID,.done)
@@ -1023,7 +1152,7 @@ extension Director {
                    !candidate.accepted,book.fresh(e,i),candidate.job==nil {
                     throw Issue.shot("拆镜修复未通过，已停止自动重试。请调整镜头或选片，确认后可按意见重做。")
                 }
-                if !single,reviewing,candidate.needsRepair,book.fresh(e,i),let take=candidate.media,let report=take.inspection {
+                if !single,reviewing,candidate.job==nil,candidate.needsRepair,book.fresh(e,i),let take=candidate.media,let report=take.inspection {
                     let advice=try await repairAdvice(s,e,i,report,job:s.jobs.first{$0.id==take.job},stage:"视频",previous:take.qcRepair,used:repairs,limit:repairLimit)
                     guard try queueQualityRepair(e,i,advice,previous:take.qcRepair,steps:take.actualSteps,used:repairs,limit:repairLimit) else{
                         throw Issue.shot("需复核 · "+report.reason)
@@ -1236,6 +1365,7 @@ extension Director {
                     }catch is CancellationError {throw CancellationError()}
                     catch {
                         book.parts[e].shots[i].job=nil
+                        book.parts[e].shots[i].replayPlateID=p.id
                         throw Issue.shot("屏幕合成失败 · "+error.localizedDescription+"。已保留原片，未交付空屏")
                     }
                 }
@@ -1253,6 +1383,7 @@ extension Director {
                 }
                 var r=book.parts[e].shots[i]
                 let retries=r.attempts
+                r.replayPlateID=nil
                 r.takes.append(t);r.choice=t.id;r.keepTail=nil;r.job=nil;r.status="已下载";r.attempts=0
                 r.repair=nil;r.qcRepair=nil;r.repairStart=nil
                 book.parts[e].shots[i]=r;last=p
@@ -1311,6 +1442,21 @@ extension Director {
                     break repairLoop
                 }
             }catch{
+                // prepareMotion checks the pause flag after awaiting the
+                // reviewer. Handle that control signal before logging a failed
+                // take or replacing a useful rejection with a localized error.
+                if (stop || s.pause) && (error is CancellationError || error.localizedDescription==ShotConcern.pausedBeforeSubmit) {
+                    stop=true
+                    if book.parts[e].shots[i].job==nil {
+                        let saved=book.parts[e].shots[i]
+                        if !saved.isHeldShot && !saved.accepted {
+                            book.parts[e].shots[i].status=ShotConcern.pausedReview
+                        }
+                    }
+                    try save()
+                    s.jobs=Project.read()
+                    break repairLoop
+                }
                 productionLine.mark(trackingID,.blocked,error.localizedDescription)
                 s.shotBatch?.problemIDs.insert(book.parts[e].shots[i].id)
                 s.shotBatch?.finish(false,elapsed:0)
@@ -1370,7 +1516,9 @@ extension Director {
         s.jobs=Project.read()
         let pending=book.parts.contains{$0.shots.contains{$0.job != nil}}
         let issues=ShotConcern.collect(book,ids:s.shotBatch?.problemIDs ?? [])
-        message=(stop || s.pause ? "已暂停":"本批结束")+" · "+(problems==0 ? "本批无异常":ShotConcern.summary(issues)+" · 任务中心查看原因")
+        message=stop || s.pause ? "已暂停后续镜头，已保留进度和回执。点击「生成或续跑」继续。" : "本批结束"
+        if problems>0 {message+=" · "+ShotConcern.summary(issues)+" · 任务中心查看原因"}
+        else if !stop && !s.pause {message+=" · 本批无异常"}
         if let first=issues.first {message+=" · "+first.location+" · "+String(first.reason.prefix(90))}
         if !assetFailures.isEmpty {message+=" · 待处理资产 "+book.art.filter{assetFailures[$0.id] != nil}.map(\.name).joined(separator:"、")}
         if !fallbacks.isEmpty {message+=" · 上游未通过降级独立开拍 \(fallbacks.count) 镜"}
@@ -1384,6 +1532,10 @@ extension Director {
         if !deferred.isEmpty,!stop,!s.pause {
             message+="\n"+issues.map{$0.location+" · "+$0.reason}.joined(separator:"\n")+"\n其余可执行镜头已先处理。请到任务中心的「问题待处理」定位，复核后续跑；已有任务回执的镜头不会重复提交。"
             s.status=message
+            if !pending,!single,!automated {
+                let summary=Issue.deferred(message,project:book.id,priorReceipts:priorReceipts)
+                if !unresolved || summary.canYield(book,receipts:try? s.outstanding()) {throw summary}
+            }
             throw Issue(message)
         }
         s.status=message
@@ -1697,7 +1849,7 @@ extension Director {
         guard a.pendingImage != nil || !text.clean.isEmpty else{throw Issue.asset("请填写「"+a.name+"」的标准图提示词或恢复自动生成。")}
         var p=Project(address:s.ready ? s.client?.root.absoluteString ?? "":Studio.loop,shots:[text],width:book.width,mode:"文生图")
         if !s.ready || (s.managed && s.connectedHost != nil && s.connectedHost==(try? s.cloudAPI().account.binding)){p.cloudID=s.boundID}
-        p.stillQwen=book.qwen
+        p.stillQwen=book.standardQwen(a,text:text,repairing:fix != nil || a.imageIssue != nil || a.repairBrief != nil,remedy:remedy)
         p.api=try json(format.graph(text,seed:Int.random(in:1...2147483647),alternateProp:level==2 && book.animeProp(a),qwen:p.qwen))
         if book.animeProp(a) {p.propRepairLevel=level}
         p.propAttempt=book.platePlan(a) ?? book.propPlan(a)
@@ -1872,6 +2024,8 @@ struct EpisodeCut:Codable,Equatable {
         let encoder=JSONEncoder()
         encoder.outputFormatting=[.sortedKeys]
         var bytes=try encoder.encode(book.parts[e])
+        // A redub may atomically replace a file while preserving its URL and take ID.
+        bytes.append(try encoder.encode(try book.parts[e].mixInputs()))
         let flags=[burn,book.filterInk != false,book.exportStems==true,book.matchTone==true,book.smartCut==true,book.alignSpeech==true]
         bytes.append(try encoder.encode(flags))
         if book.parts[e].shots.contains(where:{$0.included && $0.media?.job != nil && ($0.caption.clean.isEmpty || $0.usesGeneratedDub)}) {
@@ -1885,7 +2039,7 @@ struct EpisodeCut:Codable,Equatable {
         let dir=file.deletingLastPathComponent()
         let fm=FileManager.default
         guard let edited=try? snapshot.parts[e].conformed() else{return false}
-        let required=["成片质检.txt","封面.jpg","字幕.srt","时间线.json","剪辑.json","片段分镜表-24fps.csv"]
+        let required=["成片质检.txt","声音核对.txt","封面.jpg","字幕.srt","时间线.json","剪辑.json","片段分镜表-24fps.csv"]
         guard required.allSatisfy({fm.fileExists(atPath:dir.appendingPathComponent($0).path)}),
               let data=try? Data(contentsOf:dir.appendingPathComponent("时间线.json")),
               let rows=try? JSONDecoder().decode([[String:String]].self,from:data),

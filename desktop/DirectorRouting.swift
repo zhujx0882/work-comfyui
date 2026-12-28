@@ -163,7 +163,7 @@ extension Client {
         var pending=[(Int,Int,UUID,BlockingInput)]()
         for (e,i) in rows {
             let r=book.parts[e].shots[i]
-            guard r.job==nil,r.included,book.captureCheck(e,i).blockers.isEmpty,book.decision(r)?.model != writer.model,let input=book.blockingInput(r) else{continue}
+            guard r.job==nil,r.included,book.retryBinding(e,i)==nil,book.captureCheck(e,i).blockers.isEmpty,book.decision(r)?.model != writer.model,let input=book.blockingInput(r) else{continue}
             pending.append((e,i,r.id,input))
         }
         guard !pending.isEmpty else{return}
@@ -200,7 +200,7 @@ extension Client {
                         let (e,i,shotID,input)=row
                         guard book.parts.indices.contains(e),book.parts[e].shots.indices.contains(i) else{continue}
                         let r=book.parts[e].shots[i]
-                        guard r.id==shotID,r.included,r.job==nil,book.blockingInput(r)?.key==input.key,
+                        guard r.id==shotID,r.included,r.job==nil,book.retryBinding(e,i)==nil,book.blockingInput(r)?.key==input.key,
                               book.identity(r).map(\.id)==input.actors else{continue}
                         if let plan=reply.plans[n] {book.parts[e].shots[i].blocking=plan;saved=true}
                         else if round==0 {

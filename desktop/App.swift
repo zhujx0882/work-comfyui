@@ -937,13 +937,17 @@ private struct BlockerBar:View {
     }
     var body:some View {
         VStack(spacing:0){
-            if (s.busy || s.directing || d.automated),current?.asset != nil {
-                Text("资产待处理 · "+String(d.book.blockedStandards.count)+" 项，当前任务仍在进行").font(.callout).foregroundStyle(.orange)
+            if d.queueing(s),let id=current?.asset {
+                HStack {
+                    Text("资产待处理 · "+String(d.book.blockedStandards.count)+" 项").font(.callout).foregroundStyle(.orange)
+                    Button("定位资产"){s.tab=5;d.step=1;d.locateAsset=id}
+                    Button("查看原因"){detail=current}
+                }
             }else if let stop=current,dismissed[d.book.id]==stop.reason,let id=stop.asset {
                 HStack {
                     Text("阻塞中 · "+stop.stage).lineLimit(1).foregroundStyle(.orange)
                     Spacer()
-                    Button("定位资产"){s.tab=5;d.step=1;d.locateAsset=id}.disabled(s.busy)
+                    Button("定位资产"){s.tab=5;d.step=1;d.locateAsset=id}
                     Button("展开原因"){dismissed[d.book.id]=nil}
                 }.padding(.horizontal,12)
             }else if let stop=current,dismissed[d.book.id] != stop.reason {
@@ -958,7 +962,7 @@ private struct BlockerBar:View {
                         AssetRecoveryButtons(d:d,s:s,item:a){}
                     }else if let t=stop.target,let e=d.book.parts.firstIndex(where:{$0.id==t.part}),
                        let i=d.book.parts[e].shots.firstIndex(where:{$0.id==t.shot}) {
-                        Button("定位第 \(e+1) 集第 \(i+1) 镜"){d.episode=e;d.focus=i;d.step=2;s.tab=5}.disabled(s.busy)
+                        Button("定位第 \(e+1) 集第 \(i+1) 镜"){d.browse(e,i,whileWorking:d.queueing(s));d.step=2;s.tab=5}
                         let shot=d.book.parts[e].shots[i]
                         if stop.reason.contains("[100%]"),shot.framePrompt.contains("[100%]"),shot.included,shot.job==nil,shot.attempts==0,shot.takes.isEmpty,shot.choice==nil {
                             Button("本地修复本镜"){
@@ -1002,14 +1006,12 @@ private struct AssetRecoveryButtons:View {
                item.pendingImage==nil,d.book.retry,Recovery.shared.enabled {
                 Button("智能修复并续跑"){
                     close();s.tab=5;d.step=2;d.resumeBlockedAsset=item.id
-                }.tint(iris).help("先确认当前拍摄范围和费用。所有标准图通过后才会拍摄。")
+                }.tint(iris).disabled(d.queueing(s)).help("先确认当前拍摄范围和费用。所有标准图通过后才会拍摄。")
             }
-            if d.book.propCandidate(item.id) != nil {
-                Button("查看并采用"){close();s.tab=5;d.step=1;d.reviewPropID=item.id}.tint(aqua)
-            }
+            AssetDecisionButton(d:d,s:s,target:item.id)
             Button("定位资产"){close();s.tab=5;d.step=1;d.locateAsset=item.id}
-            Button("手动修改"){close();s.tab=5;d.step=1;d.editBlockedAsset=item.id}.disabled(item.locked)
-        }.disabled(s.busy)
+            Button("手动修改"){close();s.tab=5;d.step=1;d.editBlockedAsset=item.id}.disabled(item.locked || d.queueing(s))
+        }
     }
 }
 

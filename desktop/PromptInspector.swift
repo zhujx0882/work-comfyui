@@ -186,6 +186,11 @@ struct TaskPrompts:View {
                 }
                 let label=p.shots.count>1 ? "第 \(i+1) 镜 · ":""
                 if let negative=records.last(where:{!$0.isVideo})?.negative ?? p.qwen?.negative {
+                    if let feedback=p.qwen?.feedback,p.qwen?.negative==negative {
+                        DisclosureGroup("本图质检修正 · "+feedback.line) {
+                            Text(feedback.reason).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
+                        }
+                    }
                     PromptField(title:label+"负面提示词 · #18 → #4 → #9",text:.constant(negative),frozen:true)
                 }
                 if p.png==true || p.api != nil || p.guideRecipe != nil {
@@ -220,9 +225,10 @@ struct PromptHistory:View {
 struct ShotPromptEditor:View {
     @Binding var r:Reel
     let index:Int
+    var readOnly=false
     var body:some View {
         VStack(alignment:.leading,spacing:10){
-            let frozen=r.job != nil
+            let frozen=readOnly || r.job != nil
             PromptField(title:"第 \(index+1) 镜 · 起始画面",text:$r.openingText,
                         placeholder:"主体、场景、光线和构图",frozen:frozen,lines:3)
             PromptField(title:"动作与运镜",text:$r.movementText,
@@ -238,7 +244,7 @@ struct ShotPromptEditor:View {
                 }
             }
             if frozen {
-                Text("本镜有待核对的任务，原提示词已锁定。").foregroundStyle(.orange).font(.caption)
+                Text(readOnly ? "制作中可查看和复制，结束后可修改。":"本镜有待核对的任务，原提示词已锁定。").foregroundStyle(.orange).font(.caption)
             }else if r.framePrompt.clean.isEmpty {
                 Text("补充画面或动作后才可生成。").foregroundStyle(.orange).font(.caption)
             }else{
@@ -256,8 +262,8 @@ struct ShotPromptInspector:View {
     @State private var preview=false
     var body:some View {
         VStack(alignment:.leading,spacing:10){
-            PromptDetailButton(book:d.book,e:e,i:i,r:$r)
-            ShotPromptEditor(r:$r,index:i)
+            PromptDetailButton(book:d.book,e:e,i:i,r:$r,readOnly:d.queueing(s))
+            ShotPromptEditor(r:$r,index:i,readOnly:d.queueing(s))
             if r.job==nil {
                 if r.framePrompt != r.captureOnly.framePrompt {
                     DisclosureGroup("画面提示词经预检调整 · 查看保留内容"){
@@ -291,11 +297,12 @@ struct ShotPromptInspector:View {
 struct AssetPrompts:View {
     @Binding var item:ArtItem
     let book:Drama,jobs:[Project]
+    var readOnly=false
     @State private var showOriginal=false
     @State private var matched:UUID?
     @State private var searching=false
     var body:some View {
-        let frozen=item.locked || item.pendingImage != nil
+        let frozen=readOnly || item.locked || item.pendingImage != nil
         VStack(alignment:.leading,spacing:10) {
             PromptField(title:item.kind+"设定 · "+(item.kind=="声线" ? "配音描述":"镜头共用提示词"),
                         text:$item.detail,placeholder:"填写稳定外观、材质、特征和细节",frozen:frozen)
@@ -428,6 +435,7 @@ struct EpisodePrompts:View {
     @ObservedObject var d:Director
     let e:Int
     @Binding var open:Bool
+    var readOnly=false
     var body:some View {
         let part=d.book.parts[e]
         ScrollView {
@@ -439,10 +447,10 @@ struct EpisodePrompts:View {
                             Text(r.scene.isEmpty ? "未填写场次":r.scene).font(.headline)
                             if !r.included {Text("已移出").foregroundStyle(.secondary)}
                             Spacer()
-                            PromptDetailButton(book:d.book,e:e,i:i,r:$d.book.parts[e].shots[i])
+                            PromptDetailButton(book:d.book,e:e,i:i,r:$d.book.parts[e].shots[i],readOnly:readOnly)
                             Button("定位到镜头"){d.focus=i;open=false}
                         }
-                        ShotPromptEditor(r:$d.book.parts[e].shots[i],index:i)
+                        ShotPromptEditor(r:$d.book.parts[e].shots[i],index:i,readOnly:readOnly)
                     }.padding(16).background(surface,in:RoundedRectangle(cornerRadius:14)).id(r.id)
                 }
             }.padding(8)
@@ -454,13 +462,14 @@ struct EpisodePrompts:View {
 struct PromptDetailButton:View {
     let book:Drama,e:Int,i:Int
     @Binding var r:Reel
+    var readOnly=false
     @State private var editing=false
     var body:some View {
         Button {editing=true} label:{
             Label("片段提示词 · 展开",systemImage:"arrow.up.left.and.arrow.down.right")
         }.tint(iris)
         .sheet(isPresented:$editing) {
-            PromptDetail(book:book,e:e,i:i,source:$r,draft:r)
+            PromptDetail(book:book,e:e,i:i,source:$r,draft:r,readOnly:readOnly)
         }
     }
 }
@@ -469,9 +478,10 @@ struct PromptDetail:View {
     let book:Drama,e:Int,i:Int
     @Binding var source:Reel
     @State var draft:Reel
+    var readOnly=false
     @Environment(\.dismiss) private var dismiss
     @State private var preview=false
-    var frozen:Bool {source.job != nil || source.id != draft.id}
+    var frozen:Bool {readOnly || source.job != nil || source.id != draft.id}
     var actors:[ArtItem] {
         let dressed=book.activeGuide(draft).flatMap(book.costume)
         return book.visualAssets(draft).map { a in

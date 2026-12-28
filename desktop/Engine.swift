@@ -8,6 +8,16 @@ struct Issue: LocalizedError {
     let text:String
     private(set) var isolatedAsset=false
     private(set) var isolatedShot=false
+    // Only a completed batch with isolated, saved shot holds can yield to the
+    // user's waiting redraws. An arbitrary cloud failure is never a summary.
+    private(set) var deferredBatch:UUID?
+    private(set) var priorReceipts:Set<String>?
+    static func deferred(_ text:String,project:UUID,priorReceipts:Set<String>?=nil)->Issue {
+        var summary=Issue(text)
+        summary.deferredBatch=project
+        summary.priorReceipts=priorReceipts
+        return summary
+    }
     static func shot(_ text:String)->Issue {
         var problem=Issue(text)
         problem.isolatedShot=true

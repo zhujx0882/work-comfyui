@@ -30,6 +30,28 @@ import ImageIO
     for order in line.pending {line.cancel(order.id)}
     s.busy=false
     print("PASS busy 2-4 protects in-flight shot, accepts 2-5 and image, rejects duplicate group atomically")
+    let other=Director(),host=Studio(),queue=other.productionLine
+    other.book=Drama(parts:[Chapter(shots:[Reel(prompt:"甲")]),Chapter(shots:[Reel(prompt:"乙"),Reel(prompt:"丙")])],art:[a])
+    other.currentRow=(0,0);host.busy=true;host.directing=true
+    other.browse(1,1,whileWorking:other.queueing(host))
+    precondition(other.episode==0 && other.viewedEpisode==1 && other.currentRow?.0==0 && other.focus==1)
+    let later=ProductionOrder(other.book,.video(SingleCapture(other.book,1,1)))
+    let first=ProductionOrder(other.book,.image(a))
+    var ran=[UUID]()
+    queue.simulate={item in
+        precondition(queue.admits(item.id) && !queue.admits(nil))
+        ran.append(item.key)
+    }
+    try queue.enqueue([first,later],other,host)
+    other.book.art[0].detail="更新后的纸伞"
+    try await Task.sleep(for:.milliseconds(70))
+    precondition(ran.isEmpty && queue.pending.count==2)
+    other.currentRow=nil;host.busy=false;host.directing=false
+    for _ in 0..<80 where queue.hasOrders {try await Task.sleep(for:.milliseconds(50))}
+    other.settleBrowsing()
+    precondition(ran==[later.key] && other.episode==1 && !queue.paused && queue.admits(nil))
+    precondition(queue.snapshot(other.book.id).count(.blocked)==1)
+    print("PASS concurrent browsing preserves active episode, stale image skipped, unrelated shot dispatched once")
 }
 @MainActor func testProductionLine() async throws {
     try testIdleExtra()
@@ -37,6 +59,8 @@ import ImageIO
     try testTakeoverOptimizations()
     try await testGalleryShotsAndExport()
     try testPipelineUpgrade()
+    try testEpisodeAudioAndCut()
+    try await testLateDialogueStem()
     // 一键修复经 Studio.perform 调用时 busy 已为 true，不能再被 busy 守卫自拦。
     let guardDirector=Director(),guardStudio=Studio()
     guardStudio.busy=true
@@ -78,6 +102,24 @@ import ImageIO
     let result=q.productionLine.snapshot(q.book.id)
     precondition(result.count(.blocked)==2 && result.count(.done)==1 && result.count(.active)==0)
     print("PASS held shot skips dependent tail and continues independent shot")
+    do {
+        let director=Director(),studio=Studio(),queue=director.productionLine
+        director.book=Drama(parts:[Chapter(shots:[Reel(prompt:"试修甲"),Reel(prompt:"试修乙")])])
+        let orders=(0...1).map{ProductionOrder(director.book,.video(SingleCapture(director.book,0,$0)))}
+        var executions=[UUID]()
+        queue.simulate={order in
+            executions.append(order.key)
+            if executions.count==1 {throw Issue.shot("单版试修未通过")}
+        }
+        try queue.enqueue([orders[0]],director,studio,oneVersion:true)
+        for _ in 0..<60 where queue.records.isEmpty {try await Task.sleep(for:.milliseconds(50))}
+        precondition(queue.pending.isEmpty && queue.running==nil && !queue.paused && executions==[orders[0].key])
+        studio.error=""
+        try queue.enqueue([orders[1]],director,studio,oneVersion:true)
+        for _ in 0..<60 where queue.records.count<2 {try await Task.sleep(for:.milliseconds(50))}
+        precondition(!queue.paused && executions==orders.map(\.key))
+        print("PASS completed failed trial does not stall next explicit submission")
+    }
     do {
         let report=Inspection(verdict:"fail",reason:"额外路人，道具重复，开口提前",correction:"",issues:["cast","prop","action"])
         let clip=Take(url:URL(fileURLWithPath:"/unused.mp4"),signature:"failed",inspection:report)
@@ -127,6 +169,41 @@ import ImageIO
     try await Task.sleep(for:.milliseconds(100))
     precondition(line.paused && line.pending.count==1 && seen.count==2)
     print("PASS pending confirmation prevents dispatch and changed image quality rejected")
+    try await testPauseDuringReview()
+}
+
+// Run the real batch, save and Studio.perform paths. Pause while awaiting a
+// review, before any cloud submission, with and without a prior QC rejection.
+@MainActor private func testPauseDuringReview() async throws {
+    let previous="暂缓质检 · 关键动作第 79 帧未通过 · 红缨未触及门钉。"
+    for held in [true,false] {
+        let d=Director(),s=Studio()
+        var shot=Reel(prompt:"开场定格")
+        if held {shot.status=previous}
+        let next=Reel(prompt:"下一镜")
+        var book=Drama(title:"暂停复检",boards:false,parts:[Chapter(shots:[shot,next])])
+        book.automaticDispatch=false
+        try d.open(book,new:true)
+        var calls=0
+        d.testBeforeMakeJob={ [unowned d] e,i in
+            calls+=1
+            precondition(e==0 && i==0)
+            await Task.yield()
+            if held {d.stop=true} else {s.pause=true}
+            throw CancellationError()
+        }
+        s.perform(stage:"拍摄验证",production:true) {
+            try await d.run(s,rows:[(0,0),(0,1)])
+        }
+        for _ in 0..<200 where s.busy {try await Task.sleep(for:.milliseconds(20))}
+        let saved=try DramaDB.list(book.id).first!.parts[0].shots
+        precondition(calls==1 && d.stop && !s.busy && !s.directing && s.error.isEmpty)
+        precondition(s.status.contains("已暂停后续") && !s.status.contains("已撤下"))
+        precondition(s.shotBatch?.problemIDs.isEmpty==true)
+        precondition(saved[0].status==(held ? previous:ShotConcern.pausedReview))
+        precondition(saved[1].status==next.status && saved.allSatisfy{$0.job==nil && $0.takes.isEmpty})
+    }
+    print("PASS pause during review preserves rejection, no error, withdrawal or next submission")
 }
 @MainActor func testWorkspace() async throws {
     try await testProductionLine()
@@ -729,6 +806,55 @@ private func testAssetPreview() async throws {
     }
     precondition(schemaCalls==[false,true] && !preserved.approved && preserved.correction=="打开门扇")
     print("PASS motion frame recovery, schema repair, unchanged files and no retry of a verdict")
+    let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+    defer {try? FileManager.default.removeItem(at:folder)}
+    let pose=folder.appendingPathComponent("pose.png")
+    try Data([3]).write(to:pose)
+    let cast=[ArtItem(kind:"角色",name:"阿青"),ArtItem(kind:"造型",name:"阿青·短打")]
+    let labels=MotionFrameReview.referenceNote(cast)
+    precondition(labels.contains("图1 角色「阿青」") && labels.contains("图2 造型「阿青·短打」"))
+    let scope=MotionFrameReview.Scope(folder:folder,fields:["shot","model",labels])
+    var audits=0
+    func audit(_ context:MotionFrameReview.Scope,_ expected:Inspection)async throws->Inspection {
+        try await MotionFrameReview.inspect([still,pose],index:115,scope:context,validate:{}) { _ in
+            audits+=1
+            return expected
+        }
+    }
+    let accepted=Inspection(verdict:"pass",reason:"身份与服饰一致",correction:"",issues:[],identityScore:95)
+    var conflict=Inspection(verdict:"fail",reason:"脸部比例变化",correction:"",issues:["identity"],identityScore:78)
+    let perfect=SecondReview(identity:20,action:20,props:20,continuity:20,image:20,minorOnly:true,usable:true,blockers:[],reason:"独立复核未见异常",addressed:["identity"])
+    try conflict.reconcile(perfect)
+    let cue=MotionFrameReview.rejection(conflict)
+    precondition(!conflict.approved && cue.contains("100/100") && cue.contains("78/100") && cue.contains("脸部比例变化"))
+    _=try await audit(scope,accepted)
+    let same=try await audit(scope,conflict)
+    precondition(same==accepted && audits==1)
+    try Data([4]).write(to:pose,options:.atomic)
+    let changed=try await audit(scope,conflict)
+    precondition(!changed.approved && audits==2)
+    _=try await audit(scope,accepted)
+    precondition(audits==3)
+    _=try await audit(.init(folder:folder,fields:["shot","other model",labels]),accepted)
+    precondition(audits==4 && scope.key(115,["a","b"]) != scope.key(115,["b","a"]))
+    var openingCalls=0
+    func openingAudit(_ context:MotionFrameReview.Scope?)async throws->Inspection {
+        try await MotionFrameReview.inspect([still,pose],index:0,scope:context,validate:{}) { _ in
+            openingCalls+=1
+            return accepted
+        }
+    }
+    _=try await openingAudit(scope)
+    _=try await openingAudit(scope)
+    precondition(openingCalls==1)
+    _=try await openingAudit(nil)
+    _=try await openingAudit(nil)
+    precondition(openingCalls==3)
+    _=try await openingAudit(.init(folder:folder,fields:["shot","model",labels,"手腕位置改变"]))
+    precondition(openingCalls==4)
+    print("PASS unchanged opening reuses strict audit while comparison and corrected goal rerun")
+    print("PASS motion audit strict reuse, ordered roles, changed pose and model, full score never overrides low identity")
     for (reason,count) in [("写作服务未返回有效选项",3),("模型返回的 JSON 对象无法解析",2)] {
         calls=0
         do {
@@ -887,6 +1013,23 @@ private func testAssetPreview() async throws {
     try d.acceptGalleryTake(project:d.book.id,chapter:chapterID,shot:shotID,take:takeA.id,accept:false)
     let revokedSaved=try DramaDB.list(d.book.id).first?.parts[0].shots[0].manualOK
     precondition(d.book.parts[0].shots[0].manualOK==nil && revokedSaved==nil)
+    let target=d.galleryDecisions(red,project:d.book.id,chapter:chapterID)
+    precondition(target.count==1 && target[0].take==takeA.id)
+    var changed=d.book.parts[0].shots[0]
+    changed.takes.append(Take(url:red,signature:"new"))
+    precondition(!target[0].matches(changed))
+    d.automated=true
+    d.galleryWaiting=[target[0]]
+    d.finishGalleryDecisions()
+    precondition(d.galleryWaiting.count==1 && !d.book.parts[0].shots[0].manuallyAccepted)
+    d.automated=false
+    d.finishGalleryDecisions()
+    precondition(d.galleryWaiting.isEmpty && d.book.parts[0].shots[0].manuallyAccepted)
+    let undo=d.galleryDecisions(red,project:d.book.id,chapter:chapterID)[0]
+    precondition(undo.revoke)
+    try d.applyGalleryDecision(undo)
+    precondition(!d.book.parts[0].shots[0].manuallyAccepted)
+    print("PASS gallery preview exact version, delayed acceptance, stale guard and revoke")
     let otherShot=other.parts[0].shots[0].id
     try d.acceptGalleryTake(project:other.id,chapter:other.parts[0].id,shot:otherShot,take:takeB.id,accept:true)
     precondition(d.library.first{$0.id==other.id}?.parts[0].shots[0].manuallyAccepted==true)
@@ -969,14 +1112,15 @@ private func testIdleExtra() throws {
 private func testPipelineUpgrade() throws {
     // 阶段 0：只读流程体检按根因分组，统计缺陷和回执，不输出原始剧本或质检文本。
     let pass=Inspection(verdict:"pass",reason:"",correction:"",identityScore:96)
-    let take=Take(url:URL(fileURLWithPath:"/tmp/audit.mp4"),signature:"s",inspection:pass)
+    let take=Take(url:URL(fileURLWithPath:#filePath),signature:"s",inspection:pass)
     var good=Reel(prompt:"A",end:120,takes:[take],choice:take.id)
     good.status="已下载"
     var bad=Reel(prompt:"B",end:120)
     bad.status="暂缓质检 · 首帧未通过 · 素材不足"
     bad.repairAudit=[ShotAudit(job:UUID(),stage:"首帧",round:0,method:"初次",passed:false,defects:["道具"],reason:"r",change:"")]
     var chapter=Chapter(name:"第1集");chapter.shots=[good,bad]
-    let auditBook=Drama(title:"体检样本",parts:[chapter])
+    var auditBook=Drama(title:"体检样本",parts:[chapter])
+    auditBook.parts[0].shots[0].takes[0].signature=auditBook.fingerprint(0,0)
     var pending=Project(address:"local",shots:["x"],width:1280,mode:"参考图视频")
     pending.receipt="abc";pending.creationGoal="体检样本 · 第1集 · 镜头 2"
     var failed=Project(address:"local",shots:["x"],width:1280,mode:"参考图视频")
@@ -1036,6 +1180,7 @@ private func testPipelineUpgrade() throws {
     precondition(RepairLadder.batchOutcome(single:false,local:false,hasJob:true,stop:true,pause:false,cancelled:false) == .pause)
     precondition(RepairLadder.batchOutcome(single:false,local:false,hasJob:true,stop:false,pause:true,cancelled:false) == .pause)
     precondition(RepairLadder.batchOutcome(single:false,local:false,hasJob:true,stop:false,pause:false,cancelled:true) == .cancel)
+    precondition(RepairLadder.batchOutcome(single:false,local:false,hasJob:false,stop:true,pause:true,cancelled:true) == .pause)
     precondition(RepairLadder.batchOutcome(single:false,local:true,hasJob:false,stop:false,pause:false,cancelled:false,fatal:true) == .fail)
     precondition(RepairLadder.fatalBatchError(Issue("请先连接此项目对应的云端。")) && !RepairLadder.fatalBatchError(Issue.shot("需复核 · 构图偏差")))
     var heldShot=Reel(scene:"待处理镜头",prompt:"检查任务回执")
@@ -1302,6 +1447,13 @@ private func testPipelineUpgrade() throws {
     beforeSubmitBook.parts[0].shots[1].job=UUID()
     precondition(ShotConcern.collect(beforeSubmitBook).isEmpty)
     beforeSubmitBook.parts[0].shots[1].job=nil
+    for status in [ShotConcern.pausedReview,CancellationError().localizedDescription,"未能完成操作。（Swift.CancellationError错误1。）"] {
+        beforeSubmitBook.parts[0].shots[1].status=status
+        let paused=ShotConcern.collect(beforeSubmitBook)
+        precondition(paused.count==1 && paused[0].group == .paused && !paused[0].reason.contains("CancellationError"))
+        precondition(beforeSubmitBook.parts[0].shots[1].isHeldShot)
+    }
+    precondition(ShotConcern.resumeStatus("网络中断")=="网络中断")
     beforeSubmitBook.parts[0].shots[1].status=""
     precondition(ShotConcern.collect(beforeSubmitBook).isEmpty)
     print("PASS changed or paused before submit is visible without reviving the job or collecting untouched shots")
@@ -1365,6 +1517,7 @@ private func testPipelineUpgrade() throws {
 
     // 阶段 4：交付门统一核验镜头验收、质检、回执和例外队列。
     var gateBook=Drama(title:"交付样本",parts:[Chapter(shots:[good])])
+    gateBook.parts[0].shots[0].takes[0].signature=gateBook.fingerprint(0,0)
     let gate=DeliveryGate.report(gateBook,scope:0..<1,jobs:[])
     precondition(gate.passed && gate.items.count==5)
     var gatePending=Project(address:"local",shots:["x"],width:1280,mode:"参考图视频")
@@ -1477,4 +1630,74 @@ private func testPipelineUpgrade() throws {
             w.contentView=nil;w.close()
         }
     }
+}
+
+private func testEpisodeAudioAndCut()throws {
+    let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+    defer{try? FileManager.default.removeItem(at:dir)}
+    let url=dir.appendingPathComponent("test.mp4")
+    try Data([0,1,2]).write(to:url)
+    let take=Take(url:url,signature:"demo",guidedEnd:true)
+    let first=Reel(prompt:"坠落",takes:[take],choice:take.id)
+    let b=Take(url:url,signature:"next")
+    var second=Reel(prompt:"片场",caption:"甲：别动。",takes:[b],choice:b.id)
+    second.link=ShotLink(entry:"另一场",transition:"cut",place:"片场",light:"日",hook:"")
+    var chapter=Chapter(shots:[first,second])
+    let initial=try chapter.mixInputs()
+    try Data([1,2,3]).write(to:url,options:.atomic)
+    let replaced=try chapter.mixInputs()
+    precondition(initial != replaced && chapter.sourceDialogueShots==[2])
+    precondition(DialogueCheck.warning(first,source:0,gain:0,voiceLevel:1)==nil)
+    precondition(DialogueCheck.warning(second,source:0,gain:1,voiceLevel:1)?.contains("没有原声")==true)
+    precondition(DialogueCheck.warning(second,source:1,gain:1,voiceLevel:1)?.contains("原声覆盖")==true)
+    precondition(DialogueCheck.warning(second,source:5,gain:1,voiceLevel:1)?.contains("逐字")==true)
+    var clips=chapter.pieces;clips[0].high=60
+    chapter.montage=clips
+    precondition((try? chapter.conformed())==nil)
+    clips[0].cutBefore=b.id;chapter.montage=clips
+    let conformed=try chapter.conformed()
+    precondition(conformed.shots[0].end==60 && chapter.shots[0].end==120)
+    chapter.shots[1].tail=true
+    precondition((try? chapter.conformed())==nil)
+    chapter.shots[1].tail=false;chapter.shots[0].caption="有对白"
+    precondition((try? chapter.conformed())==nil)
+    print("PASS episode sound coverage, in-place replacement, guarded exit at independent cut")
+}
+
+// Sparse 24 kHz dialogue over a 24 fps timeline. A pad at the end alone
+// used to change the M4A length by more than two frames on the first episode.
+private func testLateDialogueStem()async throws {
+    let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+    defer{try? FileManager.default.removeItem(at:root)}
+    let file=root.appendingPathComponent("test.wav")
+    let format=AVAudioFormat(standardFormatWithSampleRate:24000,channels:1)!
+    do {
+        let output=try AVAudioFile(forWriting:file,settings:format.settings)
+        let pcm=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:24000)!
+        pcm.frameLength=pcm.frameCapacity
+        for i in 0..<24000 {pcm.floatChannelData![0][i]=0.2*sin(Float(i)*0.1)}
+        try output.write(from:pcm)
+    }
+    let asset=AVURLAsset(url:file)
+    let audio=try await asset.loadTracks(withMediaType:.audio).first!
+    let mix=AVMutableComposition()
+    let stem=mix.addMutableTrack(withMediaType:.audio,preferredTrackID:kCMPersistentTrackID_Invalid)!
+    for f in [1319,1646,1955,2479] {
+        try stem.insertTimeRange(try await audio.load(.timeRange),of:audio,at:SeriesMix.time(f))
+    }
+    try await SeriesMix.writeStems(["late":stem],frames:2540,folder:root)
+    let input=try AVAudioFile(forReading:root.appendingPathComponent("独立音轨/late.m4a"))
+    let rate=input.processingFormat.sampleRate
+    precondition(abs(Double(input.length)/rate-2540.0/24)<0.08)
+    let buf=AVAudioPCMBuffer(pcmFormat:input.processingFormat,frameCapacity:AVAudioFrameCount(input.length))!
+    try input.read(into:buf)
+    for f in [1319,1646,1955,2479] {
+        let i=Int(Double(f)*rate/24)
+        let c=buf.floatChannelData![0]
+        precondition(!(i-4800..<i-2400).contains{abs(c[$0])>0.015})
+        precondition((i+2400..<i+4800).contains{abs(c[$0])>0.03})
+    }
+    print("PASS sparse dialogue stems keep full duration, silent gaps and four onsets")
 }

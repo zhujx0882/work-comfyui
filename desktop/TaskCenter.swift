@@ -298,6 +298,7 @@ struct TaskCenter:View {
                     }else{Label("查看进行中",systemImage:"waveform.path")}
                 }.help(live.title)
             }
+            OrderButton(d:director,s:s,line:director.productionLine)
             RepairStatsButton(book:director.book,jobs:s.jobs)
             Button("修复记录"){showHistory=true}.popover(isPresented:$showHistory) {
                 RepairHistory(expanded:true).frame(width:650).padding(16)
@@ -940,16 +941,20 @@ private struct IssueDesk:View {
     let showJob:(String)->Void
     let showTasks:()->Void
     @State private var trial:TrialSelection?
-    private var canLocate:Bool {!s.directing && !d.automated}
-    private var canRepair:Bool {canLocate && !s.busy}
+    private var canLocate:Bool {s.taskIssueBook==d.book.id}
     private let gold=TaskPhase.attention.color
-    private func locate(_ item:TaskConcerns.Item,asset:UUID?=nil) {
+    private func locate(_ item:TaskConcerns.Item,asset:UUID?=nil,previous:Bool=false) {
         let row=item.concern
         guard canLocate,s.taskIssueBook==d.book.id,
               let e=d.book.parts.firstIndex(where:{$0.id==row.part}),
               let i=d.book.parts[e].shots.firstIndex(where:{$0.id==row.id}),
               asset.map({id in d.book.art.contains{$0.id==id}}) ?? true else{return}
-        d.episode=e;d.focus=i;d.locateAsset=asset;d.step=asset==nil ? 2:1
+        let target:(Int,Int)
+        if previous {
+            guard asset==nil,let prior=d.book.previousIndex(e,i) else{return}
+            target=prior
+        }else{target=(e,i)}
+        d.browse(target.0,target.1,whileWorking:d.queueing(s));d.locateAsset=asset;d.step=asset==nil ? 2:1
         s.tab=5
     }
     private func reset(){filter=TaskConcerns.Filter();selected=nil}
@@ -988,8 +993,9 @@ private struct IssueDesk:View {
                 Text(d.book.title).lineLimit(1).font(.headline).help(d.book.title)
                 Text("需处理 \(issues.items.count-issues.waiting) · 等待上游 \(issues.waiting)").foregroundStyle(.secondary)
                 Spacer(minLength:4)
-                Button("选择试修…"){trial=TrialSelection(d.book,visible.map(\.concern))}
-                    .disabled(!canRepair || !visible.contains{!$0.concern.waiting})
+                GuideReviewButton(d:d,s:s,rows:visible.map(\.concern))
+                Button("选择试修…"){trial=TrialSelection(d.book,visible.map(\.concern).filter{$0.group != .join})}
+                    .disabled(!visible.contains{!$0.concern.waiting && $0.concern.group != .join})
                     .help("只从当前筛选结果选择，每镜最多一版，确认后才提交")
                 BulkConcernRepairButton(d:d,s:s,rows:issues.rows,label:"全项目修复并续拍 · \(issues.items.count) 镜…")
                     .disabled(filter.active)
@@ -1068,15 +1074,40 @@ private struct IssueDesk:View {
                                row.reason.hasPrefix("等待接镜") {
                                 Button("查看上游 · "+parent.code){reset();selected=parent.id}
                             }
+                        }else if row.group == .join {
+                            Button(d.queueing(s) ? "排队复核接镜":"仅复核接镜"){
+                                guard d.book.id==item.bookID,d.book.parts.indices.contains(item.episode),
+                                      d.book.parts[item.episode].shots.indices.contains(item.shot),
+                                      d.book.parts[item.episode].shots[item.shot].id==row.id,
+                                      d.book.joinChanged(item.episode,item.shot) else{return}
+                                do {try d.productionLine.submit(.inspect(SingleCapture(d.book,item.episode,item.shot)),d,s)}
+                                catch {d.failure=error.localizedDescription}
+                            }.solid().disabled(d.productionLine.contains(row.id))
+                                .help("只发送参考图和接镜抽帧复核，不生成视频。")
                         }else{
-                            Button("试修此镜…"){trial=TrialSelection(d.book,[row])}.solid().disabled(!canRepair)
+                            Button(d.queueing(s) ? "排队试修此镜…":"试修此镜…"){trial=TrialSelection(d.book,[row])}.solid().disabled(d.productionLine.contains(row.id))
+                        }
+                    }
+                    if let plan=d.book.rehearsed(item.episode,item.shot) {
+                        Label("动作预演 · "+plan.summary,systemImage:"figure.walk")
+                            .font(.callout).foregroundStyle(aqua).fixedSize(horizontal:false,vertical:true)
+                    }
+                    if row.group == .frame && !row.waiting {
+                        HStack {
+                            GuideReviewButton(d:d,s:s,rows:[row],single:true)
+                            if let prior=d.book.previousIndex(item.episode,item.shot) {
+                                Button("定位前镜 · \(prior.0+1)-\(prior.1+1)") {
+                                    locate(item,previous:true)
+                                }.disabled(!canLocate)
+                            }
                         }
                     }
                     Text(row.action.clean.isEmpty ? ShotConcern.groupHint(row.group):row.action)
                         .textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                         .help(ShotConcern.groupHint(row.group))
-                    if !canRepair {Text(canLocate ? "生成任务进行中，可先核对问题与历史任务。":"正在拍摄，可查看原因。暂停或结束后可定位和修复。").font(.caption).foregroundStyle(gold)}
+                    if d.queueing(s) {Text("可继续定位、查看和排队。轮到时重新核对版本，已变化的任务会跳过。").font(.caption).foregroundStyle(gold)}
                 }.padding(14).background(soft,in:RoundedRectangle(cornerRadius:12))
+                ConcernEvidence(d:d,s:s,item:item).id(item.id)
                 ConcernRow(d:d,s:s,row:row,canLocate:canLocate,locateShot:{locate(item)},locateAsset:{locate(item,asset:$0)})
                 if !related.isEmpty {
                     VStack(alignment:.leading,spacing:8) {
@@ -1103,6 +1134,43 @@ private struct IssueDesk:View {
                     Text("按每镜各阶段最近一次明确结果统计，含历史版本，复用复检不重复计数。").font(.caption).foregroundStyle(.secondary)
                 }.padding(12)
             }.frame(maxWidth:.infinity,alignment:.leading)
+        }
+    }
+}
+
+private struct GuideReviewButton:View {
+    @ObservedObject var d:Director
+    @ObservedObject var s:Studio
+    let rows:[ShotConcern]
+    var single=false
+    @State private var selection=[ProductionOrder]()
+    @State private var issue=""
+    @State private var confirm=false
+    var body:some View {
+        let ids=ShotConcern.guideIDs(rows,d.book)
+        let free=ids.filter{!d.productionLine.contains($0)}
+        if !ids.isEmpty {
+            Button(free.isEmpty ? "引导帧已在队列":(d.queueing(s) ? "排队 · ":"")+(single ? "仅修本镜引导帧…":"仅修引导帧 · \(free.count) 镜…")){
+                selection=d.book.parts.enumerated().flatMap{e,part in
+                    part.shots.indices.compactMap{i -> ProductionOrder? in
+                        guard free.contains(part.shots[i].id) else{return nil}
+                        let shot=SingleCapture(d.book,e,i)
+                        return ProductionOrder(d.book,.work(.guides(shot,d.book.frameScope(e,i))))
+                    }
+                }
+                confirm=true
+            }.controlSize(.small).disabled(free.isEmpty)
+            .alert("未加入队列",isPresented:Binding(get:{!issue.isEmpty},set:{if !$0{issue=""}})){Button("知道了"){}}message:{Text(issue)}
+            .help("逐镜修复和复核引导帧，保留原片，不提交视频")
+            .alert("仅处理 \(selection.count) 镜的引导帧？",isPresented:$confirm){
+                Button("取消",role:.cancel){}
+                Button("开始引导帧复核"){
+                    do {try d.productionLine.enqueue(selection,d,s)}
+                    catch {issue=error.localizedDescription}
+                }
+            }message:{
+                Text("按筛选范围逐镜复核。先复用已有结果，必要时调用千问重绘，每镜额外纠偏最多 \(d.singleRepairLimit) 次。独立镜头可继续。可能启动优云并产生费用，本次不拍视频。")
+            }
         }
     }
 }

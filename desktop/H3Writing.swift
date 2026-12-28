@@ -27,6 +27,14 @@ struct H3Writing: Codable {
     // Absent on old receipts so that their exact cloud prompts remain reproducible.
     var ambienceOnly:Bool?
     var sustainEmbrace:Bool?
+    var separateBackgroundCues:Bool?
+
+    // A set call is a production cue, not a speaking turn for a visible actor.
+    // Apply this before inserting <d> blocks, never to the actual dialogue.
+    static func setCues(_ text:String)->String {
+        text.replacingOccurrences(of:#"(?i)\b(?:a |the )?distant (?:shout|voice|call) (?:calls|brings) the (?:take|scene|action) to a (?:stop|halt)\b"#,
+                                  with:"A stop signal reaches the set",options:.regularExpression)
+    }
 
     // Only explicit sustained contact in the action track. Never infer it from
     // dialogue, a single hug, or a scene in which the actors later part.
@@ -209,6 +217,11 @@ extension Project {
         let turns=spec.dialogue ?? []
         var sound=turns.isEmpty ? "Natural location ambience and synchronized movement sounds only. No speech or music.":"Clear foreground Mandarin dialogue exactly as marked, with natural pauses, subtle location ambience and movement sounds. No other voices, narration or music."
         var context=visualGuide?.clean ?? ""
+        if spec.separateBackgroundCues==true {
+            body=H3Writing.setCues(body).replacingOccurrences(
+                of:#"(?i)\b(?:the |an )?off-?screen reply rings out\b"#,
+                with:"The actors register a cue from outside the frame",options:.regularExpression)
+        }
         if spec.standardMandarin==true {
             context=H3Writing.visualDirections(context)
             if spec.normalizeVoiceDirections==true {
@@ -567,7 +580,7 @@ struct H3Line:Codable,Equatable {
 extension Drama {
     func h3Lines(_ r:Reel)->[H3Line] {
         guard alignSpeech==true,!r.caption.clean.isEmpty,let plan=try? partsForSpeech(r),
-              let cues=try? ShotCues.intervals(r.framePrompt,end:r.end) else{return []}
+              let cues=try? ShotCues.intervals(SpeechTiming.performance(r),end:r.end) else{return []}
         let people=identity(r),turns=SpeechTiming.turns(r,people,plan.map(\.who))
         // H3 S identifiers are local to this prompt, independent of picture
         // slots and of the voice profile used for the final series mix.

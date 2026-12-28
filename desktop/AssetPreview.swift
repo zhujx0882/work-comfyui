@@ -63,10 +63,6 @@ struct AssetViewport {
 struct AssetImagePreview:View {
     let file:ExhibitAsset
     var closeWindow:(()->Void)?=nil
-    var reason:String?=nil
-    var adopt:(()throws->Void)?=nil
-    @State private var confirmAdoption=false
-    @State private var adoptionError=""
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var scale
     @Environment(\.studioLayout) private var layout
@@ -89,23 +85,6 @@ struct AssetImagePreview:View {
                     Button("定位文件"){NSWorkspace.shared.activateFileViewerSelecting([file.url])}
                 }
                 Button("关闭"){if let closeWindow {closeWindow()}else{dismiss()}}.keyboardShortcut(.cancelAction)
-            }
-            if let reason,adopt != nil {
-                HStack(spacing:14){
-                    VStack(alignment:.leading){
-                        Text("仅画风未通过 · "+reason).foregroundStyle(.orange).lineLimit(3).help(reason)
-                        Text("确认后仅认可这张图的画风差异，绑定到所有引用镜头。保留原记录，不会开机或提交视频。").font(.callout)
-                        if !adoptionError.isEmpty {Text(adoptionError).foregroundStyle(.orange)}
-                    }
-                    Spacer()
-                    Button("人工确认采用…"){confirmAdoption=true}.solid().disabled(image==nil)
-                }.padding(12).background(soft,in:RoundedRectangle(cornerRadius:12))
-                .alert("采用这张道具图？",isPresented:$confirmAdoption){
-                    Button("取消",role:.cancel){}
-                    Button("确认采用"){
-                        do{try adopt?();dismiss()}catch{adoptionError=error.localizedDescription}
-                    }
-                }message:{Text("此图将成为共享标准图。已生成的视频保留，后续制作使用这张图。")}
             }
             if let image {
                 GeometryReader {proxy in

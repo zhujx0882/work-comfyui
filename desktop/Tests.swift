@@ -8,6 +8,15 @@ import AppKit
             try testH3Ports()
             try await testGuideHistory()
             try testQwenStill()
+            try await testPictureDecisions()
+            try await testManualGuideSequence()
+            try testRehearsal()
+            try testExchangeGuides()
+            try testDisplayInsert()
+            return
+        }
+        if CommandLine.arguments.contains("--plate-test") {
+            try await testScreenReplay()
             return
         }
         if CommandLine.arguments.contains("--task-hub-test") {
@@ -210,6 +219,16 @@ import AppKit
             let hug=try MotionGoal(drama.parts[3].shots[4],at:230,assets:[],phase:.contact)
             precondition(hug.contact?.partRule.contains("拥抱")==true && hug.viewChange != nil)
             precondition(!ActionEvent.embrace("She refuses the embrace.") && !ActionEvent.embrace("The shaft hits the shield."))
+            let hold=hug.contact!
+            precondition(hold.heldEmbrace)
+            let anchors=[216,230,251,269]
+            let points=anchors.map{ActionObservation.Point(frame:$0,a:[420,510],b:[421,516],visible:"手掌贴肩背")}
+            func verdict(_ pts:[ActionObservation.Point],_ gaps:[Int]=[])->String {
+                hold.check(ActionObservation(verdict:"pass",reason:"持续环抱",contacts:pts,apart:gaps),frames:anchors+[233,287]).outcome
+            }
+            precondition(verdict(points)=="pass" && verdict(points,[233]) != "pass")
+            precondition(verdict(Array(points.prefix(2))) != "pass")
+            precondition(verdict(points+[.init(frame:287,a:[300,510],b:[420,510],visible:"手掌离肩")])=="fail")
             print("PASS 4-5 embrace contact separated from weapon impact")
             let courtyard=drama.reviewSource(3,1)
             let previous=MotionGoal.entryContext(courtyard,index:0)
@@ -2007,6 +2026,27 @@ private func testSpeechStartRepair()throws {
     dialogue.refs=[listener.id,actor.id]
     let cast=[listener,actor]
     precondition(SpeechTiming.turns(dialogue,cast,[actor.id]).first! == 42..<84)
+    var setCall=dialogue
+    setCall.caption="甲：要重来吗？\n画外导演：就这条！"
+    setCall.prompt="[0%] @[乙] bows. [35%] A distant shout calls the take to a stop; applause rises offscreen. [65%] @[甲] leans forward, lips moving in a soft question. [85%] The offscreen reply rings out."
+    precondition(SpeechTiming.turns(setCall,cast,[actor.id,nil]) == [78..<102,nil])
+    var pause=setCall
+    pause.end=288
+    pause.prompt=pause.prompt.replacingOccurrences(of:"applause rises",with:"the set falls quiet and applause rises")
+    pause.caption="甲：我刚才那句，剧本上没有。要重来吗？\n画外导演：谁敢让你重来！就这条！"
+    let adjusted=pause.captureOnly
+    precondition(pause.prompt.contains("[65%]") && adjusted.prompt.contains("[55%]") && adjusted.prompt.contains("[85%]"))
+    precondition(adjusted.captureOnly.framePrompt==adjusted.framePrompt)
+    precondition(SpeechTiming.turns(pause,cast,[actor.id,nil]) == [158..<245,nil])
+    precondition(SpeechTiming.turns(adjusted,cast,[actor.id,nil]) == [158..<245,nil])
+    pause.dialogueDelay=3
+    precondition(SpeechTiming.performance(pause)==pause.framePrompt)
+    print("PASS question borrows from quiet beat only, preserves reply, script and timing overrides")
+    setCall.prompt="[0%] @[乙] bows. [35%] A distant shout calls the take to a stop. [65%] @[甲] listens."
+    precondition(SpeechTiming.turns(setCall,cast,[actor.id,nil]) == [nil,nil])
+    setCall.prompt="[0%] @[甲] calls out. [35%] @[乙] nods."
+    precondition(SpeechTiming.turns(setCall,cast,[actor.id,nil]) == [0..<42,nil])
+    print("PASS separate distant set call from visible question and post-dub reply")
     precondition(SpeechTiming.cueIssues(dialogue,cast).missing.isEmpty)
     dialogue.prompt="[0%] @[甲] speaks. [35%] @[乙] stops speaking. [70%] @[甲] listens."
     dialogue.caption="甲：等一下。\n乙：好。\n画外导演：下一条。"
@@ -2099,6 +2139,13 @@ private func testSpeechStartRepair()throws {
     p.visualGuide="叙事目标 五年后剧场座无虚席 · 景别 全景 · 轴线 向左\n固定身份 甲"
     p.h3Writing?.standardMandarin=true
     let protected=p.promptForVideo(0)
+    var background=p
+    background.shots=["A distant shout calls the take to a stop. "+line.marker+" She speaks. The offscreen reply rings out."]
+    let historical=background.promptForVideo(0)
+    background.h3Writing?.separateBackgroundCues=true
+    let staged=background.promptForVideo(0)
+    precondition(historical.contains("distant shout") && historical.contains("offscreen reply"))
+    precondition(!staged.contains("distant shout") && !staged.contains("offscreen reply") && staged.contains(line.block))
     var ambient=p
     ambient.h3Writing?.ambienceOnly=true
     precondition(ambient.promptForVideo(0)==protected)
@@ -2464,6 +2511,8 @@ private func testFlowEditions()throws {
 
 import CoreImage
 private func testScreenReplay()async throws {
+    let set=ScreenReplay.clean("@[监视器] at screen left shows @[木匾] in reverse playback, beside @[赵凯].\n[0%] @[赵凯] stops playback.",names:["木匾"],display:"监视器")
+    precondition(set.contains("@[监视器] at screen left displays solid magenta") && set.contains("@[赵凯]") && !set.contains("木匾"))
     let folder=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
     defer{try? FileManager.default.removeItem(at:folder)}
@@ -2499,6 +2548,375 @@ private func testScreenReplay()async throws {
     }
     let plain=CIImage(color:.black).cropped(to:CGRect(x:0,y:0,width:512,height:288))
     precondition((try? ScreenReplay.corners(plain,CIContext()))==nil)
+    let panel=CGRect(x:40,y:120,width:200,height:110)
+    let dark=CIImage(color:CIColor(red:0.58,green:0.04,blue:0.55)).cropped(to:panel).composited(over:plain)
+    let hand=CIImage(color:.yellow).cropped(to:CGRect(x:218,y:155,width:42,height:19)).composited(over:dark)
+    let ctx=CIContext()
+    let path=try ScreenReplay.corners(hand,ctx)
+    let shifted=path.map{CGPoint(x:$0.x+26,y:$0.y)}
+    let prev=path.map{CGPoint(x:$0.x+14,y:$0.y)}
+    try ScreenReplay.verifyTrack(shifted,first:path,previous:prev,width:512)
+    precondition((try? ScreenReplay.verifyTrack(shifted,first:path,previous:path,width:512))==nil)
+    let plateWithHand=ScreenReplay.keyed(CIImage(color:.blue).cropped(to:panel),over:hand)
+    var handPixel=[UInt8](repeating:0,count:4)
+    ctx.render(plateWithHand,toBitmap:&handPixel,rowBytes:4,bounds:CGRect(x:222,y:162,width:1,height:1),format:.RGBA8,colorSpace:CGColorSpaceCreateDeviceRGB())
+    precondition(handPixel[0]>240 && handPixel[1]>240 && handPixel[2]<15)
     precondition(!ScreenReplay.requested("看电视，查看手机聊天记录"))
     print("PASS reverse playback, freeze, empty screen rejection")
+}
+
+@MainActor private func testPictureDecisions()async throws {
+    let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+    defer {try? FileManager.default.removeItem(at:dir)}
+    let image=dir.appendingPathComponent("candidate.png")
+    let data=try Data(contentsOf:URL(fileURLWithPath:"Assets/Studio.png"))
+    try data.write(to:image)
+    let digest=try PictureReview.hash(image),s=Studio(),d=Director()
+    let rejected=PictureResult(verdict:"fail",reason:"判为错手",issues:["limbs"],identityScore:76)
+    for kind in ["角色","造型","道具","场景"] {
+        let item=ArtItem(kind:kind,name:"测试",detail:"单张候选",imageIssue:"待处理")
+        var book=Drama(parts:[Chapter(shots:[Reel(scene:"街道",prompt:"挥手",refs:[item.id])])],art:[item])
+        let visual=book.portraitTarget(item).map{"目标画风（独立核对） "+$0.text} ?? book.style
+        let context=["测试",item.reviewLine,visual,"1"].joined(separator:"\n")
+        let check=PictureReview(id:item.id,file:image,digest:digest,context:context,anchors:[],model:"test",result:rejected)
+        book.checks=[check]
+        let id=book.parts[0].shots[0].id
+        let old=PictureReview(id:id,file:image,digest:digest,context:"关键帧 · 第 187 帧",anchors:[],model:"test",result:rejected)
+        let history=ShotImageHistory(id,checks:[check,old,old],excluding:[])
+        precondition(history.rows==[old] && ShotImageHistory.label(old)=="第 187 帧 · 图片初检未过")
+        precondition(ShotImageHistory(id,checks:[old],excluding:[digest]).rows.isEmpty)
+        guard let choice=book.assetChoice(item.id) else{throw Issue("缺少验收入口 "+kind)}
+        var changed=book;changed.art[0].version+=1
+        precondition((try? changed.decideAsset(choice))==nil)
+        changed=book;changed.art[0].pendingImage=UUID()
+        precondition((try? changed.decideAsset(choice))==nil)
+        try book.decideAsset(choice)
+        d.book=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(book))
+        let result=try await d.inspectPicture(s,d.book.art[0],style:book.style)
+        guard result.approved,d.book.art[0].image==image,d.book.lastCheck(item.id)?.manuallyAdmitted==true,
+              d.book.lastCheck(item.id)?.result==rejected,d.book.checks?.first==check,
+              let accepted=d.book.assetChoice(item.id) else{throw Issue("未保留独立验收 "+kind)}
+        try book.decideAsset(accepted)
+        precondition(book.art[0].image==nil && book.lastCheck(item.id)?.admitted==false)
+        changed=book;changed.art[0].locked=true
+        precondition((try? changed.decideAsset(changed.assetChoice(item.id)!))==nil)
+    }
+    var story=Drama(parts:[Chapter(shots:[Reel(scene:"街道",prompt:"测试"),Reel(scene:"街道",prompt:"测试")])])
+    for (slot,index) in [(FrameDecision.Slot.first,0),(.middle,60),(.last,119)] {
+        let row=story.frameDecision(0,0,slot:slot,index:index,file:image,digest:digest,reason:"错手")
+        story.storeFrame(row)
+        try story.decideFrame(row,0,0,jobs:[])
+        guard let ok=try story.approvedFrame(0,0,slot:slot,index:index,file:image),
+              try story.approvedFrame(0,1,slot:slot,index:index)==nil,
+              try story.approvedFrame(0,0,slot:slot,index:index+1)==nil,
+              try story.approvedFrame(0,0,slot:slot,index:index,file:dir)==nil else{throw Issue("误放行其他帧")}
+        precondition((try? story.decideFrame(row,0,0,jobs:[]))==nil)
+        try Data([1,2,3]).write(to:image)
+        do {_=try story.approvedFrame(0,0,slot:slot,index:index);preconditionFailure("改图未拦截")}catch{}
+        try data.write(to:image)
+        if slot == .first {
+            d.book=story
+            let report=try await d.check(s,0,0,board:image)
+            precondition(report.approved && d.book.parts[0].shots[0].manualOK==nil)
+        }
+        try story.decideFrame(ok,0,0,jobs:[])
+        precondition(story.parts[0].shots[0].boundImage(slot)==nil)
+    }
+    print("PASS independent manual image decisions, exact scope, retained verdict, bound slots and revocation")
+}
+
+// Run the actual AddGuide selector with no live writer, cloud or shared project.
+// Only the three approved files may reach the sampler, in their original order.
+@MainActor private func testManualGuideSequence()async throws {
+    let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let original=Project.library
+    Project.library=root
+    defer {Project.library=original;try? FileManager.default.removeItem(at:root)}
+    try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+    let d=Director(),s=Studio()
+    s.key="mock";s.testWriter=try Client("http://127.0.0.1:1","");s.selectWriter("deepseek-flash")
+    let item=ArtItem(kind:"角色",name:"阿晴",image:root.appendingPathComponent("0.png"))
+    let r=Reel(scene:"小院",prompt:"[0%] 阿晴沿路走动 [50%] 走向门边",refs:[item.id])
+    var b=Drama(parts:[Chapter(shots:[r])],art:[item])
+    let indices=[0,60,119]
+    var files=[URL]()
+    for (j,index) in indices.enumerated() {
+        let file=root.appendingPathComponent("\(j).png")
+        let bitmap=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:128,pixelsHigh:72,bitsPerSample:8,samplesPerPixel:4,hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:0,bitsPerPixel:32)!
+        for y in 0..<72 {for x in 0..<128 {
+            let p=bitmap.bitmapData!.advanced(by:y*bitmap.bytesPerRow+x*4)
+            let shade:UInt8=((x+j*3)%16)<8 ? 60:190
+            p[0]=shade;p[1]=shade;p[2]=shade;p[3]=255
+        }}
+        try bitmap.representation(using:.png,properties:[:])!.write(to:file)
+        let row=b.frameDecision(0,0,slot:.motion,index:index,file:file,digest:try PictureReview.hash(file),reason:"原结论")
+        b.storeFrame(row)
+        try b.decideFrame(row,0,0,jobs:[])
+        files.append(file)
+    }
+    let points=indices.map{MotionPoint(index:$0,span:$0..<($0+1),rank:0,required:true)}
+    let plan=MotionRepair(source:nil,signature:b.fingerprint(0,0),report:Inspection(verdict:"uncertain",reason:"首拍",correction:""),points:points,style:b.style)
+    let folder=b.directory.appendingPathComponent("动作选帧/"+r.id.uuidString)
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+    let seed=points.map{"\($0.index)-\($0.span)-\($0.phase.rawValue)"}.joined(separator:",")
+    let key=Evo.hash(plan.signature+"|"+seed+"|"+r.captureOnly.framePrompt+"|首拍")
+    try JSONEncoder().encode(indices).write(to:folder.appendingPathComponent("timing-v3-"+key+".json"))
+    d.book=b;d.reviewing=true
+    let pins=try await d.prepareMotion(s,plan,view:b,refs:[item],e:0,i:0,original:b.parts[0].shots[0])
+    precondition(pins.indices==indices && pins.frames.map(\.file)==files && pins.seals?.count==3)
+    precondition(s.jobs.isEmpty && d.book.parts[0].shots[0].manualOK==nil)
+    print("PASS manual AddGuide selections feed exact ordered and sealed files, no video accepted")
+
+    // A request replaces a single unapproved candidate. It may not silently
+    // reuse a job, change the other accepted images or grant a video pass.
+    let approved=b.frameChoices(0,0,jobs:[])[1]
+    precondition((try? b.checkRedraw(approved,0,0,jobs:[]))==nil)
+    try b.decideFrame(approved,0,0,jobs:[])
+    let pending=b.frameChoices(0,0,jobs:[])[0]
+    try b.checkRedraw(pending,0,0,jobs:[])
+    let base=GuideRecipe(kind:.board,title:"动作修复 · 小院 · 第 60 帧",sources:[],frame:pending.file,
+        style:b.style,target:r.id,shotText:r.framePrompt,prompt:"走向门边",width:1280,height:720,
+        seed:1,qwen:QwenStill(nil,avoid:[]),motionKey:"manual-test")
+    let fresh=try base.redraw(pending,jobs:[])
+    let note="人物靠右，左手扶门。\n只保留一把纸伞。"
+    let request=RedrawInput(base:base,hashes:[pending.digest],note:note)
+    let edit=try base.redraw(pending,jobs:[],supplement:note)
+    let graph=try edit.graph(["原图.png"])
+    precondition(PromptDelivery.fields(graph,"4")?["prompt"] as? String==request.prompt)
+    precondition(PromptDelivery.fields(graph,"18")?["value"] as? String==base.qwen?.negative)
+    precondition(edit.prompt.contains(note) && edit.prompt.hasSuffix(base.prompt) && edit.qwen==base.qwen)
+    let localEdit=try base.redraw(pending,jobs:[],supplement:note,local:true)
+    let localGraph=try localEdit.graph(["当前帧.png"])
+    precondition(localEdit.files==[pending.file] && localEdit.sources.isEmpty && localEdit.prompt.contains(note))
+    precondition(!localEdit.prompt.contains(base.prompt) && localEdit.qwen==base.qwen)
+    precondition(PromptDelivery.fields(localGraph,"4")?["prompt"] as? String==base.redrawPrompt(note,local:true))
+    precondition((try? base.redraw(pending,jobs:[],supplement:" \n",local:true))==nil)
+    precondition(localEdit.motionSourceKey==edit.motionSourceKey && localEdit.motionKey != edit.motionKey)
+    precondition(fresh.prompt==base.prompt && base.redrawPrompt(" \n ")==fresh.prompt)
+    precondition((try? request.check(RedrawInput(base:base,hashes:["changed"])))==nil)
+    d.book=b
+    let line=d.productionLine
+    line.paused=true
+    try line.submit(.redraw(pending,0,0,request),d,s)
+    let summary=Issue.deferred("本批结束",project:b.id)
+    precondition(!line.canContinueRedraws(after:summary,book:b))
+    line.paused=false
+    precondition(line.canContinueRedraws(after:summary,book:b))
+    precondition(!line.canContinueRedraws(after:Issue("本批结束"),book:b))
+    precondition(!line.canContinueRedraws(after:Issue.deferred("本批结束",project:UUID()),book:b))
+    line.paused=true
+    var historical=Project(address:"",shots:["历史镜头"],width:1280,mode:"分镜视频")
+    historical.receipt=UUID().uuidString
+    let historicalSummary=Issue.deferred("本批结束",project:b.id,priorReceipts:[historical.receiptKey])
+    precondition(historicalSummary.canYield(b,receipts:[historical]))
+    precondition(!historicalSummary.canYield(b,receipts:nil))
+    precondition(!summary.canYield(b,receipts:[historical]))
+    historical.flowProject=b.id
+    precondition(!historicalSummary.canYield(b,receipts:[historical]))
+    historical.flowProject=nil
+    historical.receipt=UUID().uuidString
+    precondition(!historicalSummary.canYield(b,receipts:[historical]))
+    print("PASS unrelated original receipt leaves queued redraws independent without clearing a job")
+    let reviewOrder=ProductionOrder(b,.work(.guides(SingleCapture(b,0,0),b.frameScope(0,0))))
+    try line.append(reviewOrder)
+    precondition(!line.canContinueRedraws(after:summary,book:b))
+    line.paused=false
+    precondition(line.canContinueRedraws(after:summary,book:b))
+    line.paused=true
+    line.cancel(reviewOrder.id)
+    print("PASS saved batch holds yield to same-project redraws plus guide reviews and respect pause")
+    precondition(line.containsFrame(pending) && line.containsFrame(approved) && !line.containsFrame(b.frameChoices(0,0,jobs:[])[1]))
+    precondition((try? line.submit(.redraw(pending,0,0,request),d,s))==nil)
+    line.cancel(line.pending[0].id)
+    precondition(!line.containsFrame(pending))
+    let front=try PictureReview.hash(files[0])
+    try line.submit(.views(item,.left,front,nil),d,s)
+    try line.submit(.views(item,.profile,front,nil),d,s)
+    line.paused=false
+    precondition(!line.canContinueRedraws(after:summary,book:b))
+    line.paused=true
+    precondition((try? line.submit(.views(item,.left,front,nil),d,s))==nil)
+    precondition((try? line.submit(.views(item,nil,front,nil),d,s))==nil)
+    precondition((try? line.submit(.views(item,.right,"bad digest",nil),d,s))==nil)
+    for order in line.pending {line.cancel(order.id)}
+    line.paused=false
+    print("PASS distinct portrait angles queue independently, duplicate angles and stale front rejected")
+    print("PASS manual redraw preview matches both Qwen nodes, blank default, digest and queue guards")
+    precondition(fresh.seed != base.seed && fresh.motionKey != base.motionKey && fresh.motionEdit)
+    precondition((try? base.redraw(approved,jobs:[]))==nil)
+    var job=Project(address:"",shots:[fresh.prompt],width:b.width,mode:fresh.kind.rawValue)
+    job.guideRecipe=fresh;job.receipt="in-flight"
+    precondition((try? base.redraw(pending,jobs:[job]))==nil)
+    job.receipt=nil
+    precondition((try? base.redraw(pending,jobs:[job]))==nil)
+    let pinned=try MotionPoint.pin([points[0],MotionPoint(index:57,span:49..<70,rank:3,required:true),points[2]],to:[60])
+    precondition(pinned.map(\.index)==indices && (try? MotionPoint.pin(points,to:[61]))==nil)
+    let copy=root.appendingPathComponent("new.png")
+    try FileManager.default.copyItem(at:pending.file,to:copy)
+    precondition((try? b.recordRedraw(pending,0,0,file:copy,digest:pending.digest,reason:"重复"))==nil)
+    // Preserve a distinct, decodable candidate and the original in separate files.
+    var bytes=try Data(contentsOf:copy)
+    bytes.append(0)
+    try bytes.write(to:copy)
+    try b.recordRedraw(pending,0,0,file:copy,digest:PictureReview.hash(copy),reason:"待初检",supplement:note)
+    let saved=try JSONDecoder().decode(Drama.self,from:JSONEncoder().encode(b))
+    let choices=saved.frameChoices(0,0,jobs:[])
+    precondition(choices[0].redrawNote==note && choices.dropFirst().allSatisfy{$0.redrawNote==nil})
+    var heldContact=FrameDecision(project:pending.project,shot:pending.shot,slot:.motion,index:pending.index,
+                              file:pending.file,digest:pending.digest,reason:"姿势核验 · 接触待核对",scope:pending.scope)
+    let contactPoint=MotionPoint(index:pending.index,span:pending.index..<(pending.index+1),rank:3,required:true,phase:.contact)
+    func candidate(_ v:FrameDecision,_ point:MotionPoint)->Bool{
+        v.recheckContact(project:pending.project,shot:pending.shot,scope:pending.scope,point:point)
+    }
+    precondition(candidate(heldContact,contactPoint))
+    var otherPhase=contactPoint
+    otherPhase.phase = .release
+    precondition(!candidate(heldContact,otherPhase))
+    heldContact.scope+="changed"
+    precondition(!candidate(heldContact,contactPoint))
+    heldContact.scope=pending.scope
+    heldContact.accepted=true
+    precondition(!candidate(heldContact,contactPoint))
+    print("PASS contact candidate matched on exact frame, phase, file and scope without inheriting approval")
+    let redraw=choices[0]
+    let same=try redraw.reviewSupplement(for:copy,index:redraw.index)
+    let brief=MotionGoal.pictureBrief("原定构图",supplement:same)
+    precondition(brief==MotionGoal.pictureBrief("原定构图",supplement:note))
+    precondition(brief.contains("原定构图") && brief.contains(note) && !MotionGoal.sideAudit(brief).isEmpty)
+    precondition(MotionGoal.pictureBrief("原构图",supplement:" \n")=="原构图")
+    precondition((try? redraw.reviewSupplement(for:copy,index:redraw.index+1))=="")
+    precondition((try? redraw.reviewSupplement(for:pending.file,index:redraw.index))=="")
+    var acceptedCopy=redraw
+    acceptedCopy.accepted=true
+    precondition((try? acceptedCopy.reviewSupplement(for:copy,index:redraw.index))=="")
+    try (bytes+Data([1])).write(to:copy)
+    precondition((try? redraw.reviewSupplement(for:copy,index:redraw.index))==nil)
+    try bytes.write(to:copy)
+    precondition((try? redraw.keepRedraw(after:pending.digest,previousFailures:[pending.digest],index:redraw.index))==true)
+    precondition((try? redraw.keepRedraw(after:pending.digest,previousFailures:[],index:redraw.index))==false)
+    precondition((try? redraw.keepRedraw(after:pending.digest,previousFailures:[pending.digest],index:redraw.index+1))==false)
+    precondition((try? acceptedCopy.keepRedraw(after:pending.digest,previousFailures:[pending.digest],index:redraw.index))==false)
+    precondition((try? redraw.keepRedraw(after:pending.digest,previousFailures:[],index:redraw.index,passedStill:true,failedCorrection:true))==true)
+    precondition((try? redraw.keepRedraw(after:pending.digest,previousFailures:[],index:redraw.index,passedStill:true))==false)
+    precondition((try? redraw.keepRedraw(after:pending.digest,previousFailures:[],index:redraw.index,failedCorrection:true))==false)
+    print("PASS saved redraw keeps its own rejection over failed receipt replay or regressed correction")
+    print("PASS frame redraw and group review share evidence only for the exact replacement")
+    precondition(choices.count==3 && choices[0].redrawn==true && choices[0].file==copy && !choices[0].accepted)
+    precondition(choices.dropFirst().allSatisfy(\.accepted) && (try? saved.checkRedraw(pending,0,0,jobs:[]))==nil)
+    try pending.verify()
+    try b.decideFrame(choices[0],0,0,jobs:[])
+    d.book=b
+    let next=try await d.prepareMotion(s,plan,view:b,refs:[item],e:0,i:0,original:b.parts[0].shots[0])
+    precondition(next.frames.map(\.file)==[files[0],copy,files[2]] && s.jobs.isEmpty)
+    print("PASS explicit AddGuide redraw, receipt guard, replacement scope, approval and original retained")
+}
+
+private func testRehearsal()throws {
+    let previous=Reel(prompt:"In the yard.\n[0%] @[教练] steps aside, right hand empty at her side.")
+    let crossing=Reel(prompt:"On the right, @[教练] stands. Her empty left palm extends forward. In her right fist one short wooden @[短棍] hovers above the pale shaft. A @[铃铛] hangs from her belt.\n[0%] @[教练] lowers her left palm and taps the spear shaft twice with the stick in her right hand. [60%] Both stop.",end:240)
+    let repaired=ActionRehearsal(crossing,previous:previous).shot
+    precondition(repaired.openingText.contains("right hand is open") && repaired.movementText.contains("draws the stick"))
+    var pair=crossing
+    pair.prompt="On the left, @[学员] crouches facing right. "+crossing.prompt
+    let prepared=ActionRehearsal(pair,previous:previous).shot
+    precondition(prepared.openingText.contains("crouches facing right") && prepared.openingText.contains("within reach"))
+    precondition(!prepared.openingText.contains("opposite side from the bell"))
+    precondition(ActionRehearsal(crossing).shot==crossing)
+    precondition(ActionRehearsal(repaired,previous:previous).shot==repaired)
+    let text="At a closed gate.\n[0%] A keeps @[藤盾] tight on her right arm, grips one door leaf in each hand and pulls both doors open. [50%] She looks back.\n对白：开门。"
+    let r=Reel(prompt:text,end:240)
+    let plan=ActionRehearsal(r)
+    precondition(plan.shot.prompt.contains("free left hand") && plan.shot.prompt.contains("one leaf at a time"))
+    precondition(plan.shot.dialogueNote==r.dialogueNote && r.prompt==text)
+    precondition(ActionRehearsal(plan.shot).notes.isEmpty)
+    var fixed=r
+    fixed.middleGuide=EndGuide(file:URL(fileURLWithPath:"/test-guide.png"),index:60)
+    precondition(ActionRehearsal(fixed).shot==fixed)
+    let cut=Reel(prompt:text.replacingOccurrences(of:"pulls both doors open",with:"never pulls both doors open"))
+    precondition(ActionRehearsal(cut).shot==cut)
+    let hug=Reel(prompt:"Two people.\n[0%] A closes both open hands around the shaft. [40%] B lets go of the spear with both hands and lunges forward. [75%] A wraps both arms around B. The released spear drops onto the dry bricks and settles flat.",end:240)
+    let act=ActionRehearsal(hug).shot
+    let beats=try ShotCues.intervals(act.framePrompt,end:act.end)
+    precondition(beats[1].text.contains("opens both hands") && beats[2].text.contains("rests flat") && !act.prompt.contains("drops onto"))
+    precondition(ActionRehearsal(act).notes.isEmpty)
+    print("PASS action rehearsal preserves timing, pins, dialogue and frees hands before contact")
+}
+
+private func testExchangeGuides()throws {
+    let r=Reel(prompt:"@[演员甲] in front of @[演员乙].\n[0%] Both wait. [30%] She turns to @[演员乙] and asks softly. [60%] @[演员乙] answers clearly. [90%] Both leave.\n对白：你是谁？",end:240)
+    let a=H3Line(actor:"演员甲",number:1,text:"你是谁？",start:72,end:144,marker:"")
+    let b=H3Line(actor:"演员乙",number:2,text:"是我。",start:144,end:216,marker:"")
+    let lines=[a,b]
+    guard let exchange=DialogueExchange(r,lines:lines) else{throw Issue("对白接续缺失")}
+    var stage=ActionRehearsal(r)
+    stage.nameSpeaker(exchange)
+    precondition(stage.shot.movementText.contains("@[演员甲] turns to @[演员乙]") && stage.shot.dialogueNote==r.dialogueNote)
+    let base=try MotionPoint.plan(r),anchors=exchange.anchors(base)
+    precondition(anchors.map(\.index)==[0,108,180,239])
+    precondition(anchors[1].probes.allSatisfy{(72..<144).contains($0)})
+    precondition(anchors[2].probes.allSatisfy{(144..<216).contains($0)})
+    precondition(MotionPoint.adjusted(anchors,by:[0,108,141,239])==nil)
+    let goal=try MotionGoal(stage.shot,at:180,assets:[],phase:.movement,exchange:exchange)
+    precondition(goal.detail.contains("演员乙在说话") && goal.feedbackTarget.contains("演员甲是听者"))
+    precondition(exchange.note(at:239).isEmpty)
+    var protected=base;protected[1].phase = .contact
+    precondition(exchange.anchors(protected).map(\.index)==base.map(\.index))
+    var silent=r;silent.prompt=silent.prompt.replacingOccurrences(of:"answers clearly",with:"answers offscreen")
+    precondition(DialogueExchange(silent,lines:lines)==nil)
+    precondition(DialogueExchange(r,lines:[b,a])==nil && DialogueExchange(r,lines:[a])==nil)
+    print("PASS question and reply stay in separate speech windows without replacing contact")
+}
+
+private func testDisplayInsert()throws {
+    let screen=ArtItem(kind:"道具",name:"监视器")
+    let staff=ArtItem(kind:"道具",name:"木棍")
+    let refs=[screen,staff]
+    var r=Reel(prompt:"@[监视器] stands at left with frozen playback.\n[0%] She drags a crop box across @[监视器]; the image shrinks to a hand gripping @[木棍], playback frozen. [50%] She turns away.")
+    r.refs=refs.map(\.id)
+    let start=try MotionGoal(r,at:0,assets:refs)
+    let later=try MotionGoal(r,at:85,assets:refs)
+    precondition(start.admits(screen) && !start.admits(staff))
+    precondition(start.detail.contains("显示区") && !start.detail.contains("木棍"))
+    precondition(later.detail.contains("木棍只属于监视器"))
+    let performer=ArtItem(kind:"角色",name:"小满")
+    let set=[screen,performer]
+    var live=Reel(prompt:"@[监视器] sits lower-left, still showing the frozen cropped hand.\n[0%] The screen switches from the frozen cropped hand to @[小满]'s dust-streaked face and bright eyes. [30%] They talk. [76%] The screen goes black.",end:312,refs:set.map(\.id))
+    let startFace=try MotionGoal(live,at:0,assets:set)
+    let heldFace=try MotionGoal(live,at:198,assets:set)
+    let afterFace=try MotionGoal(live,at:311,assets:set)
+    precondition(startFace.screenContent.isEmpty && startFace.detail.contains("cropped hand"))
+    precondition(heldFace.screenContent.contains("小满本人的脸部特写") && heldFace.feedbackTarget.contains(heldFace.screenContent))
+    precondition(!heldFace.detail.contains("cropped hand") && afterFace.screenContent.isEmpty)
+    live.prompt="@[监视器]仍显示裁切的手部特写。[0%] 屏幕从手部特写切换到@[小满]的脸。[30%] 交谈。[75%] 屏幕切回手部。"
+    let heldCN=try MotionGoal(live,at:198,assets:set)
+    let backCN=try MotionGoal(live,at:311,assets:set)
+    precondition(heldCN.screenContent.contains("小满本人") && !heldCN.detail.contains("裁切的手部") && backCN.screenContent.isEmpty)
+    let beforeCrop=try MotionGoal(r,at:12,assets:refs)
+    precondition(start.frozenGrip.isEmpty && beforeCrop.frozenGrip.isEmpty && later.frozenGrip.contains("只见一只手握着木棍"))
+    precondition(!later.detail.contains("边缘截断") && !later.detail.contains("裁切角标"))
+    var marked=r
+    marked.prompt=marked.prompt.replacingOccurrences(of:"with frozen playback",with:"with frozen playback and tiny crop handles")
+    let crop=try MotionGoal(marked,at:85,assets:refs)
+    precondition(crop.detail.contains("裁切角标"))
+    var replaced=r
+    replaced.prompt+=" Playback resumes."
+    let next=try MotionGoal(replaced,at:85,assets:refs)
+    precondition(next.frozenGrip.isEmpty)
+    let recipe=GuideRecipe(kind:.board,title:"修复",sources:[],style:"手绘",target:r.id,shotText:r.prompt,
+        prompt:r.prompt,width:1280,height:720,seed:1,motionKey:"frame")
+    let fix=PoseEdit(frame:85,diagnosis:"错画",change:"仅重绘说话者的面部与肩膀姿态。",preserve:"演员闭唇；屏内回放与裁切线保留，屏外无实物。")
+    func edit(_ issue:String)->GuideRecipe {
+        fix.recipe(recipe,file:URL(fileURLWithPath:"/tmp/mock.png"),key:"key",rule:"",rejection:issue,goal:later.feedbackTarget,insert:later.frozenGrip)
+    }
+    let bad=edit("监视器屏幕只显示山水，未见握棍特写。")
+    precondition(bad.prompt.contains(later.frozenGrip) && bad.prompt.contains("演员闭唇") && bad.prompt.contains("屏外无实物"))
+    precondition(!bad.prompt.contains("屏内回放与裁切线保留") && !bad.prompt.contains("仅重绘"))
+    let actorOnly=edit("监视器旁人物发型不符")
+    precondition(actorOnly.motionKey != bad.motionKey && actorOnly.prompt.contains(fix.preserve))
+    r.prompt+=" She holds a physical @[木棍]."
+    precondition(DisplayInsert(r,refs)==nil)
+    let physical=try MotionGoal(r,at:0,assets:refs)
+    precondition(physical.admits(staff))
+    print("PASS separate playback-only objects from physical props during guide review")
 }

@@ -2,7 +2,46 @@ import CoreImage
 import Foundation
 import AVFoundation
 
+func checkGalleryMovies()throws {
+    let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer{try? FileManager.default.removeItem(at:root)}
+    let a=Chapter(name:"第一集"),b=Chapter(name:"第二集")
+    func cut(_ parts:[Chapter],_ n:Int)throws->URL {
+        let dir=root.appendingPathComponent("剪辑作品").appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        let movie=dir.appendingPathComponent("发布版.mp4")
+        for file in [movie,dir.appendingPathComponent("母版.mp4"),dir.appendingPathComponent("封面.jpg")] {
+            try Data(repeating:1,count:20).write(to:file)
+        }
+        try FileManager.default.setAttributes([.modificationDate:Date(timeIntervalSince1970:1_800_000_000+Double(n))],ofItemAtPath:movie.path)
+        let rows=parts.map{["chapterID":$0.id.uuidString]}
+        try JSONEncoder().encode(rows).write(to:dir.appendingPathComponent("时间线.json"))
+        try JSONEncoder().encode(CutRecord(title:"成片 \(n)",goal:"演示",captions:[])).write(to:dir.appendingPathComponent("剪辑.json"))
+        try (n==11 ? "待复核 8 项\n未核对原声":"已通过上述检查").write(to:dir.appendingPathComponent("成片质检.txt"),atomically:true,encoding:.utf8)
+        return movie
+    }
+    let history=try (0..<12).map{try cut([a],$0)}
+    let together=try cut([a,b],13),other=try cut([b],14),missing=try cut([a],15)
+    try FileManager.default.removeItem(at:missing)
+    let orphan=try cut([a],16)
+    let shot=Exhibit(id:"shot",title:"分镜",date:Date(),source:"生成",goal:"",caption:"",assets:[ExhibitAsset(url:orphan,label:"成片")])
+    let book=Drama(title:"测试剧",parts:[a,b],exports:history.reversed()+[together,other,history[0],missing])
+    let rows=GalleryFolder.supplement([book],entries:CutRecord.entries(root)+[shot])
+    let folder=GalleryFolder.build([book],entries:rows)[0]
+    let films=folder.movies
+    precondition(films.count==14 && films.prefix(2).map(\.id)==[other,together].map{$0.standardizedFileURL.path})
+    precondition(films.map(\.version)==[1,1]+(1...12).reversed())
+    precondition(films[2].count==12 && films[2].review=="待复核 8 项" && films[2].id==history[11].standardizedFileURL.path)
+    precondition(films[1].chapters==[a.id,b.id] && films[0].review=="合成检查通过")
+    precondition(films.filter{$0.chapters.contains(b.id)}.count==2)
+    precondition(films.allSatisfy{$0.entry.videos==1 && $0.entry.assets.last?.url.lastPathComponent=="封面.jpg"})
+    let fallback=GalleryFolder.supplement([book],entries:[])
+    precondition(GalleryFolder.build([book],entries:fallback)[0].movies.map(\.id)==films.map(\.id))
+    print("PASS gallery registered movies, episode versions, compilations, report, cover, fallback and missing exports")
+}
+
 @MainActor func checkGallery(_ film:Project,_ picture:Project,_ imitation:Project,_ models:Models)async throws {
+    try checkGalleryMovies()
     // Earlier edit tests also export into Project.library/剪辑作品. Isolate
     // this index so those real exports cannot change the deduplication count.
     let root=Project.library.appendingPathComponent(UUID().uuidString)

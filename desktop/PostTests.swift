@@ -3,6 +3,10 @@ import WebKit
 import AVFoundation
 
 @MainActor func testPublishing(_ c:Client,_ video:URL) async throws {
+    precondition(Destination.douyin.accepts(URL(string:"https://creator.douyin.com/creator-micro/content/post/video?from=upload")))
+    for path in ["/creator-micro/content/post/video/other","/creator-micro/content/post/image","/creator-micro/content/manage"] {
+        precondition(!Destination.douyin.accepts(URL(string:"https://creator.douyin.com"+path)))
+    }
     let dir=Project.library.appendingPathComponent("发布测试")
     let all=Destination.allCases
     let copy=try await c.postCopy("一艘船",for:all,model:"mock")
@@ -244,9 +248,26 @@ import AVFoundation
     let blank=try await web.evaluateJavaScript("document.querySelector('input[placeholder]').value==='' && !window.published")
     precondition(blank as? Bool==true)
     if job.target == .douyin {
-        _=try await web.evaluateJavaScript("history.replaceState({},'', '/creator-micro/content/publish')")
+        _=try await web.evaluateJavaScript("history.replaceState({},'', '/creator-micro/content/post/video')")
     }
     if submit {
+        if job.ai && job.target == .bili {
+            _=try await web.evaluateJavaScript("document.body.insertAdjacentHTML('beforeend','<input placeholder=创作声明 value=含AI生成内容 readonly>')")
+        } else if job.ai && job.target == .red {
+            _=try await web.evaluateJavaScript("document.body.insertAdjacentHTML('beforeend','<span>笔记含AI合成内容</span>')")
+        } else if job.ai && job.target == .douyin {
+            // Model the platform retaining the last rich-text block, even if the DOM shows more.
+            _=try await web.evaluateJavaScript(#"""
+            const editor=document.createElement('div');editor.contentEditable='true';editor.className='zone-container';
+            document.querySelector('textarea').replaceWith(editor);
+            document.body.insertAdjacentHTML('beforeend','<span id=count>0 / 1000</span><span>内容由AI生成</span>');
+            editor.oninput=()=>{
+                window.savedCaption=editor.innerText.split('\n').pop();
+                document.querySelector('#count').innerText=window.savedCaption.length+' / 1000';
+            };
+            true
+            """#)
+        }
         let file=job.files[0].deletingPathExtension().lastPathComponent
         _=try await web.callAsyncJavaScript("""
         document.querySelector('input[placeholder]').value=file;
@@ -257,10 +278,17 @@ import AVFoundation
     }
     _=try await web.evaluateJavaScript("document.getElementById('progress').innerText='全部上传完成'")
     try await waitFor(.ready)
-    let filled=try await web.evaluateJavaScript("document.querySelector('input[placeholder]').value.length>0 && document.querySelector('textarea').value.length>0 && !window.published")
+    let filled=try await web.evaluateJavaScript("document.querySelector('input[placeholder]').value.length>0 && (document.querySelector('textarea')?.value || window.savedCaption || '').length>0 && !window.published")
     precondition(filled as? Bool==true)
     if submit {
         try await waitFor(.receipt)
+        if job.ai && job.target == .douyin {
+            let saved=try await web.evaluateJavaScript("window.savedCaption")
+            guard saved as? String == job.caption.split(whereSeparator: { $0.isWhitespace }).joined(separator:" ") else{
+                throw Issue("抖音编辑器未保存完整正文、话题与 AI 声明")
+            }
+            print("PASS Douyin native editor stored full caption in one block")
+        }
         let clicks=try await web.evaluateJavaScript("window.clicks")
         precondition(clicks as? Int==1 && attempts==1 && !store.reserveSubmission(job))
         var loaded=PostBook(file:store.book.file)
